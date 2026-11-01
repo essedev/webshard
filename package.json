@@ -22,5 +22,6 @@
 	"bin": {
 		"mock": "./cli/mock.ts"
 	},
-	"type": "module"
+	"type": "module",
+	"license": "MIT"
 }
