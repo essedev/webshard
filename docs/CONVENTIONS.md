@@ -14,26 +14,26 @@ The rules of this repository.
 
 ## Language
 
-| Level | Language |
-| --- | --- |
-| Identifiers, file names, branches | English |
-| Comments, doc comments, test names | English |
-| `README.md` | English, canonical |
-| `README.it.md` | Italian, translation of the canonical one |
-| `docs/*`, `CLAUDE.md` | English |
-| CLI messages and API errors | English |
-| Commit messages | English, Conventional Commits |
+| Level                              | Language                                  |
+| ---------------------------------- | ----------------------------------------- |
+| Identifiers, file names, branches  | English                                   |
+| Comments, doc comments, test names | English                                   |
+| `README.md`                        | English, canonical                        |
+| `README.it.md`                     | Italian, translation of the canonical one |
+| `docs/*`, `CLAUDE.md`              | English                                   |
+| CLI messages and API errors        | English                                   |
+| Commit messages                    | English, Conventional Commits             |
 
 `scripts/check-prose.py` enforces it and runs in `make lint`.
 
 ## Glossary
 
-| Italian | English | Notes |
-| --- | --- | --- |
-| mock | mock | an uploaded HTML page with its files |
-| link | link | `https://<host>/<id>/`, the only secret |
-| pagina d'ingresso | entry page | the page `/<id>/` opens, `entry` in the manifest |
-| scadenza | expiry | `expiresAt`, set with `--ttl` |
-| rimosso | removed | soft deleted: `deletedAt` set, files kept |
-| eliminato per sempre | purged | files and manifest deleted with `--purge` |
-| registro | registry | `~/.config/mockbox/registry.json`, local file to id |
+| Italian              | English    | Notes                                               |
+| -------------------- | ---------- | --------------------------------------------------- |
+| mock                 | mock       | an uploaded HTML page with its files                |
+| link                 | link       | `https://<host>/<id>/`, the only secret             |
+| pagina d'ingresso    | entry page | the page `/<id>/` opens, `entry` in the manifest    |
+| scadenza             | expiry     | `expiresAt`, set with `--ttl`                       |
+| rimosso              | removed    | soft deleted: `deletedAt` set, files kept           |
+| eliminato per sempre | purged     | files and manifest deleted with `--purge`           |
+| registro             | registry   | `~/.config/mockbox/registry.json`, local file to id |
