@@ -1,12 +1,39 @@
-# Convenzioni di codice
+# Code conventions
 
-Regole di questo repo; gli standard trasversali stanno nel CLAUDE.md globale.
+The rules of this repository.
 
-- TypeScript strict ovunque; Prettier con tab, apici singoli, riga a 100.
-- Commenti, identificatori e messaggi della CLI in inglese; doc in italiano.
-- Il Worker non lancia eccezioni per input sbagliati: `BadRequest` diventa un 400 JSON con il
-  motivo; il resto propaga e finisce nei log di Workers.
-- Ogni risposta pubblica passa da `PUBLIC_HEADERS`; ogni risposta non servita passa da
-  `notFound()`, così il 404 resta identico in tutti i casi.
-- Test: integrazione contro R2 locale via `SELF.fetch`, niente mock del bucket. La logica pura
-  della CLI sta in `cli/lib.ts` e si testa lì.
+- TypeScript strict everywhere; Prettier with tabs, single quotes, 100 columns.
+- The Worker never throws for bad input: a `BadRequest` becomes a JSON 400 with the reason;
+  anything else propagates and ends up in the Workers logs.
+- Every public response goes through `PUBLIC_HEADERS`; every response for something that is not
+  served goes through `notFound()`, so the 404 stays identical in every case.
+- Tests: integration against a local R2 through `SELF.fetch`, never a mocked bucket. The pure
+  logic of the CLI lives in `cli/lib.ts` and is tested there.
+- The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the
+  `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
+
+## Language
+
+| Level | Language |
+| --- | --- |
+| Identifiers, file names, branches | English |
+| Comments, doc comments, test names | English |
+| `README.md` | English, canonical |
+| `README.it.md` | Italian, translation of the canonical one |
+| `docs/*`, `CLAUDE.md` | English |
+| CLI messages and API errors | English |
+| Commit messages | English, Conventional Commits |
+
+`scripts/check-prose.py` enforces it and runs in `make lint`.
+
+## Glossary
+
+| Italian | English | Notes |
+| --- | --- | --- |
+| mock | mock | an uploaded HTML page with its files |
+| link | link | `https://<host>/<id>/`, the only secret |
+| pagina d'ingresso | entry page | the page `/<id>/` opens, `entry` in the manifest |
+| scadenza | expiry | `expiresAt`, set with `--ttl` |
+| rimosso | removed | soft deleted: `deletedAt` set, files kept |
+| eliminato per sempre | purged | files and manifest deleted with `--purge` |
+| registro | registry | `~/.config/mockbox/registry.json`, local file to id |

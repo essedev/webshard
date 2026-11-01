@@ -1,5 +1,7 @@
 # mockbox - Istruzioni per Claude
 
+Public repository: code, comments, docs and commits in English; README.md is mirrored in README.it.md in the same commit.
+
 ## Cos'è
 
 Worker Cloudflare generico che serve mock HTML su `mock.esse.dev/<id>/` (id casuale a 128 bit, il
