@@ -1,0 +1,344 @@
+#!/usr/bin/env node
+// mock: uploads HTML mocks to mockbox and manages them. Runs on Node's type stripping, no build.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { parseArgs } from 'node:util';
+import { formatDate, localRefs, parseDuration } from './lib.ts';
+
+const CONFIG_DIR = join(homedir(), '.config', 'mockbox');
+const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
+const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
+const DEFAULT_URL = 'https://mock.esse.dev';
+const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
+
+const HELP = `mock - HTML mocks on mockbox
+
+  mock push <file.html|dir> [--ttl 30d|none] [--label text] [--new] [--no-copy]
+      Uploads a mock and prints its link. A file already pushed goes back to the same link;
+      --new gives it a fresh one. A single HTML file brings along the relative files it uses.
+  mock ls [--all]                 Live mocks (--all: also deleted and expired)
+  mock info <id|path>             Details of one mock
+  mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
+  mock rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
+  mock restore <id|path>          Serves a removed mock again
+  mock login                      Saves URL and token (token read from stdin)
+
+Config: MOCKBOX_URL and MOCKBOX_TOKEN, or ${CONFIG_FILE}.`;
+
+interface Mock {
+	id: string;
+	url: string;
+	label: string;
+	files: string[];
+	createdAt: string;
+	updatedAt: string;
+	expiresAt: string | null;
+	deletedAt: string | null;
+	live: boolean;
+}
+
+class ApiError extends Error {
+	status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
+
+async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
+	if (!existsSync(path)) return fallback;
+	return JSON.parse(await readFile(path, 'utf8')) as T;
+}
+
+async function writePrivate(path: string, data: unknown): Promise<void> {
+	await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
+	await writeFile(path, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+	await chmod(path, 0o600);
+}
+
+async function config(): Promise<{ url: string; token: string }> {
+	const file = await readJsonFile<{ url?: string; token?: string }>(CONFIG_FILE, {});
+	const url = (process.env.MOCKBOX_URL ?? file.url ?? DEFAULT_URL).replace(/\/$/, '');
+	const token = process.env.MOCKBOX_TOKEN ?? file.token;
+	if (!token) throw new Error(`no token: run "mock login" or set MOCKBOX_TOKEN`);
+	return { url, token };
+}
+
+async function api(method: string, path: string, body?: FormData | object): Promise<Response> {
+	const { url, token } = await config();
+	const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+	let payload: FormData | string | undefined;
+	if (body instanceof FormData) payload = body;
+	else if (body) {
+		payload = JSON.stringify(body);
+		headers['Content-Type'] = 'application/json';
+	}
+	const res = await fetch(`${url}/_api${path}`, { method, headers, body: payload });
+	if (!res.ok) {
+		const text = await res.text();
+		let message = text;
+		try {
+			message = (JSON.parse(text) as { error?: string }).error ?? text;
+		} catch {
+			// Not JSON (a Cloudflare error page): the raw text is the message.
+		}
+		throw new ApiError(res.status, `${method} ${path}: ${res.status} ${message.slice(0, 300)}`);
+	}
+	return res;
+}
+
+interface Bundle {
+	files: Map<string, string>; // path inside the mock -> file on disk
+	entry: string;
+}
+
+// The files of a mock. A directory is taken whole (dotfiles and node_modules aside) and opens
+// on its index.html. A single HTML file brings the files it references, its CSS included,
+// from anywhere inside its git repository (or its own directory outside one): the upload
+// starts from their common directory, so relative links keep working untouched.
+async function collect(target: string): Promise<Bundle> {
+	const info = await stat(target);
+	if (info.isDirectory()) {
+		const files = new Map<string, string>();
+		const walk = async (dir: string) => {
+			for (const entry of await readdir(dir, { withFileTypes: true })) {
+				if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+				const full = join(dir, entry.name);
+				if (entry.isDirectory()) await walk(full);
+				else if (entry.isFile()) files.set(toPosix(relative(target, full)), full);
+			}
+		};
+		await walk(target);
+		if (!files.has('index.html')) throw new Error(`${target} has no index.html`);
+		return { files, entry: 'index.html' };
+	}
+	if (!['.html', '.htm'].includes(extname(target).toLowerCase())) {
+		throw new Error(`${target} is not an HTML file or a directory`);
+	}
+
+	const boundary = gitRoot(dirname(target)) ?? dirname(target);
+	const found = new Set<string>([target]);
+	const queue = [target];
+	while (queue.length > 0) {
+		const doc = queue.shift()!;
+		for (const ref of localRefs(await readFile(doc, 'utf8'))) {
+			const full = resolve(dirname(doc), ref);
+			if (found.has(full) || !existsSync(full) || !(await stat(full)).isFile()) continue;
+			if (!isInside(boundary, full)) {
+				console.warn(`skipped ${ref}: it is outside ${boundary}`);
+				continue;
+			}
+			found.add(full);
+			if (extname(full).toLowerCase() === '.css') queue.push(full);
+		}
+	}
+
+	const root = [...found].map(dirname).reduce(commonDir);
+	const files = new Map<string, string>();
+	for (const full of found) files.set(toPosix(relative(root, full)), full);
+	// Alone in its directory level, the page becomes index.html and the link stays `/<id>/`.
+	const entry = toPosix(relative(root, target));
+	if (root === dirname(target) && !files.has('index.html')) {
+		files.delete(entry);
+		files.set('index.html', target);
+		return { files, entry: 'index.html' };
+	}
+	return { files, entry };
+}
+
+function gitRoot(dir: string): string | null {
+	try {
+		const out = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+			cwd: dir,
+			stdio: ['ignore', 'pipe', 'ignore'],
+		});
+		return resolve(out.toString().trim());
+	} catch {
+		return null;
+	}
+}
+
+function isInside(dir: string, file: string): boolean {
+	const rel = relative(dir, file);
+	return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function commonDir(a: string, b: string): string {
+	const pa = a.split(sep);
+	const pb = b.split(sep);
+	let i = 0;
+	while (i < pa.length && i < pb.length && pa[i] === pb[i]) i++;
+	return pa.slice(0, i).join(sep) || sep;
+}
+
+const toPosix = (p: string) => p.split(sep).join('/');
+
+async function upload(bundle: Bundle, opts: { ttl?: string; label?: string }) {
+	const form = new FormData();
+	for (const [path, full] of bundle.files) {
+		form.append(`file:${path}`, new Blob([await readFile(full)]), path);
+	}
+	form.append('entry', bundle.entry);
+	if (opts.label !== undefined) form.append('label', opts.label);
+	if (opts.ttl !== undefined) {
+		const seconds = parseDuration(opts.ttl);
+		form.append('ttl', seconds === null ? 'none' : String(seconds));
+	}
+	return form;
+}
+
+async function resolveId(target: string): Promise<string> {
+	if (existsSync(target)) {
+		const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
+		const id = registry[await realpath(target)];
+		if (!id) throw new Error(`${target} was never pushed`);
+		return id;
+	}
+	if (ID_PATTERN.test(target)) return target;
+	throw new Error(`${target} is neither a pushed file nor a mock id`);
+}
+
+function describe(m: Mock): string {
+	const state = m.deletedAt ? 'removed' : m.live ? 'live' : 'expired';
+	return [
+		m.url,
+		`  ${state}, ${m.files.length} files${m.label ? `, "${m.label}"` : ''}`,
+		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
+	].join('\n');
+}
+
+function copy(text: string): boolean {
+	if (process.platform !== 'darwin') return false;
+	try {
+		execFileSync('pbcopy', { input: text });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function push(target: string, values: Record<string, unknown>) {
+	if (!existsSync(target)) throw new Error(`${target} does not exist`);
+	const key = await realpath(target);
+	const bundle = await collect(key);
+	const opts = { ttl: values.ttl as string | undefined, label: values.label as string | undefined };
+	const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
+	const known = values.new ? undefined : registry[key];
+
+	let mock: Mock | undefined;
+	if (known) {
+		try {
+			mock = (await (
+				await api('PUT', `/mocks/${known}`, await upload(bundle, opts))
+			).json()) as Mock;
+		} catch (e) {
+			if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 410)) throw e;
+			console.warn('the previous link was removed: this push gets a new one');
+		}
+	}
+	if (!mock) {
+		const home = homedir();
+		const label = opts.label ?? (isInside(home, key) ? `~/${relative(home, key)}` : key);
+		mock = (await (
+			await api('POST', '/mocks', await upload(bundle, { ...opts, label }))
+		).json()) as Mock;
+	}
+	registry[key] = mock.id;
+	await writePrivate(REGISTRY_FILE, registry);
+
+	console.log(describe(mock));
+	if (!mock.live)
+		console.warn('  not served: it has expired, set a new expiry with --ttl or "mock ttl"');
+	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
+}
+
+async function login() {
+	if (process.stdin.isTTY) process.stderr.write('token, then Ctrl-D: ');
+	const chunks: Buffer[] = [];
+	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+	const token = Buffer.concat(chunks).toString('utf8').trim();
+	if (!token) throw new Error('empty token');
+	const url = (process.env.MOCKBOX_URL ?? DEFAULT_URL).replace(/\/$/, '');
+	await writePrivate(CONFIG_FILE, { url, token });
+	await api('GET', '/mocks');
+	console.log(`saved in ${CONFIG_FILE}, ${url} accepts the token`);
+}
+
+async function main() {
+	const { positionals, values } = parseArgs({
+		allowPositionals: true,
+		options: {
+			ttl: { type: 'string' },
+			label: { type: 'string' },
+			new: { type: 'boolean' },
+			'no-copy': { type: 'boolean' },
+			all: { type: 'boolean' },
+			purge: { type: 'boolean' },
+			help: { type: 'boolean', short: 'h' },
+		},
+	});
+	const [command, ...args] = positionals;
+	const need = (n: number) => {
+		if (args.length !== n) throw new Error(`usage: see "mock --help"`);
+	};
+
+	if (!command || values.help) return console.log(HELP);
+	switch (command) {
+		case 'push':
+			need(1);
+			return push(args[0], values);
+		case 'ls': {
+			need(0);
+			const { mocks } = (await (
+				await api('GET', `/mocks${values.all ? '?all=1' : ''}`)
+			).json()) as {
+				mocks: Mock[];
+			};
+			if (mocks.length === 0) return console.log('no mocks');
+			return console.log(mocks.map(describe).join('\n'));
+		}
+		case 'info':
+			need(1);
+			return console.log(
+				describe((await (await api('GET', `/mocks/${await resolveId(args[0])}`)).json()) as Mock),
+			);
+		case 'ttl': {
+			need(2);
+			const ttl = parseDuration(args[1]);
+			const res = await api('PATCH', `/mocks/${await resolveId(args[0])}`, { ttl });
+			return console.log(describe((await res.json()) as Mock));
+		}
+		case 'rm': {
+			need(1);
+			const id = await resolveId(args[0]);
+			if (values.purge) {
+				await api('DELETE', `/mocks/${id}?purge=1`);
+				const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
+				for (const [path, known] of Object.entries(registry))
+					if (known === id) delete registry[path];
+				await writePrivate(REGISTRY_FILE, registry);
+				return console.log(`${id} deleted for good`);
+			}
+			return console.log(describe((await (await api('DELETE', `/mocks/${id}`)).json()) as Mock));
+		}
+		case 'restore': {
+			need(1);
+			const res = await api('PATCH', `/mocks/${await resolveId(args[0])}`, { restore: true });
+			return console.log(describe((await res.json()) as Mock));
+		}
+		case 'login':
+			need(0);
+			return login();
+		default:
+			throw new Error(`unknown command "${command}": see "mock --help"`);
+	}
+}
+
+main().catch((e: unknown) => {
+	console.error(`mock: ${e instanceof Error ? e.message : String(e)}`);
+	process.exit(1);
+});

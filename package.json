@@ -1,0 +1,26 @@
+{
+	"name": "mockbox",
+	"version": "0.0.0",
+	"private": true,
+	"scripts": {
+		"dev": "wrangler dev",
+		"deploy": "wrangler deploy",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit -p . && tsc --noEmit -p test && tsc --noEmit -p cli",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"cf-typegen": "wrangler types"
+	},
+	"devDependencies": {
+		"@cloudflare/vitest-plugin": "^1.4.3",
+		"@types/node": "^26.6.6",
+		"prettier": "^3.9.10",
+		"typescript": "^5.5.2",
+		"vitest": "~5.0.3",
+		"wrangler": "^4.156.0"
+	},
+	"bin": {
+		"mock": "./cli/mock.ts"
+	},
+	"type": "module"
+}
