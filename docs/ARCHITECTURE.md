@@ -1,51 +1,59 @@
-# Architettura
+# Architecture
 
-## Visione d'insieme
+## Overview
 
-Un mock HTML deve arrivare a un cliente o a un collega con un link, senza un deploy per ogni
-mock e senza account da creare. mockbox lo fa con un id non indovinabile nel path: chi ha il link
-vede il mock, chi non ce l'ha non ha modo di trovarlo.
+An HTML mock has to reach a client or a colleague as a link, without a deploy per mock and
+without an account to create. mockbox does it with an unguessable id in the path: whoever has the
+link sees the mock, whoever does not has no way to find it.
 
-## Componenti
+## Components
 
-- **Worker** (`src/`), sulla custom domain `mock.esse.dev`; `workers.dev` e le preview URL sono
-  spente, così non esiste un secondo ingresso agli stessi link.
+- **Worker** (`src/`), on a custom domain set in `wrangler.jsonc`; `workers.dev` and preview URLs
+  are off, so there is no second way into the same links.
 - **R2**, bucket `mockbox`:
-  - `m/<id>/<path>`: i file del mock;
-  - `_meta/<id>.json`: il manifest con `label`, `entry`, `files`, `createdAt`, `updatedAt`,
+  - `m/<id>/<path>`: the files of the mock;
+  - `_meta/<id>.json`: the manifest, with `label`, `entry`, `files`, `createdAt`, `updatedAt`,
     `expiresAt`, `deletedAt`.
-- **CLI** (`cli/`), che parla con `/_api` e tiene in `~/.config/mockbox/registry.json` quale file
-  locale corrisponde a quale id: rifare `push` dello stesso file aggiorna lo stesso link.
+- **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
+  local file is which id: pushing the same file again updates the same link. The `--with` paths
+  of each file are kept in `with.json` next to it.
 
-## Decisioni chiave
+## Key decisions
 
-- **Id a 128 bit in base62 (22 caratteri)**: la sicurezza è la segretezza del link. Non esiste un
-  indice pubblico. Un id sconosciuto, un mock rimosso, uno scaduto e un file inesistente danno lo
-  stesso 404, e da fuori non si distinguono.
-- **Header su ogni risposta pubblica**:
-  - `Referrer-Policy: no-referrer`: il link non arriva come Referer ai font e ai CDN caricati dal
-    mock;
-  - `X-Robots-Tag: noindex` e un `robots.txt` che chiude tutto: i motori di ricerca non lo tengono;
-  - `Cache-Control: private, no-cache` con ETag: nessuna cache condivisa, e un mock ricaricato si
-    vede subito.
-- **Soft delete**: `rm` valorizza `deletedAt` e il mock smette di essere servito, ma i file
-  restano e `restore` lo riporta. Solo `rm --purge` cancella da R2.
-- **Pagina d'ingresso (`entry`)**: un HTML singolo che usa file di cartelle sorelle (per esempio
-  `../updates/x.png`) si carica dalla cartella comune a tutti i file, dentro il suo repository git.
-  Così i link relativi funzionano senza riscrivere l'HTML, e `/<id>/` reindirizza alla pagina.
-- **Token unico confrontato in tempo costante** (digest SHA-256 con `timingSafeEqual`): un solo
-  utente, quindi nessun sistema di account.
+- **128-bit ids in base62 (22 characters)**: security is the secrecy of the link. There is no
+  public index. An unknown id, a removed mock, an expired one and a missing file give the same
+  404, and from outside they cannot be told apart.
+- **Headers on every public response**:
+  - `Referrer-Policy: no-referrer`: the link does not travel as a Referer to the fonts and CDNs
+    the mock loads;
+  - `X-Robots-Tag: noindex` and a `robots.txt` that closes everything: search engines keep
+    nothing;
+  - `Cache-Control: private, no-cache` with an ETag: no shared cache, and a re-uploaded mock shows
+    at once.
+- **Soft delete**: `rm` sets `deletedAt` and the mock stops being served, but the files stay and
+  `restore` brings it back. Only `rm --purge` deletes from R2.
+- **Entry page (`entry`)**: a single HTML file that uses files from sibling folders (for example
+  `../updates/x.png`) is uploaded from the folder common to all its files, inside its git
+  repository. Relative links keep working without rewriting the HTML, and `/<id>/` redirects to the
+  page.
+- **Write order**: a new version writes its files, then the manifest that points at them, and
+  only then deletes the files the previous version had. A reader never sees a manifest pointing at
+  a missing file.
+- **One token, compared in constant time** (SHA-256 digests with `timingSafeEqual`): a single
+  user, so no account system.
+- **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
+  a server nobody chose.
 
-## Limiti voluti
+## Deliberate limits
 
-- Tutti i mock condividono l'origine `mock.esse.dev`: il JS di un mock può leggere il
-  `localStorage` di un altro. Per mock statici va bene. Isolarli richiederebbe un sottodominio per
-  mock con certificato wildcard.
-- Chi riceve il link lo può inoltrare. Per un mock che non deve circolare serve Cloudflare Access
-  su un percorso dedicato, non un id più lungo.
-- Upload fino a 200 file e 50 MB per mock, nel limite del body di una richiesta Worker.
+- All mocks share one origin: the JavaScript of one mock can read the `localStorage` of another.
+  Fine for static mocks. Isolating them would take a subdomain per mock with a wildcard
+  certificate.
+- Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access
+  on a dedicated path, not a longer id.
+- Uploads are limited to 200 files and 50 MB per mock, within the request body limit of a Worker.
 
 ## Boundary
 
-Il Worker non conosce i progetti: niente logica specifica di un progetto. Quale file è quale mock lo sa
-solo la CLI, sulla macchina di chi carica.
+The Worker knows nothing about projects: no logic specific to any of them. Which file is which
+mock is known only to the CLI, on the machine that uploads.

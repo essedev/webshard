@@ -1,33 +1,35 @@
-# mockbox - Istruzioni per Claude
+# mockbox - Instructions for Claude
 
 Public repository: code, comments, docs and commits in English; README.md is mirrored in README.it.md in the same commit.
 
-## Cos'è
+## What it is
 
-Worker Cloudflare generico che serve mock HTML su `mock.esse.dev/<id>/` (id casuale a 128 bit, il
-link è l'unico segreto) e CLI `mock` per caricarli e gestirli. Progetto personale, trunk su `main`.
+A Cloudflare Worker that serves HTML mocks at `<host>/<id>/` (a 128-bit random id, the link is the
+only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `main`.
 
-## Mappa
+## Map
 
-- `src/index.ts`: serving pubblico, header di privacy, 404 identico per tutto ciò che non è servito.
-- `src/api.ts`: `/_api/mocks` dietro bearer token (POST, PUT, PATCH, DELETE).
-- `src/mocks.ts`: layout su R2, id, validazione dei path, content type.
-- `cli/mock.ts` + `cli/lib.ts`: la CLI; `lib.ts` resta senza filesystem per essere testabile.
+- `src/index.ts`: public serving, privacy headers, the same 404 for everything that is not served.
+- `src/api.ts`: `/_api/mocks` behind a bearer token (POST, PUT, PATCH, DELETE).
+- `src/mocks.ts`: the R2 layout, ids, path validation, content types.
+- `cli/mock.ts` and `cli/lib.ts`: the CLI; `lib.ts` stays free of filesystem access so it is testable.
 
-## Comandi
+## Commands
 
-`make help` per l'elenco. `make dev` (Worker su :4630), `make check` (format, typecheck, test),
-`make deploy` (lancia prima `check`), `make logs`.
+`make help` lists them. `make dev` (Worker on :4630), `make check` (format, prose language,
+typecheck, tests), `make deploy` (runs `check` first), `make logs`.
 
-## Gotcha
+## Gotchas
 
-- Le API di Workers e R2 cambiano: prima di usarne una nuova leggi la doc corrente
-  (developers.cloudflare.com) o il server MCP `https://docs.mcp.cloudflare.com/mcp`.
-- Dopo un cambio a `wrangler.jsonc` lancia `make types`: `worker-configuration.d.ts` è generato.
-- La CLI gira con il type stripping di Node: niente `enum`, niente parameter properties, import con
-  estensione `.ts` (lo fa rispettare `erasableSyntaxOnly` in `cli/tsconfig.json`).
-- In `wrangler dev` `request.url` ha come host la route di produzione: i link che l'API restituisce
-  puntano a `mock.esse.dev` anche in locale. Per provare usa `http://localhost:4630/<id>/`.
-- Il manifest decide cosa si serve: un file su R2 senza un manifest vivo non esce mai. Per questo
-  `writeVersion` scrive prima i file, poi il manifest, e solo dopo cancella i file vecchi.
-- Il token non va mai stampato: si passa a `wrangler secret put` e a `mock login` via stdin.
+- Workers and R2 APIs change: before using a new one, read the current docs
+  (developers.cloudflare.com) or the MCP server `https://docs.mcp.cloudflare.com/mcp`.
+- After a change to `wrangler.jsonc` run `make types`: `worker-configuration.d.ts` is generated.
+- The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the
+  `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
+- Under `wrangler dev`, `request.url` carries the production route as its host: the links the API
+  returns point to the deployed host even locally. To try one, use `http://localhost:4630/<id>/`.
+- The manifest decides what is served: a file in R2 without a live manifest never goes out. That
+  is why `writeVersion` writes the files first, then the manifest, and only then deletes the old
+  files.
+- The token is never printed: it reaches `wrangler secret put` and `mock login` through stdin.
+- The CLI has no default host on purpose: a token must never go to a server nobody chose.

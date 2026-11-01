@@ -1,12 +1,12 @@
 # Roadmap
 
-## Stato corrente
+## Current state
 
-In produzione su `mock.esse.dev`: upload di file e cartelle, link stabile fra un push e l'altro,
-scadenza, soft delete e purge.
+Deployed and in daily use: uploads of files and folders, a stable link across pushes, expiry,
+soft delete and purge, extra files with `--with`.
 
-## Da fare
+## Next
 
-- [ ] Pulizia periodica (Cron Trigger) dei file dei mock rimossi o scaduti da oltre N giorni, se
-      lo spazio su R2 comincia a contare.
-- [ ] La skill `mockup` propone `mock push` quando un mock va condiviso.
+- [ ] Periodic cleanup (Cron Trigger) of the files of mocks removed or expired more than N days
+      ago, once R2 storage starts to matter.
+- [ ] Suggest `mock push` from the agent skill that writes mocks, when a mock has to be shared.

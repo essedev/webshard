@@ -1,38 +1,38 @@
 .DEFAULT_GOAL := help
 
-help: ## Mostra i target
+help: ## List the targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-install: ## Dipendenze e comando `mock` in ~/.local/bin
+install: ## Dependencies, and the `mock` command in ~/.local/bin
 	pnpm install
 	mkdir -p $(HOME)/.local/bin
 	ln -sf $(CURDIR)/cli/mock.ts $(HOME)/.local/bin/mock
 
-dev: ## Worker in locale su :4630, R2 simulato, token in .dev.vars
+dev: ## Worker locally on :4630, simulated R2, token in .dev.vars
 	@test -f .dev.vars || cp .dev.vars.example .dev.vars
 	pnpm exec wrangler dev
 
-test: ## Test del Worker (R2 locale) e della CLI
+test: ## Tests of the Worker (local R2) and the CLI
 	pnpm test
 
-typecheck: ## tsc su Worker, test e CLI
+typecheck: ## tsc on the Worker, the tests and the CLI
 	pnpm typecheck
 
-format: ## Prettier su tutto
+format: ## Prettier on everything
 	pnpm format
 
-check: ## Il giro completo: format, typecheck, test
+check: ## The full run: format, typecheck, tests
 	pnpm format:check
 	$(MAKE) typecheck
 	$(MAKE) test
 
-types: ## Rigenera worker-configuration.d.ts dopo un cambio a wrangler.jsonc
+types: ## Regenerate worker-configuration.d.ts after a change to wrangler.jsonc
 	pnpm exec wrangler types
 
-deploy: check ## Deploy su mock.esse.dev, solo dopo il giro verde
+deploy: check ## Deploy the Worker, only after a green check
 	pnpm exec wrangler deploy
 
-logs: ## Log in tempo reale del Worker in produzione
+logs: ## Live logs of the deployed Worker
 	pnpm exec wrangler tail
 
 .PHONY: help install dev test typecheck format check types deploy logs
