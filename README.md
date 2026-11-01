@@ -15,6 +15,7 @@ qualunque progetto: un mock si carica dal terminale e il link si manda a chi dev
 mock push docs/concepts/concept-a.html        # carica, stampa il link e lo copia
 mock push docs/concepts/concept-a.html        # di nuovo: stesso link, file aggiornati
 mock push ./dist --ttl 30d --label "demo"     # una cartella con index.html, scade fra 30 giorni
+mock push concept.html --with img/bottiglie  # più file che la pagina carica da JavaScript (ricordati)
 mock ls                                       # i mock serviti (--all: anche rimossi e scaduti)
 mock ttl concept-a.html none                  # toglie la scadenza
 mock rm concept-a.html                        # non lo serve più, i file restano

@@ -12,14 +12,17 @@ import { formatDate, localRefs, parseDuration } from './lib.ts';
 const CONFIG_DIR = join(homedir(), '.config', 'mockbox');
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
+// The --with paths of each pushed file, so the next push of the same file brings them again.
+const WITH_FILE = join(CONFIG_DIR, 'with.json');
 const DEFAULT_URL = 'https://mock.esse.dev';
 const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 
 const HELP = `mock - HTML mocks on mockbox
 
-  mock push <file.html|dir> [--ttl 30d|none] [--label text] [--new] [--no-copy]
+  mock push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
       Uploads a mock and prints its link. A file already pushed goes back to the same link;
       --new gives it a fresh one. A single HTML file brings along the relative files it uses.
+      --with adds files or folders the page loads from JavaScript; they are remembered.
   mock ls [--all]                 Live mocks (--all: also deleted and expired)
   mock info <id|path>             Details of one mock
   mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
@@ -99,20 +102,13 @@ interface Bundle {
 // The files of a mock. A directory is taken whole (dotfiles and node_modules aside) and opens
 // on its index.html. A single HTML file brings the files it references, its CSS included,
 // from anywhere inside its git repository (or its own directory outside one): the upload
-// starts from their common directory, so relative links keep working untouched.
-async function collect(target: string): Promise<Bundle> {
+// starts from their common directory, so relative links keep working untouched. `extra` adds
+// files or directories the page loads in a way no scan can see (a path built in JavaScript).
+async function collect(target: string, extra: string[] = []): Promise<Bundle> {
 	const info = await stat(target);
 	if (info.isDirectory()) {
 		const files = new Map<string, string>();
-		const walk = async (dir: string) => {
-			for (const entry of await readdir(dir, { withFileTypes: true })) {
-				if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-				const full = join(dir, entry.name);
-				if (entry.isDirectory()) await walk(full);
-				else if (entry.isFile()) files.set(toPosix(relative(target, full)), full);
-			}
-		};
-		await walk(target);
+		for (const full of await walkFiles(target)) files.set(toPosix(relative(target, full)), full);
 		if (!files.has('index.html')) throw new Error(`${target} has no index.html`);
 		return { files, entry: 'index.html' };
 	}
@@ -137,6 +133,15 @@ async function collect(target: string): Promise<Bundle> {
 		}
 	}
 
+	for (const path of extra) {
+		const base = await realpath(path);
+		const list = (await stat(base)).isDirectory() ? await walkFiles(base) : [base];
+		for (const full of list) {
+			if (!isInside(boundary, full)) throw new Error(`${path} is outside ${boundary}`);
+			found.add(full);
+		}
+	}
+
 	const root = [...found].map(dirname).reduce(commonDir);
 	const files = new Map<string, string>();
 	for (const full of found) files.set(toPosix(relative(root, full)), full);
@@ -148,6 +153,17 @@ async function collect(target: string): Promise<Bundle> {
 		return { files, entry: 'index.html' };
 	}
 	return { files, entry };
+}
+
+async function walkFiles(dir: string): Promise<string[]> {
+	const out: string[] = [];
+	for (const entry of await readdir(dir, { withFileTypes: true })) {
+		if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) out.push(...(await walkFiles(full)));
+		else if (entry.isFile()) out.push(full);
+	}
+	return out;
 }
 
 function gitRoot(dir: string): string | null {
@@ -224,7 +240,16 @@ function copy(text: string): boolean {
 async function push(target: string, values: Record<string, unknown>) {
 	if (!existsSync(target)) throw new Error(`${target} does not exist`);
 	const key = await realpath(target);
-	const bundle = await collect(key);
+	const withs = await readJsonFile<Record<string, string[]>>(WITH_FILE, {});
+	const given = (values.with as string[] | undefined) ?? [];
+	for (const p of given) if (!existsSync(p)) throw new Error(`${p} does not exist`);
+	const extra =
+		given.length > 0 ? await Promise.all(given.map((p) => realpath(p))) : (withs[key] ?? []);
+	const bundle = await collect(key, extra);
+	if (given.length > 0) {
+		withs[key] = extra;
+		await writePrivate(WITH_FILE, withs);
+	}
 	const opts = { ttl: values.ttl as string | undefined, label: values.label as string | undefined };
 	const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
 	const known = values.new ? undefined : registry[key];
@@ -276,6 +301,7 @@ async function main() {
 			label: { type: 'string' },
 			new: { type: 'boolean' },
 			'no-copy': { type: 'boolean' },
+			with: { type: 'string', multiple: true },
 			all: { type: 'boolean' },
 			purge: { type: 'boolean' },
 			help: { type: 'boolean', short: 'h' },
