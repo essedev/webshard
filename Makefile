@@ -21,8 +21,12 @@ typecheck: ## tsc on the Worker, the tests and the CLI
 format: ## Prettier on everything
 	pnpm format
 
-check: ## The full run: format, typecheck, tests
+lint: ## Prose language: English outside README.it.md (scripts/check-prose.py)
+	python3 scripts/check-prose.py
+
+check: ## The full run: format, prose language, typecheck, tests
 	pnpm format:check
+	$(MAKE) lint
 	$(MAKE) typecheck
 	$(MAKE) test
 
@@ -35,4 +39,4 @@ deploy: check ## Deploy the Worker, only after a green check
 logs: ## Live logs of the deployed Worker
 	pnpm exec wrangler tail
 
-.PHONY: help install dev test typecheck format check types deploy logs
+.PHONY: help install dev test typecheck format lint check types deploy logs
