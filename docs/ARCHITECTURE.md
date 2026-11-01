@@ -47,5 +47,5 @@ vede il mock, chi non ce l'ha non ha modo di trovarlo.
 
 ## Boundary
 
-Il Worker non conosce i progetti: niente logica per Liber o altri. Quale file è quale mock lo sa
+Il Worker non conosce i progetti: niente logica specifica di un progetto. Quale file è quale mock lo sa
 solo la CLI, sulla macchina di chi carica.
