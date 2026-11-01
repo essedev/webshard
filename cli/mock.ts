@@ -14,7 +14,6 @@ const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
 // The --with paths of each pushed file, so the next push of the same file brings them again.
 const WITH_FILE = join(CONFIG_DIR, 'with.json');
-const DEFAULT_URL = 'https://mock.esse.dev';
 const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 
 const HELP = `mock - HTML mocks on mockbox
@@ -28,7 +27,7 @@ const HELP = `mock - HTML mocks on mockbox
   mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
   mock rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
   mock restore <id|path>          Serves a removed mock again
-  mock login                      Saves URL and token (token read from stdin)
+  mock login [--url https://host]  Saves the server and its token (token read from stdin)
 
 Config: MOCKBOX_URL and MOCKBOX_TOKEN, or ${CONFIG_FILE}.`;
 
@@ -65,9 +64,11 @@ async function writePrivate(path: string, data: unknown): Promise<void> {
 
 async function config(): Promise<{ url: string; token: string }> {
 	const file = await readJsonFile<{ url?: string; token?: string }>(CONFIG_FILE, {});
-	const url = (process.env.MOCKBOX_URL ?? file.url ?? DEFAULT_URL).replace(/\/$/, '');
+	const url = (process.env.MOCKBOX_URL ?? file.url)?.replace(/\/$/, '');
+	if (!url)
+		throw new Error('no server: run "mock login --url https://your-host" or set MOCKBOX_URL');
 	const token = process.env.MOCKBOX_TOKEN ?? file.token;
-	if (!token) throw new Error(`no token: run "mock login" or set MOCKBOX_TOKEN`);
+	if (!token) throw new Error('no token: run "mock login" or set MOCKBOX_TOKEN');
 	return { url, token };
 }
 
@@ -281,13 +282,18 @@ async function push(target: string, values: Record<string, unknown>) {
 	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
 }
 
-async function login() {
+// The server comes from --url, then MOCKBOX_URL, then the one already saved: a fresh install
+// has no default host, so a token is never sent to a server nobody chose.
+async function login(given: string | undefined) {
+	const saved = await readJsonFile<{ url?: string }>(CONFIG_FILE, {});
+	const url = (given ?? process.env.MOCKBOX_URL ?? saved.url)?.replace(/\/$/, '');
+	if (!url) throw new Error('no server: run "mock login --url https://your-host"');
+	if (!/^https?:\/\//.test(url)) throw new Error(`not a URL: ${url}`);
 	if (process.stdin.isTTY) process.stderr.write('token, then Ctrl-D: ');
 	const chunks: Buffer[] = [];
 	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 	const token = Buffer.concat(chunks).toString('utf8').trim();
 	if (!token) throw new Error('empty token');
-	const url = (process.env.MOCKBOX_URL ?? DEFAULT_URL).replace(/\/$/, '');
 	await writePrivate(CONFIG_FILE, { url, token });
 	await api('GET', '/mocks');
 	console.log(`saved in ${CONFIG_FILE}, ${url} accepts the token`);
@@ -298,6 +304,7 @@ async function main() {
 		allowPositionals: true,
 		options: {
 			ttl: { type: 'string' },
+			url: { type: 'string' },
 			label: { type: 'string' },
 			new: { type: 'boolean' },
 			'no-copy': { type: 'boolean' },
@@ -358,7 +365,7 @@ async function main() {
 		}
 		case 'login':
 			need(0);
-			return login();
+			return login(values.url as string | undefined);
 		default:
 			throw new Error(`unknown command "${command}": see "mock --help"`);
 	}
