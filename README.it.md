@@ -1,0 +1,112 @@
+# mockbox
+
+[English](README.md) · **Italiano**
+
+Un Worker di Cloudflare e una piccola CLI per condividere mock HTML dietro link non
+indovinabili: carichi una pagina dal terminale, mandi il link, la aggiorni mentre la guardano.
+
+```text
+$ mock push docs/concepts/concept-b.html --ttl 30d
+https://mock.example.com/1551V8egh8RAsGSRKcSARK/
+  live, 23 files, "~/projects/app/docs/concepts/concept-b.html"
+  updated 2026-11-01 19:41, expires 2026-12-01 19:32
+  link copied
+```
+
+## Perché
+
+Un concept di design è un file HTML con qualche immagine accanto. Condividerlo non dovrebbe
+richiedere un deploy per mock, un progetto di hosting per cliente o un account per chi lo apre.
+mockbox serve ogni mock su `/<id>/`, dove l'id è di 128 bit casuali: chi ha il link vede il
+mock, nessun altro ha un modo per trovarlo.
+
+## Come funziona
+
+- **Worker** (`src/`): serve i mock da un bucket R2 ed espone `/_api` protetta da un token.
+- **CLI** (`cli/mock.ts`): carica un file o una cartella, ricorda quale file locale è quale
+  mock e rimanda lo stesso file allo stesso link.
+- Un file HTML singolo si porta dietro i file che usa (`src`, `href`, `srcset`, `url()`, CSS
+  compreso) da qualunque punto del suo repository git, così i link relativi funzionano senza
+  toccarli. I file che la pagina carica da JavaScript si aggiungono con `--with`.
+- Rimuovere un mock smette di servirlo e tiene i file; `--purge` li cancella per sempre.
+
+I dettagli, e il perché delle scelte, sono in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Modello di sicurezza
+
+Il link è l'unico segreto. È un compromesso voluto, e ha dei limiti:
+
+- Gli id sono 22 caratteri base62 (più di 128 bit). Non esiste un indice: un id sconosciuto,
+  un mock rimosso, uno scaduto e un file inesistente danno tutti lo stesso 404.
+- Ogni risposta pubblica manda `Referrer-Policy: no-referrer`, così il link non arriva ai font
+  e ai CDN che il mock carica, e `X-Robots-Tag: noindex` più un `robots.txt` che chiude tutto.
+  Le risposte sono `private, no-cache`.
+- Chi riceve un link lo può inoltrare. Per un mock che non deve circolare, metti Cloudflare
+  Access davanti a un percorso dedicato invece di affidarti al link.
+- Tutti i mock condividono un'origine, quindi il JavaScript di un mock può leggere il
+  `localStorage` di un altro. Per mock statici va bene; non caricare pagine che salvano dati
+  sensibili.
+- Il token di upload si confronta in tempo costante. Gli upload hanno un limite di 200 file e
+  50 MB.
+
+## Installazione
+
+Serve: un account Cloudflare con una zona, Workers e R2; Node 24 o successivo; pnpm.
+
+```bash
+git clone https://github.com/essedev/mockbox && cd mockbox
+make install                      # dependencies, and the `mock` command in ~/.local/bin
+pnpm exec wrangler login
+pnpm exec wrangler r2 bucket create mockbox
+```
+
+Imposta il tuo host in `wrangler.jsonc` (`routes`, un dominio personalizzato su una zona tua),
+poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
+a schermo:
+
+```bash
+TOKEN=$(openssl rand -hex 32)
+printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
+make deploy                       # runs the checks first
+printf %s "$TOKEN" | mock login --url https://mock.example.com
+unset TOKEN
+```
+
+La CLI salva host e token in `~/.config/mockbox/config.json` con permessi 600;
+`MOCKBOX_URL` e `MOCKBOX_TOKEN` hanno la precedenza.
+
+## Uso
+
+```bash
+mock push page.html                  # upload, print the link, copy it
+mock push page.html                  # again: same link, new files
+mock push page.html --new            # a fresh link for the same file
+mock push ./dist --ttl 30d           # a folder with an index.html, expiring in 30 days
+mock push page.html --with img/      # also files the page loads from JavaScript (remembered)
+mock ls                              # live mocks (--all: removed and expired too)
+mock ttl page.html none              # clear the expiry
+mock rm page.html                    # stop serving it, keep the files
+mock restore page.html               # serve it again
+mock rm page.html --purge            # delete the files for good
+```
+
+L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
+multipart `file:<path>`, più `entry`, `label` e `ttl` facoltativi; `GET`, `PATCH` e `DELETE`
+lavorano su `/_api/mocks/<id>`. Tutte vogliono `Authorization: Bearer <token>`.
+
+## Sviluppo
+
+```bash
+make dev        # the Worker on :4630 with a local R2, token in .dev.vars
+make check      # format, prose language, typecheck, tests
+make logs       # live logs of the deployed Worker
+```
+
+## Stato
+
+Usato ogni giorno dal suo autore per condividere concept di design con clienti e colleghi.
+Pensato per un utente solo: un token, nessun account.
+
+## Licenza
+
+[MIT](LICENSE)

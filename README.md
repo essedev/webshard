@@ -1,42 +1,109 @@
 # mockbox
 
-Ospita mock HTML su `https://mock.esse.dev/<id>/`, dove l'id è casuale a 128 bit. Generico, per
-qualunque progetto: un mock si carica dal terminale e il link si manda a chi deve vederlo.
+**English** · [Italiano](README.it.md)
 
-## Stack
+A Cloudflare Worker and a small CLI to share HTML mocks behind unguessable links: push a page
+from the terminal, send the link, update it in place while people look at it.
 
-- Cloudflare Worker in TypeScript, file su R2 (bucket `mockbox`)
-- CLI `mock` in TypeScript, eseguita da Node senza build
-- Test con `@cloudflare/vitest-plugin` contro un R2 locale
-
-## Uso
-
-```bash
-mock push docs/concepts/concept-a.html        # carica, stampa il link e lo copia
-mock push docs/concepts/concept-a.html        # di nuovo: stesso link, file aggiornati
-mock push ./dist --ttl 30d --label "demo"     # una cartella con index.html, scade fra 30 giorni
-mock push concept.html --with img/bottiglie  # più file che la pagina carica da JavaScript (ricordati)
-mock ls                                       # i mock serviti (--all: anche rimossi e scaduti)
-mock ttl concept-a.html none                  # toglie la scadenza
-mock rm concept-a.html                        # non lo serve più, i file restano
-mock restore concept-a.html                   # lo serve di nuovo
-mock rm concept-a.html --purge                # cancella i file per sempre
+```text
+$ mock push docs/concepts/concept-b.html --ttl 30d
+https://mock.example.com/1551V8egh8RAsGSRKcSARK/
+  live, 23 files, "~/projects/app/docs/concepts/concept-b.html"
+  updated 2026-11-01 19:41, expires 2026-12-01 19:32
+  link copied
 ```
 
-## Setup
+## Why
+
+A design concept is a single HTML file with a few images next to it. Sharing it should not take
+a deploy per mock, a hosting project per client, or an account for whoever opens it. mockbox
+serves each mock at `/<id>/`, where the id is 128 random bits: whoever has the link sees the
+mock, and nobody else has a way to find it.
+
+## How it works
+
+- **Worker** (`src/`): serves mocks from an R2 bucket and exposes a token-protected `/_api`.
+- **CLI** (`cli/mock.ts`): uploads a file or a folder, remembers which local file is which mock,
+  and pushes the same file back to the same link.
+- A single HTML file brings along the files it references (`src`, `href`, `srcset`, `url()`,
+  CSS included) from anywhere inside its git repository, so relative links keep working
+  untouched. Files a page loads from JavaScript are added with `--with`.
+- Removing a mock stops serving it and keeps the files; `--purge` deletes them for good.
+
+The details, and the reasons behind them, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Security model
+
+The link is the only secret. That is a deliberate trade-off, and it has limits:
+
+- Ids are 22 base62 characters (more than 128 bits). There is no index: an unknown id, a
+  removed mock, an expired one and a missing file all return the same 404.
+- Every public response sends `Referrer-Policy: no-referrer`, so the link does not leak to the
+  fonts and CDNs a mock loads, and `X-Robots-Tag: noindex` plus a `robots.txt` that closes
+  everything. Responses are `private, no-cache`.
+- Whoever receives a link can forward it. For a mock that must not circulate, put Cloudflare
+  Access in front of a dedicated path instead of relying on the link.
+- All mocks share one origin, so the JavaScript of one mock can read the `localStorage` of
+  another. Fine for static mocks; do not upload pages that store anything sensitive.
+- The upload token is compared in constant time. Uploads are limited to 200 files and 50 MB.
+
+## Install
+
+Requirements: a Cloudflare account with a zone, Workers and R2; Node 24 or later; pnpm.
 
 ```bash
-make install    # dipendenze e symlink ~/.local/bin/mock
-make check      # format, typecheck, test
-make deploy     # dopo il giro verde
+git clone https://github.com/essedev/mockbox && cd mockbox
+make install                      # dependencies, and the `mock` command in ~/.local/bin
+pnpm exec wrangler login
+pnpm exec wrangler r2 bucket create mockbox
 ```
 
-Il token sta nel secret `UPLOAD_TOKEN` del Worker e in `~/.config/mockbox/config.json` (permessi
-600). Per cambiarlo: `wrangler secret put UPLOAD_TOKEN` e poi `mock login` con lo stesso valore da
-stdin.
+Set your own host in `wrangler.jsonc` (`routes`, a custom domain on a zone you own), then create
+the token, deploy, and log the CLI in. The token goes through pipes and never reaches the screen:
 
-## Documentazione
+```bash
+TOKEN=$(openssl rand -hex 32)
+printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
+make deploy                       # runs the checks first
+printf %s "$TOKEN" | mock login --url https://mock.example.com
+unset TOKEN
+```
 
-- [Architettura](docs/ARCHITECTURE.md)
-- [Convenzioni](docs/CONVENTIONS.md)
-- [Roadmap](docs/ROADMAP.md)
+The CLI saves the host and the token in `~/.config/mockbox/config.json` with mode 600;
+`MOCKBOX_URL` and `MOCKBOX_TOKEN` override it.
+
+## Usage
+
+```bash
+mock push page.html                  # upload, print the link, copy it
+mock push page.html                  # again: same link, new files
+mock push page.html --new            # a fresh link for the same file
+mock push ./dist --ttl 30d           # a folder with an index.html, expiring in 30 days
+mock push page.html --with img/      # also files the page loads from JavaScript (remembered)
+mock ls                              # live mocks (--all: removed and expired too)
+mock ttl page.html none              # clear the expiry
+mock rm page.html                    # stop serving it, keep the files
+mock restore page.html               # serve it again
+mock rm page.html --purge            # delete the files for good
+```
+
+The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
+fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
+work on `/_api/mocks/<id>`. All of them want `Authorization: Bearer <token>`.
+
+## Development
+
+```bash
+make dev        # the Worker on :4630 with a local R2, token in .dev.vars
+make check      # format, prose language, typecheck, tests
+make logs       # live logs of the deployed Worker
+```
+
+## Status
+
+In daily use by its author to share design concepts with clients and colleagues. Single user by
+design: one token, no accounts.
+
+## License
+
+[MIT](LICENSE)
