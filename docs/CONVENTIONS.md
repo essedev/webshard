@@ -24,7 +24,8 @@ The rules of this repository.
 | CLI messages and API errors        | English                                   |
 | Commit messages                    | English, Conventional Commits             |
 
-`scripts/check-prose.py` enforces it and runs in `make lint`.
+`scripts/check-prose.py` enforces it and runs in `make lint`. A path that is Italian on purpose
+goes in `.prose-allow` (one glob per line); a single line opts out with the marker `prose-allow`.
 
 ## Glossary
 
