@@ -33,6 +33,8 @@ describe('localRefs', () => {
 describe('formatComments', () => {
 	const base: Comment = {
 		id: 'a',
+		parentId: null,
+		deleted: false,
 		version: 2,
 		page: 'index.html',
 		anchor: { selector: 'main > h1', text: 'Pricing' },
@@ -81,5 +83,46 @@ describe('formatComments', () => {
 		expect(formatComments('u', 2, comments, true)).toContain('2026-11-20 14:03, resolved');
 		expect(formatComments('u', 2, [comments[2]])).toBe('no open comments');
 		expect(formatComments('u', 2, [], true)).toBe('no comments');
+	});
+});
+
+describe('formatComments with replies', () => {
+	const root: Comment = {
+		id: 'r',
+		parentId: null,
+		deleted: false,
+		version: 1,
+		page: 'index.html',
+		anchor: null,
+		body: 'Why blue?',
+		author: { name: 'Anna', verified: false, role: null },
+		resolvedAt: null,
+		createdAt: '2026-11-20T14:03:00.000Z',
+	};
+	const reply: Comment = {
+		...root,
+		id: 'x',
+		parentId: 'r',
+		body: 'Brand color',
+		author: { name: 'Mario', verified: true, role: 'reviewer' },
+	};
+
+	it('nests replies under the comment they answer, a deleted one as a placeholder', () => {
+		const text = formatComments('u', 1, [root, reply]);
+		expect(text).toContain(
+			[
+				'- **Anna**, 2026-11-20 14:03',
+				'  > Why blue?',
+				'  - **Mario (verified)**, 2026-11-20 14:03',
+				'    > Brand color',
+			].join('\n'),
+		);
+		const gone = formatComments('u', 1, [{ ...root, deleted: true, body: '' }, reply]);
+		expect(gone).toContain('- *deleted comment*\n  - **Mario (verified)**');
+	});
+
+	it('hides the replies of a resolved thread with it', () => {
+		const resolved = { ...root, resolvedAt: '2026-11-20T15:00:00.000Z' };
+		expect(formatComments('u', 1, [resolved, reply])).toBe('no open comments');
 	});
 });

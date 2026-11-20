@@ -41,6 +41,8 @@ export function formatDate(iso: string | null): string {
 /** A comment as `/_api/mocks/<id>/comments` returns it. */
 export interface Comment {
 	id: string;
+	parentId: string | null;
+	deleted: boolean;
 	version: number;
 	page: string;
 	anchor: { selector?: string; text?: string } | null;
@@ -51,15 +53,20 @@ export interface Comment {
 }
 
 // Markdown for whoever applies the feedback, often an agent: grouped by page and version, the
-// version the link serves first, and for each comment where on the page it points.
-/** The comments of a mock as Markdown; resolved ones only with `all`. */
+// version the link serves first, and for each thread where on the page it points, with its
+// replies nested under it.
+/** The comment threads of a mock as Markdown; resolved ones only with `all`. */
 export function formatComments(
 	url: string,
 	latest: number,
 	comments: Comment[],
 	all = false,
 ): string {
-	const shown = comments.filter((c) => all || c.resolvedAt === null);
+	const replies = new Map<string, Comment[]>();
+	for (const c of comments) {
+		if (c.parentId) replies.set(c.parentId, [...(replies.get(c.parentId) ?? []), c]);
+	}
+	const shown = comments.filter((c) => !c.parentId && (all || c.resolvedAt === null));
 	if (shown.length === 0) return all ? 'no comments' : 'no open comments';
 	const groups = new Map<string, Comment[]>();
 	for (const c of shown) {
@@ -77,9 +84,8 @@ export function formatComments(
 		const live = Number(version) === latest ? ', the one the link serves' : '';
 		out.push('', `## ${page}, version ${version}${live}`, '');
 		for (const c of groups.get(key)!) {
-			const who = c.author.verified ? `${c.author.name} (verified)` : c.author.name;
 			const state = c.resolvedAt ? ', resolved' : '';
-			out.push(`- **${who}**, ${formatDate(c.createdAt)}${state}`);
+			out.push(c.deleted ? `- *deleted comment*${state}` : `- ${byline(c)}${state}`);
 			const target = [
 				c.anchor?.selector ? `\`${c.anchor.selector}\`` : '',
 				c.anchor?.text ? `"${c.anchor.text}"` : '',
@@ -87,8 +93,17 @@ export function formatComments(
 				.filter(Boolean)
 				.join(' ');
 			if (target) out.push(`  On: ${target}`);
-			for (const line of c.body.split('\n')) out.push(`  > ${line}`);
+			if (!c.deleted) for (const line of c.body.split('\n')) out.push(`  > ${line}`);
+			for (const r of replies.get(c.id) ?? []) {
+				out.push(`  - ${byline(r)}`);
+				for (const line of r.body.split('\n')) out.push(`    > ${line}`);
+			}
 		}
 	}
 	return out.join('\n');
+}
+
+function byline(c: Comment): string {
+	const who = c.author.verified ? `${c.author.name} (verified)` : c.author.name;
+	return `**${who}**, ${formatDate(c.createdAt)}`;
 }

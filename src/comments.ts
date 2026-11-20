@@ -1,4 +1,5 @@
-// Comments on mocks and the identities behind them, stored in D1. Two kinds of author: a person
+// Comments on mocks and the identities behind them, stored in D1. A comment without a parent
+// opens a thread on a point of a page; replies hang off it, one level deep, and share its place. Two kinds of author: a person
 // invited with a personal link (`#r=<key>`, the name is the one the owner gave, so it is
 // verified) and anyone else with the link, through a key their browser generated and a name
 // they typed. Either way the server keeps only the SHA-256 of the key, and a key can edit and
@@ -42,14 +43,20 @@ interface CommentRow {
 	author_name: string;
 	reviewer_id: string | null;
 	reviewer_role: 'owner' | 'reviewer' | null;
+	parent_id: string | null;
 	resolved_at: string | null;
 	created_at: string;
 	updated_at: string;
+	deleted_at: string | null;
 }
 
+// A deleted comment that opens a thread with live replies stays as a placeholder (`deleted`,
+// no body, no author), so the replies keep the question they answer.
 /** A comment as callers see it: never the key hash, only whether the caller wrote it. */
 export interface CommentView {
 	id: string;
+	parentId: string | null;
+	deleted: boolean;
 	version: number;
 	page: string;
 	anchor: unknown;
@@ -87,7 +94,11 @@ export async function identify(
 	return { kind: 'reviewer', keyHash, reviewer };
 }
 
-/** The live comments of a mock, oldest first, as `identity` sees them. */
+// Live comments, plus deleted thread openers that still have live replies.
+const VISIBLE = `(c.deleted_at IS NULL OR (c.parent_id IS NULL AND EXISTS (
+	SELECT 1 FROM comments x WHERE x.parent_id = c.id AND x.deleted_at IS NULL)))`;
+
+/** The visible comments of a mock, oldest first, as `identity` sees them. */
 export async function listComments(
 	db: D1Database,
 	mockId: string,
@@ -97,7 +108,7 @@ export async function listComments(
 		.prepare(
 			`SELECT c.*, r.role AS reviewer_role FROM comments c
 			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
-			 WHERE c.mock_id = ? AND c.deleted_at IS NULL ORDER BY c.created_at, c.id`,
+			 WHERE c.mock_id = ? AND ${VISIBLE} ORDER BY c.created_at, c.id`,
 		)
 		.bind(mockId)
 		.all<CommentRow>();
@@ -105,7 +116,9 @@ export async function listComments(
 	return results.map((row) => toView(row, own));
 }
 
-/** A new comment by `identity` on a page of a version of the mock. */
+// A reply takes version, page and anchor from the comment it answers, so every message of a
+// thread sits on the same point and the export can group them without looking up the parent.
+/** A new comment by `identity`: on a page of a version, or a reply when `parent` is given. */
 export async function createComment(
 	db: D1Database,
 	manifest: Manifest,
@@ -113,13 +126,22 @@ export async function createComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView> {
 	const author = writer(identity);
-	const version = findVersion(manifest, Number(input.version));
-	if (!version) throw new BadRequest('unknown version');
-	const page = input.page;
-	if (typeof page !== 'string' || !version.files.includes(page) || !/\.html?$/i.test(page)) {
-		throw new BadRequest('unknown page');
+	let place: { version: number; page: string; anchor: string; parent: string | null };
+	if (input.parent !== undefined) {
+		if (typeof input.parent !== 'string') throw new BadRequest('parent must be a comment id');
+		const parent = await getRow(db, manifest.id, input.parent, true);
+		if (!parent) throw new BadRequest('unknown parent');
+		if (parent.parent_id !== null) throw new BadRequest('replies go to the first comment');
+		place = { ...parent, parent: parent.id };
+	} else {
+		const version = findVersion(manifest, Number(input.version));
+		if (!version) throw new BadRequest('unknown version');
+		const page = input.page;
+		if (typeof page !== 'string' || !version.files.includes(page) || !/\.html?$/i.test(page)) {
+			throw new BadRequest('unknown page');
+		}
+		place = { version: version.n, page, anchor: parseAnchor(input.anchor), parent: null };
 	}
-	const anchor = parseAnchor(input.anchor);
 	const body = parseBody(input.body);
 	let name: string;
 	if (author.kind === 'reviewer') name = author.reviewer.name;
@@ -135,22 +157,25 @@ export async function createComment(
 	const row: CommentRow = {
 		id: newId(),
 		mock_id: manifest.id,
-		version: version.n,
-		page,
-		anchor,
+		version: place.version,
+		page: place.page,
+		anchor: place.anchor,
 		body,
 		author_key_hash: author.keyHash,
 		author_name: name,
 		reviewer_id: author.kind === 'reviewer' ? author.reviewer.id : null,
 		reviewer_role: author.kind === 'reviewer' ? author.reviewer.role : null,
+		parent_id: place.parent,
 		resolved_at: null,
 		created_at: now,
 		updated_at: now,
+		deleted_at: null,
 	};
 	await db
 		.prepare(
 			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
-			 author_name, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 author_name, reviewer_id, parent_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		.bind(
 			row.id,
@@ -162,6 +187,7 @@ export async function createComment(
 			row.author_key_hash,
 			row.author_name,
 			row.reviewer_id,
+			row.parent_id,
 			row.created_at,
 			row.updated_at,
 		)
@@ -169,9 +195,9 @@ export async function createComment(
 	return toView(row, author.keyHash);
 }
 
-// The text belongs to whoever wrote it; marking a comment resolved, or open again, is open to
-// anyone taking part in the review.
-/** The comment after changing its text (author only) or its resolved state (anyone). */
+// The text belongs to whoever wrote it; marking a thread resolved, or open again, is open to
+// anyone taking part in the review, and only on the comment that opens it.
+/** The comment after changing its text (author only) or its thread's resolved state (anyone). */
 export async function updateComment(
 	db: D1Database,
 	mockId: string,
@@ -180,16 +206,18 @@ export async function updateComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView | null> {
 	const author = writer(identity);
-	const row = await getRow(db, mockId, commentId);
+	const row = await getRow(db, mockId, commentId, true);
 	if (!row) return null;
 	const now = new Date().toISOString();
 	if ('body' in input) {
+		if (row.deleted_at) throw new BadRequest('the comment was deleted');
 		if (row.author_key_hash !== author.keyHash) throw new Forbidden('not your comment');
 		row.body = parseBody(input.body);
 		row.updated_at = now;
 	}
 	if ('resolved' in input) {
 		if (typeof input.resolved !== 'boolean') throw new BadRequest('resolved must be a boolean');
+		if (row.parent_id) throw new BadRequest('only the first comment of a thread is resolved');
 		row.resolved_at = input.resolved ? (row.resolved_at ?? now) : null;
 	}
 	await db
@@ -303,30 +331,32 @@ function writer(identity: Identity) {
 	return identity;
 }
 
-async function getRow(db: D1Database, mockId: string, commentId: string) {
+// `visible` also finds a deleted thread opener that still has live replies.
+async function getRow(db: D1Database, mockId: string, commentId: string, visible = false) {
 	return db
 		.prepare(
 			`SELECT c.*, r.role AS reviewer_role FROM comments c
 			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
-			 WHERE c.mock_id = ? AND c.id = ? AND c.deleted_at IS NULL`,
+			 WHERE c.mock_id = ? AND c.id = ? AND ${visible ? VISIBLE : 'c.deleted_at IS NULL'}`,
 		)
 		.bind(mockId, commentId)
 		.first<CommentRow>();
 }
 
 function toView(row: CommentRow, ownKeyHash: string | null): CommentView {
+	const deleted = row.deleted_at !== null;
 	return {
 		id: row.id,
+		parentId: row.parent_id,
+		deleted,
 		version: row.version,
 		page: row.page,
 		anchor: JSON.parse(row.anchor),
-		body: row.body,
-		author: {
-			name: row.author_name,
-			verified: row.reviewer_id !== null,
-			role: row.reviewer_role,
-		},
-		mine: ownKeyHash !== null && row.author_key_hash === ownKeyHash,
+		body: deleted ? '' : row.body,
+		author: deleted
+			? { name: '', verified: false, role: null }
+			: { name: row.author_name, verified: row.reviewer_id !== null, role: row.reviewer_role },
+		mine: !deleted && ownKeyHash !== null && row.author_key_hash === ownKeyHash,
 		resolvedAt: row.resolved_at,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,

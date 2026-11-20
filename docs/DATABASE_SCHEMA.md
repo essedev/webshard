@@ -36,9 +36,14 @@ their name.
 | `author_key_hash` | TEXT    | SHA-256 of the key that wrote it: only that key edits it    |
 | `author_name`     | TEXT    | the reviewer's name, or the one the browser user typed      |
 | `reviewer_id`     | TEXT    | set when written through a personal link                    |
+| `parent_id`       | TEXT    | the comment a reply answers; one level, so never a reply    |
 | `resolved_at`     | TEXT    | anyone taking part can resolve or reopen                    |
 | `created_at`      | TEXT    |                                                             |
 | `updated_at`      | TEXT    | changes when the body does                                  |
 | `deleted_at`      | TEXT    | soft delete, by the author or by the owner                  |
+
+A reply copies `version`, `page` and `anchor` from the comment it answers, and only the comment
+that opens a thread is resolved. A deleted thread opener with live replies is still listed, as a
+placeholder without body or author.
 
 `rm --purge` deletes the rows of the mock in both tables, like its files in R2.

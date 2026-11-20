@@ -92,8 +92,8 @@ mock rm page.html --purge            # delete the files for good
 
 ### Comments
 
-Reviewers leave comments on any point of the page, Figma style. They are off until a mock turns
-them on:
+Reviewers leave comments on any point of the page and reply to each other, Figma style. They are
+off until a mock turns them on:
 
 ```bash
 mock push page.html --comments       # turn them on: anyone with the link comments

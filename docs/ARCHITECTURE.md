@@ -69,6 +69,10 @@ link sees the mock, whoever does not has no way to find it.
   stays in the list with a link to its own version, instead of a pin on the wrong spot. The
   overlay runs in a Shadow DOM, captures clicks only while a comment is being placed, and
   resolves anchors again when the mock changes its own DOM.
+- **Threads, one level deep**: a comment without a parent opens a thread on a point; replies
+  share its place and its resolved state, as in Figma. Deleting the comment that opens a thread
+  leaves a placeholder while it has replies, so one person's delete does not take down what
+  others wrote.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
   2000 comments, bodies at most 4000 characters, anchors at most 2 KB.

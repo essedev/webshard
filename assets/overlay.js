@@ -8,7 +8,8 @@
 	/** @typedef {{ selector?: string, x?: number, y?: number, text?: string, tag?: string }} Anchor */
 	/** @typedef {{ name: string, verified: boolean, role: 'owner' | 'reviewer' | null }} Author */
 	/**
-	 * @typedef {{ id: string, version: number, page: string, anchor: Anchor, body: string,
+	 * @typedef {{ id: string, parentId: string | null, deleted: boolean, version: number,
+	 *   page: string, anchor: Anchor, body: string,
 	 *   author: Author, mine: boolean, resolvedAt: string | null, createdAt: string,
 	 *   updatedAt: string }} Comment
 	 */
@@ -84,9 +85,13 @@
 		placing: false,
 		panel: false,
 		showResolved: false,
-		/** @type {null | { kind: 'draft', anchor: Anchor, x: number, y: number } | { kind: 'comment', id: string, editing: boolean, confirming: boolean }} */
+		/** @type {null | { kind: 'draft', anchor: Anchor, x: number, y: number } | { kind: 'thread', id: string, editing: string | null, confirming: string | null }} */
 		popover: null,
 		error: '',
+		/** @type {Record<string, string>} */
+		fields: {},
+		// The field to focus after the next render.
+		focus: '',
 	};
 
 	// API.
@@ -215,8 +220,8 @@
 	const host = document.createElement('mockbox-comments');
 	host.style.cssText =
 		'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block';
-	const root = host.attachShadow({ mode: 'open' });
-	root.innerHTML = `<style>${STYLE()}</style>`;
+	const shadow = host.attachShadow({ mode: 'open' });
+	shadow.innerHTML = `<style>${STYLE()}</style>`;
 	(document.body ?? document.documentElement).appendChild(host);
 
 	/**
@@ -245,7 +250,7 @@
 	const layer = h('div', { class: 'layer' });
 	const hover = h('div', { class: 'hover' });
 	const chrome = h('div', { class: 'chrome' });
-	root.append(layer, hover, chrome);
+	shadow.append(layer, hover, chrome);
 
 	const cursorStyle = document.createElement('style');
 	cursorStyle.textContent = '*{cursor:crosshair !important}';
@@ -255,8 +260,20 @@
 	/** @type {Map<string, { comment: Comment, el: Element }>} */
 	let placed = new Map();
 
+	// Pins, numbers and the list are about threads: the comments without a parent.
 	function visible() {
-		return data.comments.filter((c) => ui.showResolved || c.resolvedAt === null);
+		return data.comments.filter((c) => !c.parentId && (ui.showResolved || c.resolvedAt === null));
+	}
+
+	/** @param {string} id */
+	function repliesOf(id) {
+		return data.comments.filter((c) => c.parentId === id);
+	}
+
+	/** @param {Comment} root */
+	function summary(root) {
+		const first = root.deleted ? repliesOf(root.id)[0] : root;
+		return first ? `${first.author.name}: ${first.body}` : '';
 	}
 
 	function render() {
@@ -273,13 +290,13 @@
 	function numbering() {
 		/** @type {Map<string, number>} */
 		const n = new Map();
-		data.comments.forEach((c, i) => n.set(c.id, i + 1));
+		data.comments.filter((c) => !c.parentId).forEach((c, i) => n.set(c.id, i + 1));
 		return n;
 	}
 
 	function renderChrome() {
 		const numbers = numbering();
-		const open = data.comments.filter((c) => c.resolvedAt === null);
+		const open = data.comments.filter((c) => !c.parentId && c.resolvedAt === null);
 		const revoked = data.me !== null && 'revoked' in data.me;
 
 		layer.replaceChildren(
@@ -288,10 +305,10 @@
 					'button',
 					{
 						class: `pin${c.version !== version ? ' other' : ''}${c.resolvedAt ? ' done' : ''}${
-							ui.popover?.kind === 'comment' && ui.popover.id === c.id ? ' active' : ''
+							ui.popover?.kind === 'thread' && ui.popover.id === c.id ? ' active' : ''
 						}`,
 						'data-id': c.id,
-						title: `${c.author.name}: ${c.body.slice(0, 80)}`,
+						title: summary(c).slice(0, 100),
 						onclick: (/** @type {Event} */ e) => {
 							e.stopPropagation();
 							openComment(c.id);
@@ -326,7 +343,7 @@
 			);
 		}
 		if (ui.panel) parts.push(renderPanel(numbers, revoked));
-		const popover = keepPopover(numbers, revoked);
+		const popover = renderPopover(numbers, revoked);
 		if (popover) parts.push(popover);
 		parts.push(
 			h(
@@ -355,17 +372,25 @@
 				),
 			),
 		);
-		// Moving a node out and back in drops its focus: the field being typed in gets it back,
-		// with the caret where it was.
+		// The rebuilt field gets the focus back, with the caret where it was.
 		const active = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
-			root.activeElement
+			shadow.activeElement
 		);
+		const focusKey = ui.focus || active?.dataset?.field || '';
 		const caret =
-			active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+			!ui.focus && active && 'selectionStart' in active
+				? [active.selectionStart, active.selectionEnd]
+				: null;
+		ui.focus = '';
 		chrome.replaceChildren(...parts);
-		if (active && active.isConnected && root.activeElement !== active) {
-			active.focus({ preventScroll: true });
-			if (caret) active.setSelectionRange(caret[0], caret[1]);
+		const field = focusKey
+			? /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
+					chrome.querySelector(`[data-field="${CSS.escape(focusKey)}"]`)
+				)
+			: null;
+		if (field) {
+			field.focus({ preventScroll: true });
+			if (caret) field.setSelectionRange(caret[0], caret[1]);
 		}
 	}
 
@@ -407,6 +432,7 @@
 
 		/** @param {Comment} c */
 		const item = (c) => {
+			const replies = repliesOf(c.id);
 			const local = c.page === page && placed.has(c.id);
 			const sameDoc = c.page === page && c.version === version;
 			const href = `/${mockId}/@${c.version}/${c.page}#c=${c.id}`;
@@ -426,14 +452,17 @@
 					h(
 						'span',
 						{ class: 'meta' },
-						h('strong', {}, c.author.name),
+						c.deleted ? h('em', { class: 'muted' }, T.deleted) : h('strong', {}, c.author.name),
 						c.author.verified ? h('span', { class: 'badge' }, T.verified) : null,
 						h('span', { class: 'muted' }, ` v${c.version}`),
 						c.page !== page ? h('span', { class: 'muted' }, ` · ${c.page}`) : null,
 						c.resolvedAt ? h('span', { class: 'muted' }, ` · ${T.resolved}`) : null,
 						!local && c.page === page ? h('span', { class: 'muted' }, ` · ${T.notFound}`) : null,
+						replies.length > 0
+							? h('span', { class: 'muted' }, ` · ${T.replies(replies.length)}`)
+							: null,
 					),
-					h('span', { class: 'body' }, c.body),
+					h('span', { class: 'body' }, c.deleted ? (replies[0]?.body ?? '') : c.body),
 				),
 			);
 		};
@@ -495,25 +524,37 @@
 		);
 	}
 
-	// A popover with a text field in use is kept as it is across renders: the mock changing its
-	// DOM, or a refresh, must not wipe what the reviewer is typing.
-	/** @type {{ key: string, node: HTMLElement } | null} */
-	let typing = null;
-
-	/** @param {Map<string, number>} numbers @param {boolean} revoked */
-	function keepPopover(numbers, revoked) {
-		const p = ui.popover;
-		const key =
-			p?.kind === 'draft'
-				? `draft:${p.x}:${p.y}`
-				: p?.kind === 'comment' && p.editing
-					? `edit:${p.id}`
-					: '';
-		if (key && typing?.key === key) return typing.node;
-		const node = renderPopover(numbers, revoked);
-		typing = key && node ? { key, node } : null;
-		return node;
+	// Text fields keep their value in `ui.fields`, keyed by what they are for: the overlay is
+	// rebuilt on every change, and the mock changing its DOM or a refresh must not wipe what the
+	// reviewer is typing.
+	/**
+	 * @template {HTMLInputElement | HTMLTextAreaElement} E
+	 * @param {string} key @param {E} el @param {() => void} [submit] @returns {E}
+	 */
+	function bind(key, el, submit) {
+		el.dataset.field = key;
+		if (key in ui.fields) el.value = ui.fields[key];
+		el.addEventListener('input', () => (ui.fields[key] = el.value));
+		if (submit) {
+			el.addEventListener('keydown', (e) => {
+				const k = /** @type {KeyboardEvent} */ (e);
+				if (k.key === 'Enter' && (k.metaKey || k.ctrlKey)) submit();
+			});
+		}
+		return el;
 	}
+
+	/** @param {string} key */
+	const take = (key) => {
+		const value = (ui.fields[key] ?? '').trim();
+		return value;
+	};
+	/** @param {string[]} keys */
+	const clear = (...keys) => keys.forEach((k) => delete ui.fields[k]);
+
+	/** @param {string} iso */
+	const when = (iso) =>
+		new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
 	function renderPopover(numbers, revoked) {
@@ -521,22 +562,14 @@
 		if (!p) return null;
 		if (p.kind === 'draft') {
 			const needsName = !reviewerKey() && !load(NAME_KEY);
-			const nameInput = needsName
-				? /** @type {HTMLInputElement} */ (
-						h('input', { class: 'name', placeholder: T.yourName, maxLength: 60 })
-					)
-				: null;
-			const text = /** @type {HTMLTextAreaElement} */ (
-				h('textarea', { placeholder: T.placeholder, maxLength: 4000, rows: 3 })
-			);
 			const submit = () =>
 				run(async () => {
-					const body = text.value.trim();
+					const body = take('draft');
 					if (!body) return;
-					if (nameInput) {
-						const name = nameInput.value.trim();
+					if (needsName) {
+						const name = take('name');
 						if (!name) {
-							nameInput.focus();
+							ui.focus = 'name';
 							throw new Error(T.nameNeeded);
 						}
 						save(NAME_KEY, name.slice(0, 60));
@@ -549,71 +582,85 @@
 						name: load(NAME_KEY) ?? undefined,
 					});
 					upsert(c);
-					ui.popover = { kind: 'comment', id: c.id, editing: false, confirming: false };
+					clear('draft', 'name');
+					ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
 				});
-			text.addEventListener('keydown', (e) => {
-				if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();
-			});
-			const box = h(
+			return h(
 				'div',
 				{ class: 'popover', 'data-x': p.x, 'data-y': p.y },
-				nameInput,
-				text,
-				h(
-					'div',
-					{ class: 'actions' },
-					h('button', { class: 'link', onclick: () => ((ui.popover = null), render()) }, T.cancel),
-					h('button', { class: 'primary', onclick: submit }, T.send),
+				needsName
+					? bind(
+							'name',
+							/** @type {HTMLInputElement} */ (
+								h('input', { class: 'name', placeholder: T.yourName, maxLength: 60 })
+							),
+						)
+					: null,
+				bind(
+					'draft',
+					/** @type {HTMLTextAreaElement} */ (
+						h('textarea', { placeholder: T.placeholder, maxLength: 4000, rows: 3 })
+					),
+					submit,
 				),
-			);
-			queueMicrotask(() => (nameInput ?? text).focus());
-			return box;
-		}
-
-		const c = data.comments.find((x) => x.id === p.id);
-		if (!c) return null;
-		const where = placed.get(c.id);
-		const date = new Date(c.createdAt).toLocaleString(undefined, {
-			dateStyle: 'medium',
-			timeStyle: 'short',
-		});
-		/** @type {HTMLElement} */
-		let content;
-		if (p.editing) {
-			const text = /** @type {HTMLTextAreaElement} */ (
-				h('textarea', { value: c.body, maxLength: 4000, rows: 4 })
-			);
-			const saveEdit = () =>
-				run(async () => {
-					upsert(await request('PATCH', `/${c.id}`, { body: text.value }));
-					p.editing = false;
-				});
-			text.addEventListener('keydown', (e) => {
-				if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveEdit();
-			});
-			queueMicrotask(() => text.focus());
-			content = h(
-				'div',
-				{},
-				text,
-				h(
-					'div',
-					{ class: 'actions' },
-					h('button', { class: 'link', onclick: () => ((p.editing = false), render()) }, T.cancel),
-					h('button', { class: 'primary', onclick: saveEdit }, T.save),
-				),
-			);
-		} else if (p.confirming) {
-			content = h(
-				'div',
-				{},
-				h('p', {}, T.confirmDelete),
 				h(
 					'div',
 					{ class: 'actions' },
 					h(
 						'button',
-						{ class: 'link', onclick: () => ((p.confirming = false), render()) },
+						{ class: 'link', onclick: () => (clear('draft'), (ui.popover = null), render()) },
+						T.cancel,
+					),
+					h('button', { class: 'primary', onclick: submit }, T.send),
+				),
+			);
+		}
+
+		const root = data.comments.find((x) => x.id === p.id);
+		if (!root) return null;
+		const messages = [root, ...repliesOf(root.id)];
+
+		/** @param {Comment} m */
+		const message = (m) => {
+			if (m.deleted)
+				return h('div', { class: 'message' }, h('p', { class: 'muted gone' }, T.deleted));
+			/** @type {HTMLElement} */
+			let content;
+			if (p.editing === m.id) {
+				const key = `edit:${m.id}`;
+				const saveEdit = () =>
+					run(async () => {
+						upsert(await request('PATCH', `/${m.id}`, { body: take(key) }));
+						clear(key);
+						p.editing = null;
+					});
+				content = h(
+					'div',
+					{},
+					bind(
+						key,
+						/** @type {HTMLTextAreaElement} */ (h('textarea', { maxLength: 4000, rows: 3 })),
+						saveEdit,
+					),
+					h(
+						'div',
+						{ class: 'actions' },
+						h(
+							'button',
+							{ class: 'link', onclick: () => (clear(key), (p.editing = null), render()) },
+							T.cancel,
+						),
+						h('button', { class: 'primary', onclick: saveEdit }, T.save),
+					),
+				);
+			} else if (p.confirming === m.id) {
+				content = h(
+					'div',
+					{ class: 'actions' },
+					h('span', { class: 'confirm' }, T.confirmDelete),
+					h(
+						'button',
+						{ class: 'link', onclick: () => ((p.confirming = null), render()) },
 						T.cancel,
 					),
 					h(
@@ -622,71 +669,143 @@
 							class: 'danger',
 							onclick: () =>
 								run(async () => {
-									await request('DELETE', `/${c.id}`);
-									data.comments = data.comments.filter((x) => x.id !== c.id);
-									ui.popover = null;
+									await request('DELETE', `/${m.id}`);
+									p.confirming = null;
+									data = await request('GET', '');
+									if (!data.comments.some((x) => x.id === root.id)) ui.popover = null;
 								}),
 						},
 						T.delete,
 					),
-				),
-			);
-		} else {
-			content = h(
-				'div',
-				{},
-				h('p', { class: 'text' }, c.body),
-				h(
+				);
+			} else {
+				content = h(
 					'div',
-					{ class: 'actions' },
-					c.mine
-						? h('button', { class: 'link', onclick: () => ((p.editing = true), render()) }, T.edit)
-						: null,
-					c.mine
+					{},
+					h('p', { class: 'text' }, m.body),
+					m.mine
 						? h(
-								'button',
-								{ class: 'link', onclick: () => ((p.confirming = true), render()) },
-								T.delete,
+								'div',
+								{ class: 'actions' },
+								h(
+									'button',
+									{
+										class: 'link',
+										onclick: () => {
+											ui.fields[`edit:${m.id}`] = m.body;
+											p.editing = m.id;
+											ui.focus = `edit:${m.id}`;
+											render();
+										},
+									},
+									T.edit,
+								),
+								h(
+									'button',
+									{ class: 'link', onclick: () => ((p.confirming = m.id), render()) },
+									T.delete,
+								),
 							)
 						: null,
-					revoked
-						? null
-						: h(
-								'button',
-								{
-									class: 'link',
-									onclick: () =>
-										run(async () => {
-											upsert(
-												await request('PATCH', `/${c.id}`, { resolved: c.resolvedAt === null }),
-											);
-										}),
-								},
-								c.resolvedAt ? T.reopen : T.resolve,
-							),
+				);
+			}
+			return h(
+				'div',
+				{ class: 'message' },
+				h(
+					'div',
+					{ class: 'byline' },
+					h('strong', {}, m.author.name),
+					m.author.verified ? h('span', { class: 'badge' }, T.verified) : null,
+					h('span', { class: 'muted' }, when(m.createdAt)),
 				),
+				content,
 			);
-		}
+		};
+
+		const replyKey = `reply:${root.id}`;
+		const replyNeedsName = !reviewerKey() && !load(NAME_KEY);
+		const sendReply = () =>
+			run(async () => {
+				const body = take(replyKey);
+				if (!body) return;
+				if (replyNeedsName) {
+					const name = take('name');
+					if (!name) {
+						ui.focus = 'name';
+						throw new Error(T.nameNeeded);
+					}
+					save(NAME_KEY, name.slice(0, 60));
+					clear('name');
+				}
+				upsert(
+					await request('POST', '', { parent: root.id, body, name: load(NAME_KEY) ?? undefined }),
+				);
+				clear(replyKey);
+				ui.focus = replyKey;
+			});
 
 		return h(
 			'div',
-			{ class: 'popover', 'data-for': where ? c.id : '' },
+			{ class: 'popover', 'data-for': placed.has(root.id) ? root.id : '' },
 			h(
 				'header',
 				{},
-				h('span', { class: 'num' }, String(numbers.get(c.id))),
-				h('strong', {}, c.author.name),
-				c.author.verified ? h('span', { class: 'badge' }, T.verified) : null,
-				h('button', { class: 'link close', onclick: () => ((ui.popover = null), render()) }, '×'),
+				h('span', { class: 'num' }, String(numbers.get(root.id))),
+				h(
+					'span',
+					{ class: 'muted grow' },
+					root.version !== version ? T.writtenOn(root.version) : '',
+					root.resolvedAt ? `${root.version !== version ? ' · ' : ''}${T.resolved}` : '',
+				),
+				revoked
+					? null
+					: h(
+							'button',
+							{
+								class: 'link',
+								onclick: () =>
+									run(async () => {
+										upsert(
+											await request('PATCH', `/${root.id}`, { resolved: root.resolvedAt === null }),
+										);
+									}),
+							},
+							root.resolvedAt ? T.reopen : T.resolve,
+						),
+				h(
+					'button',
+					{
+						class: 'link close',
+						'aria-label': T.close,
+						onclick: () => ((ui.popover = null), render()),
+					},
+					'×',
+				),
 			),
-			h(
-				'p',
-				{ class: 'muted' },
-				date,
-				c.version !== version ? ` · ${T.writtenOn(c.version)}` : '',
-				c.resolvedAt ? ` · ${T.resolved}` : '',
-			),
-			content,
+			h('div', { class: 'thread' }, ...messages.map(message)),
+			!revoked && replyNeedsName && !p.editing
+				? bind(
+						'name',
+						/** @type {HTMLInputElement} */ (
+							h('input', { class: 'name', placeholder: T.yourName, maxLength: 60 })
+						),
+					)
+				: null,
+			revoked || p.editing
+				? null
+				: h(
+						'div',
+						{ class: 'reply' },
+						bind(
+							replyKey,
+							/** @type {HTMLTextAreaElement} */ (
+								h('textarea', { placeholder: T.reply, maxLength: 4000, rows: 1 })
+							),
+							sendReply,
+						),
+						h('button', { class: 'primary', onclick: sendReply }, T.send),
+					),
 		);
 	}
 
@@ -733,7 +852,7 @@
 
 	/** @param {string} id */
 	function openComment(id) {
-		ui.popover = { kind: 'comment', id, editing: false, confirming: false };
+		ui.popover = { kind: 'thread', id, editing: null, confirming: null };
 		setPlacing(false);
 		const entry = placed.get(id);
 		if (entry) {
@@ -806,6 +925,7 @@
 					x: m.clientX,
 					y: m.clientY,
 				};
+				ui.focus = reviewerKey() || load(NAME_KEY) ? 'draft' : 'name';
 				render();
 			},
 			true,
@@ -893,6 +1013,10 @@
 			goLatest: "Vai all'ultima",
 			notFound: 'non trovato su questa versione',
 			confirmDelete: 'Eliminare il commento?',
+			deleted: 'Commento eliminato',
+			reply: 'Rispondi',
+			/** @param {number} n */
+			replies: (n) => (n === 1 ? '1 risposta' : `${n} risposte`),
 			/** @param {number} v */
 			writtenOn: (v) => `scritto sulla versione ${v}`,
 			/** @param {number} v @param {number} l */
@@ -934,6 +1058,10 @@
 			goLatest: 'Go to the latest',
 			notFound: 'not found on this version',
 			confirmDelete: 'Delete the comment?',
+			deleted: 'Deleted comment',
+			reply: 'Reply',
+			/** @param {number} n */
+			replies: (n) => (n === 1 ? '1 reply' : `${n} replies`),
 			/** @param {number} v */
 			writtenOn: (v) => `written on version ${v}`,
 			/** @param {number} v @param {number} l */
@@ -983,8 +1111,18 @@ li.done .item { opacity: .6; }
 .badge { padding: 1px 6px; border-radius: 999px; background: #e7f6ec; color: #146c2e; font-size: 11px; }
 .muted { color: #6b6b75; margin: 0; }
 .popover { position: fixed; width: min(320px, calc(100vw - 16px)); display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 10px; background: #fff; border: 1px solid #e4e4e7; box-shadow: 0 8px 28px rgb(0 0 0 / .18); }
-.popover header strong { flex: 1; }
-.popover .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+.popover .grow { flex: 1; }
+.thread { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+.message { display: flex; flex-direction: column; gap: 2px; }
+.message + .message { padding-top: 10px; border-top: 1px solid #f0f0f2; }
+.byline { display: flex; align-items: center; gap: 6px; }
+.byline .muted { margin-left: auto; font-size: 12px; }
+.gone { font-style: italic; }
+.confirm { margin-right: auto; }
+.reply { display: flex; gap: 6px; align-items: flex-end; }
+.reply textarea { min-height: 34px; }
+.reply .primary { height: 34px; padding: 0 12px; border: 0; border-radius: 6px; background: #1b1b1f; color: #fff; cursor: pointer; flex: none; }
+.popover .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .popover p { margin: 0; }
 textarea, input.name { width: 100%; padding: 8px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; resize: vertical; }
 textarea:focus, input.name:focus { outline: 2px solid rgb(255 90 31 / .4); border-color: #ff5a1f; }

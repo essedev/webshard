@@ -95,8 +95,8 @@ mock rm page.html --purge            # delete the files for good
 
 ### Commenti
 
-Chi rivede lascia commenti in qualunque punto della pagina, come su Figma. Sono spenti finché un
-mock non li accende:
+Chi rivede lascia commenti in qualunque punto della pagina e risponde agli altri, come su Figma.
+Sono spenti finché un mock non li accende:
 
 ```bash
 mock push page.html --comments       # turn them on: anyone with the link comments

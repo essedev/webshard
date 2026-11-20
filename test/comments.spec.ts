@@ -8,6 +8,8 @@ const ANCHOR = { selector: 'body > h1', x: 0.5, y: 0.5, text: 'hi' };
 
 type Comment = {
 	id: string;
+	parentId: string | null;
+	deleted: boolean;
 	version: number;
 	page: string;
 	body: string;
@@ -226,5 +228,65 @@ describe('personal links', () => {
 			.bind(id)
 			.first<{ n: number }>();
 		expect(left?.n).toBe(0);
+	});
+});
+
+describe('replies', () => {
+	async function thread() {
+		const id = await withComments();
+		const anna = newId();
+		const bruno = newId();
+		const root = (await (await post(id, anna)).json()) as Comment;
+		const reply = async (key: string, body: object) =>
+			call('POST', id, '', key, { body: 'Agreed', name: 'Bruno', ...body });
+		return { id, anna, bruno, root, reply };
+	}
+
+	it('puts a reply on the point of the comment it answers', async () => {
+		const { id, bruno, root, reply } = await thread();
+		const res = await reply(bruno, { parent: root.id, version: 9, page: 'x.html' });
+		expect(res.status).toBe(201);
+		const r = (await res.json()) as Comment & { anchor: unknown };
+		expect(r).toMatchObject({ parentId: root.id, version: 1, page: 'index.html', anchor: ANCHOR });
+		const list = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
+		expect(list.comments.map((c) => [c.id, c.parentId])).toEqual([
+			[root.id, null],
+			[r.id, root.id],
+		]);
+	});
+
+	it('keeps threads one level deep and resolves them on the first comment', async () => {
+		const { id, bruno, root, reply } = await thread();
+		const r = (await (await reply(bruno, { parent: root.id })).json()) as Comment;
+		expect((await reply(bruno, { parent: r.id })).status).toBe(400);
+		expect((await reply(bruno, { parent: newId() })).status).toBe(400);
+		expect((await call('PATCH', id, `/${r.id}`, bruno, { resolved: true })).status).toBe(400);
+		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: true })).status).toBe(200);
+	});
+
+	it('leaves a placeholder for a deleted first comment while replies are live', async () => {
+		const { id, anna, bruno, root, reply } = await thread();
+		const r = (await (await reply(bruno, { parent: root.id })).json()) as Comment;
+		expect((await call('DELETE', id, `/${root.id}`, anna)).status).toBe(204);
+
+		const list = (await (await call('GET', id, '', anna)).json()) as { comments: Comment[] };
+		expect(list.comments[0]).toMatchObject({
+			id: root.id,
+			deleted: true,
+			body: '',
+			mine: false,
+			author: { name: '' },
+		});
+		expect((await call('PATCH', id, `/${root.id}`, anna, { body: 'back' })).status).toBe(400);
+		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: true })).status).toBe(200);
+		expect((await reply(anna, { parent: root.id })).status).toBe(201);
+
+		const later = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
+		for (const c of later.comments.filter((c) => c.parentId)) {
+			const key = c.id === r.id ? bruno : anna;
+			expect((await call('DELETE', id, `/${c.id}`, key)).status).toBe(204);
+		}
+		const empty = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
+		expect(empty.comments).toEqual([]);
 	});
 });
