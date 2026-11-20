@@ -36,10 +36,10 @@ link sees the mock, whoever does not has no way to find it.
     at once.
 - **Soft delete**: `rm` sets `deletedAt` and the mock stops being served, but the files stay and
   `restore` brings it back. Only `rm --purge` deletes from R2.
-- **Entry page (`entry`, per version)**: a single HTML file that uses files from sibling folders (for example
-  `../updates/x.png`) is uploaded from the folder common to all its files, inside its git
-  repository. Relative links keep working without rewriting the HTML, and `/<id>/` redirects to the
-  page.
+- **Entry page (`entry`, per version)**: a single HTML file that uses files from sibling folders
+  (for example `../updates/x.png`) is uploaded from the folder common to all its files, inside its
+  git repository. Relative links keep working without rewriting the HTML, and `/<id>/` redirects
+  to the page.
 - **Versions**: every push adds a version and none is rewritten. `/<id>/` serves the last one,
   `/<id>/@<n>/` version `n`; `@` is outside the characters a file path may use, so it never
   shadows a file of the mock. A version stays reachable until the mock is purged, so feedback
@@ -50,7 +50,6 @@ link sees the mock, whoever does not has no way to find it.
   user, so no account system.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
   a server nobody chose.
-
 - **Comments, off by default**: a mock turns them on with `PATCH {comments: true}` or by inviting
   someone. Only then do its HTML pages get the overlay script, appended by `HTMLRewriter` while
   serving (the file in R2 stays as uploaded), and only then does `/_c/<id>/comments` answer;

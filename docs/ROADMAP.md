@@ -10,7 +10,6 @@ with personal links.
 
 - [ ] Deploy versions and comments: create the D1 database, `make deploy`, then
       `POST /_api/migrate-versions` once and drop the endpoint in the next commit.
-
 - [ ] Periodic cleanup (Cron Trigger) of the files of mocks removed or expired more than N days
       ago, once R2 storage starts to matter.
 - [ ] Suggest `mock push` from the agent skill that writes mocks, when a mock has to be shared.
