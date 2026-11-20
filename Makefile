@@ -16,7 +16,7 @@ dev: ## Worker locally on :4630, simulated R2 and D1, token in .dev.vars
 test: ## Tests of the Worker (local R2) and the CLI
 	pnpm test
 
-typecheck: ## tsc on the Worker, the tests and the CLI
+typecheck: ## tsc on the Worker, the tests, the CLI and the overlay
 	pnpm typecheck
 
 format: ## Prettier on everything

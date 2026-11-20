@@ -63,6 +63,12 @@ link sees the mock, whoever does not has no way to find it.
   sits in the fragment, which never reaches a server or a Referer, and the overlay moves it to
   `localStorage` and drops it from the address bar. The server stores only SHA-256 digests, and
   a key edits and deletes only what it wrote; resolving is open to anyone taking part.
+- **Anchors**: a comment points at an element (its CSS path, the offset inside its box, the
+  first 80 characters of its text) on the version it was written on. There the path is enough,
+  since the file is the same. On another version the text must match too, otherwise the comment
+  stays in the list with a link to its own version, instead of a pin on the wrong spot. The
+  overlay runs in a Shadow DOM, captures clicks only while a comment is being placed, and
+  resolves anchors again when the mock changes its own DOM.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
   2000 comments, bodies at most 4000 characters, anchors at most 2 KB.
