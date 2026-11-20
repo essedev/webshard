@@ -37,3 +37,58 @@ export function localRefs(source: string): string[] {
 export function formatDate(iso: string | null): string {
 	return iso ? iso.slice(0, 16).replace('T', ' ') : '-';
 }
+
+/** A comment as `/_api/mocks/<id>/comments` returns it. */
+export interface Comment {
+	id: string;
+	version: number;
+	page: string;
+	anchor: { selector?: string; text?: string } | null;
+	body: string;
+	author: { name: string; verified: boolean; role: 'owner' | 'reviewer' | null };
+	resolvedAt: string | null;
+	createdAt: string;
+}
+
+// Markdown for whoever applies the feedback, often an agent: grouped by page and version, the
+// version the link serves first, and for each comment where on the page it points.
+/** The comments of a mock as Markdown; resolved ones only with `all`. */
+export function formatComments(
+	url: string,
+	latest: number,
+	comments: Comment[],
+	all = false,
+): string {
+	const shown = comments.filter((c) => all || c.resolvedAt === null);
+	if (shown.length === 0) return all ? 'no comments' : 'no open comments';
+	const groups = new Map<string, Comment[]>();
+	for (const c of shown) {
+		const key = `${c.page}\u0000${c.version}`;
+		groups.set(key, [...(groups.get(key) ?? []), c]);
+	}
+	const keys = [...groups.keys()].sort((a, b) => {
+		const [pa, va] = a.split('\u0000');
+		const [pb, vb] = b.split('\u0000');
+		return pa.localeCompare(pb) || Number(vb) - Number(va);
+	});
+	const out = [`# Comments on ${url}`, '', `The link serves version ${latest}.`];
+	for (const key of keys) {
+		const [page, version] = key.split('\u0000');
+		const live = Number(version) === latest ? ', the one the link serves' : '';
+		out.push('', `## ${page}, version ${version}${live}`, '');
+		for (const c of groups.get(key)!) {
+			const who = c.author.verified ? `${c.author.name} (verified)` : c.author.name;
+			const state = c.resolvedAt ? ', resolved' : '';
+			out.push(`- **${who}**, ${formatDate(c.createdAt)}${state}`);
+			const target = [
+				c.anchor?.selector ? `\`${c.anchor.selector}\`` : '',
+				c.anchor?.text ? `"${c.anchor.text}"` : '',
+			]
+				.filter(Boolean)
+				.join(' ');
+			if (target) out.push(`  On: ${target}`);
+			for (const line of c.body.split('\n')) out.push(`  > ${line}`);
+		}
+	}
+	return out.join('\n');
+}

@@ -34,8 +34,8 @@ typecheck, tests), `make deploy` (runs `check` first), `make logs`.
   `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
 - Under `wrangler dev`, `request.url` carries the production route as its host: the links the API
   returns point to the deployed host even locally. To try one, use `http://localhost:4630/<id>/`.
-- The manifest decides what is served: a file in R2 without a live manifest never goes out. That
-  is why `writeVersion` writes the files first, then the manifest, and only then deletes the old
-  files.
+- The manifest decides what is served: a file in R2 without a live manifest, or outside the
+  versions it lists, never goes out. That is why `writeVersion` writes the files first, then the
+  manifest; a push never deletes files, only `rm --purge` does.
 - The token is never printed: it reaches `wrangler secret put` and `mock login` through stdin.
 - The CLI has no default host on purpose: a token must never go to a server nobody chose.

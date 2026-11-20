@@ -90,6 +90,24 @@ mock restore page.html               # serve it again
 mock rm page.html --purge            # delete the files for good
 ```
 
+### Comments
+
+Reviewers leave comments on any point of the page, Figma style. They are off until a mock turns
+them on:
+
+```bash
+mock push page.html --comments       # turn them on: anyone with the link comments
+mock invite page.html Mario          # a personal link: Mario's comments show as verified
+mock open page.html                  # open it with your own personal link
+mock comments page.html              # open comments as Markdown, ready for an agent
+mock revoke page.html Mario          # Mario's link can no longer write
+mock comments page.html off          # hide the overlay again, comments are kept
+```
+
+With the plain link, the browser generates its own key and the reviewer types a name: anyone can
+type any name. A personal link carries a key you issued for a name, from any device that opens
+it, until you revoke it. Either way a key edits and deletes only its own comments.
+
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
 fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
 work on `/_api/mocks/<id>`. Under it, `comments` (`GET`, and `DELETE` on one) and `reviewers`

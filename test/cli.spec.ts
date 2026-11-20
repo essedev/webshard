@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localRefs, parseDuration } from '../cli/lib';
+import { type Comment, formatComments, localRefs, parseDuration } from '../cli/lib';
 
 describe('parseDuration', () => {
 	it('converts units to seconds and none to null', () => {
@@ -27,5 +27,59 @@ describe('localRefs', () => {
 		expect(localRefs(html).sort()).toEqual(
 			['./img/a b.png', 'bg.webp', 'img/a.png', 'img/a@2x.png', 'media/p.jpg', 'style.css'].sort(),
 		);
+	});
+});
+
+describe('formatComments', () => {
+	const base: Comment = {
+		id: 'a',
+		version: 2,
+		page: 'index.html',
+		anchor: { selector: 'main > h1', text: 'Pricing' },
+		body: 'Bigger\ntitle',
+		author: { name: 'Mario', verified: true, role: 'reviewer' },
+		resolvedAt: null,
+		createdAt: '2026-11-20T14:03:00.000Z',
+	};
+	const comments: Comment[] = [
+		{ ...base, id: 'old', version: 1, author: { name: 'Anna', verified: false, role: null } },
+		base,
+		{ ...base, id: 'done', resolvedAt: '2026-11-20T15:00:00.000Z', body: 'Fixed' },
+		{ ...base, id: 'b', page: 'about.html', anchor: null, body: 'Typo' },
+	];
+
+	it('groups by page, newest version first, and hides resolved ones', () => {
+		expect(formatComments('https://h/x/', 2, comments)).toBe(
+			[
+				'# Comments on https://h/x/',
+				'',
+				'The link serves version 2.',
+				'',
+				'## about.html, version 2, the one the link serves',
+				'',
+				'- **Mario (verified)**, 2026-11-20 14:03',
+				'  > Typo',
+				'',
+				'## index.html, version 2, the one the link serves',
+				'',
+				'- **Mario (verified)**, 2026-11-20 14:03',
+				'  On: `main > h1` "Pricing"',
+				'  > Bigger',
+				'  > title',
+				'',
+				'## index.html, version 1',
+				'',
+				'- **Anna**, 2026-11-20 14:03',
+				'  On: `main > h1` "Pricing"',
+				'  > Bigger',
+				'  > title',
+			].join('\n'),
+		);
+	});
+
+	it('shows resolved ones with all, and says when nothing is open', () => {
+		expect(formatComments('u', 2, comments, true)).toContain('2026-11-20 14:03, resolved');
+		expect(formatComments('u', 2, [comments[2]])).toBe('no open comments');
+		expect(formatComments('u', 2, [], true)).toBe('no comments');
 	});
 });

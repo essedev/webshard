@@ -7,27 +7,37 @@ import { chmod, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { formatDate, localRefs, parseDuration } from './lib.ts';
+import { type Comment, formatComments, formatDate, localRefs, parseDuration } from './lib.ts';
 
 const CONFIG_DIR = join(homedir(), '.config', 'mockbox');
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
 // The --with paths of each pushed file, so the next push of the same file brings them again.
 const WITH_FILE = join(CONFIG_DIR, 'with.json');
+// The key of the owner's personal link for each mock, so `mock open` reuses the same identity.
+const KEYS_FILE = join(CONFIG_DIR, 'keys.json');
 const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 
 const HELP = `mock - HTML mocks on mockbox
 
   mock push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
-      Uploads a mock and prints its link. A file already pushed goes back to the same link;
-      --new gives it a fresh one. A single HTML file brings along the relative files it uses.
-      --with adds files or folders the page loads from JavaScript; they are remembered.
+            [--comments]
+      Uploads a mock as a new version and prints its link. A file already pushed goes back to
+      the same link; --new gives it a fresh one. A single HTML file brings along the relative
+      files it uses. --with adds files or folders the page loads from JavaScript; they are
+      remembered. --comments turns comments on.
   mock ls [--all]                 Live mocks (--all: also deleted and expired)
   mock info <id|path>             Details of one mock
   mock versions <id|path>         Every version pushed, each with its own link
   mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
   mock rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
   mock restore <id|path>          Serves a removed mock again
+  mock comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
+  mock comments <id|path> on|off  Turns the comments overlay on or off
+  mock invite <id|path> <name>    A personal link: comments under that name, verified
+  mock reviewers <id|path>        Who has a personal link, revoked ones included
+  mock revoke <id|path> <name>    Stops the personal link of that name from writing
+  mock open <id|path>             Opens the mock in the browser with your own personal link
   mock login [--url https://host]  Saves the server and its token (token read from stdin)
 
 Config: MOCKBOX_URL and MOCKBOX_TOKEN, or ${CONFIG_FILE}.`;
@@ -36,6 +46,7 @@ interface Mock {
 	id: string;
 	url: string;
 	label: string;
+	comments: boolean;
 	version: number;
 	versions: { n: number; entry: string; files: string[]; createdAt: string }[];
 	files: string[];
@@ -226,7 +237,8 @@ function describe(m: Mock): string {
 	const state = m.deletedAt ? 'removed' : m.live ? 'live' : 'expired';
 	return [
 		m.url,
-		`  ${state}, version ${m.version}, ${m.files.length} files${m.label ? `, "${m.label}"` : ''}`,
+		`  ${state}, version ${m.version}, ${m.files.length} files${m.comments ? ', comments on' : ''}` +
+			(m.label ? `, "${m.label}"` : ''),
 		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
 	].join('\n');
 }
@@ -278,11 +290,93 @@ async function push(target: string, values: Record<string, unknown>) {
 	}
 	registry[key] = mock.id;
 	await writePrivate(REGISTRY_FILE, registry);
+	if (values.comments && !mock.comments) {
+		mock = (await (await api('PATCH', `/mocks/${mock.id}`, { comments: true })).json()) as Mock;
+	}
 
 	console.log(describe(mock));
 	if (!mock.live)
 		console.warn('  not served: it has expired, set a new expiry with --ttl or "mock ttl"');
 	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
+}
+
+interface Reviewer {
+	id: string;
+	name: string;
+	role: 'owner' | 'reviewer';
+	created_at: string;
+	revoked_at: string | null;
+}
+
+async function comments(target: string, arg: string | undefined, all: boolean) {
+	const id = await resolveId(target);
+	if (arg === 'on' || arg === 'off') {
+		const res = await api('PATCH', `/mocks/${id}`, { comments: arg === 'on' });
+		return console.log(describe((await res.json()) as Mock));
+	}
+	if (arg !== undefined) throw new Error('usage: mock comments <id|path> [on|off] [--all]');
+	const mock = (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
+	const { comments: list } = (await (await api('GET', `/mocks/${id}/comments`)).json()) as {
+		comments: Comment[];
+	};
+	if (!mock.comments && list.length === 0) {
+		return console.log('comments are off: "mock comments <id|path> on" or "mock invite"');
+	}
+	console.log(formatComments(mock.url, mock.version, list, all));
+}
+
+async function reviewers(id: string): Promise<Reviewer[]> {
+	return ((await (await api('GET', `/mocks/${id}/reviewers`)).json()) as { reviewers: Reviewer[] })
+		.reviewers;
+}
+
+async function invite(target: string, name: string, noCopy: boolean) {
+	const id = await resolveId(target);
+	const res = await api('POST', `/mocks/${id}/reviewers`, { name });
+	const { url } = (await res.json()) as { url: string };
+	console.log(`${url}\n  personal link of "${name}": whoever opens it comments as ${name}`);
+	if (!noCopy && copy(url)) console.log('  link copied');
+}
+
+async function revoke(target: string, name: string) {
+	const id = await resolveId(target);
+	const match = (await reviewers(id)).filter(
+		(r) => r.role === 'reviewer' && !r.revoked_at && r.name.toLowerCase() === name.toLowerCase(),
+	);
+	if (match.length === 0) throw new Error(`no active personal link named "${name}"`);
+	for (const r of match) await api('DELETE', `/mocks/${id}/reviewers/${r.id}`);
+	console.log(`the link of "${name}" can no longer write; its comments stay`);
+}
+
+// The owner's link is issued once per mock and kept in KEYS_FILE: the server has only its
+// digest, so losing the file means a new owner identity, not a lost mock.
+async function open(target: string) {
+	const id = await resolveId(target);
+	const keys = await readJsonFile<Record<string, string>>(KEYS_FILE, {});
+	const mock = (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
+	let key = keys[id];
+	if (!key) {
+		const res = await api('POST', `/mocks/${id}/reviewers`, { name: ownerName(), role: 'owner' });
+		key = new URL(((await res.json()) as { url: string }).url).hash.replace(/^#r=/, '');
+		keys[id] = key;
+		await writePrivate(KEYS_FILE, keys);
+	}
+	const url = `${mock.url}#r=${key}`;
+	if (process.platform === 'darwin') execFileSync('open', [url]);
+	else console.log(url);
+}
+
+function ownerName(): string {
+	try {
+		const name = execFileSync('git', ['config', 'user.name'], {
+			stdio: ['ignore', 'pipe', 'ignore'],
+		})
+			.toString()
+			.trim();
+		return name || 'owner';
+	} catch {
+		return 'owner';
+	}
 }
 
 // The server comes from --url, then MOCKBOX_URL, then the one already saved: a fresh install
@@ -314,6 +408,7 @@ async function main() {
 			with: { type: 'string', multiple: true },
 			all: { type: 'boolean' },
 			purge: { type: 'boolean' },
+			comments: { type: 'boolean' },
 			help: { type: 'boolean', short: 'h' },
 		},
 	});
@@ -371,6 +466,11 @@ async function main() {
 				for (const [path, known] of Object.entries(registry))
 					if (known === id) delete registry[path];
 				await writePrivate(REGISTRY_FILE, registry);
+				const keys = await readJsonFile<Record<string, string>>(KEYS_FILE, {});
+				if (id in keys) {
+					delete keys[id];
+					await writePrivate(KEYS_FILE, keys);
+				}
 				return console.log(`${id} deleted for good`);
 			}
 			return console.log(describe((await (await api('DELETE', `/mocks/${id}`)).json()) as Mock));
@@ -380,6 +480,32 @@ async function main() {
 			const res = await api('PATCH', `/mocks/${await resolveId(args[0])}`, { restore: true });
 			return console.log(describe((await res.json()) as Mock));
 		}
+		case 'comments':
+			if (args.length < 1 || args.length > 2) throw new Error('usage: see "mock --help"');
+			return comments(args[0], args[1], Boolean(values.all));
+		case 'invite':
+			need(2);
+			return invite(args[0], args[1], Boolean(values['no-copy']));
+		case 'reviewers': {
+			need(1);
+			const list = await reviewers(await resolveId(args[0]));
+			if (list.length === 0) return console.log('no personal links');
+			return console.log(
+				list
+					.map(
+						(r) =>
+							`${r.name}${r.role === 'owner' ? ' (owner)' : ''}  ${formatDate(r.created_at)}` +
+							(r.revoked_at ? `, revoked ${formatDate(r.revoked_at)}` : ''),
+					)
+					.join('\n'),
+			);
+		}
+		case 'revoke':
+			need(2);
+			return revoke(args[0], args[1]);
+		case 'open':
+			need(1);
+			return open(args[0]);
 		case 'login':
 			need(0);
 			return login(values.url as string | undefined);
