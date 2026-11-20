@@ -11,9 +11,9 @@ link sees the mock, whoever does not has no way to find it.
 - **Worker** (`src/`), on a custom domain set in `wrangler.jsonc`; `workers.dev` and preview URLs
   are off, so there is no second way into the same links.
 - **R2**, bucket `mockbox`:
-  - `m/<id>/<path>`: the files of the mock;
-  - `_meta/<id>.json`: the manifest, with `label`, `entry`, `files`, `createdAt`, `updatedAt`,
-    `expiresAt`, `deletedAt`.
+  - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
+  - `_meta/<id>.json`: the manifest, with `label`, `versions` (each with `n`, `entry`, `files`,
+    `createdAt`), `createdAt`, `updatedAt`, `expiresAt`, `deletedAt`.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it.
@@ -32,13 +32,16 @@ link sees the mock, whoever does not has no way to find it.
     at once.
 - **Soft delete**: `rm` sets `deletedAt` and the mock stops being served, but the files stay and
   `restore` brings it back. Only `rm --purge` deletes from R2.
-- **Entry page (`entry`)**: a single HTML file that uses files from sibling folders (for example
+- **Entry page (`entry`, per version)**: a single HTML file that uses files from sibling folders (for example
   `../updates/x.png`) is uploaded from the folder common to all its files, inside its git
   repository. Relative links keep working without rewriting the HTML, and `/<id>/` redirects to the
   page.
-- **Write order**: a new version writes its files, then the manifest that points at them, and
-  only then deletes the files the previous version had. A reader never sees a manifest pointing at
-  a missing file.
+- **Versions**: every push adds a version and none is rewritten. `/<id>/` serves the last one,
+  `/<id>/@<n>/` version `n`; `@` is outside the characters a file path may use, so it never
+  shadows a file of the mock. A version stays reachable until the mock is purged, so feedback
+  given on it keeps pointing at what the reviewer saw.
+- **Write order**: a new version writes its files, then the manifest that lists it. A reader
+  never sees a manifest pointing at a missing file, and nothing is deleted on a push.
 - **One token, compared in constant time** (SHA-256 digests with `timingSafeEqual`): a single
   user, so no account system.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to

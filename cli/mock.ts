@@ -24,6 +24,7 @@ const HELP = `mock - HTML mocks on mockbox
       --with adds files or folders the page loads from JavaScript; they are remembered.
   mock ls [--all]                 Live mocks (--all: also deleted and expired)
   mock info <id|path>             Details of one mock
+  mock versions <id|path>         Every version pushed, each with its own link
   mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
   mock rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
   mock restore <id|path>          Serves a removed mock again
@@ -35,6 +36,8 @@ interface Mock {
 	id: string;
 	url: string;
 	label: string;
+	version: number;
+	versions: { n: number; entry: string; files: string[]; createdAt: string }[];
 	files: string[];
 	createdAt: string;
 	updatedAt: string;
@@ -223,7 +226,7 @@ function describe(m: Mock): string {
 	const state = m.deletedAt ? 'removed' : m.live ? 'live' : 'expired';
 	return [
 		m.url,
-		`  ${state}, ${m.files.length} files${m.label ? `, "${m.label}"` : ''}`,
+		`  ${state}, version ${m.version}, ${m.files.length} files${m.label ? `, "${m.label}"` : ''}`,
 		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
 	].join('\n');
 }
@@ -339,6 +342,20 @@ async function main() {
 			return console.log(
 				describe((await (await api('GET', `/mocks/${await resolveId(args[0])}`)).json()) as Mock),
 			);
+		case 'versions': {
+			need(1);
+			const m = (await (await api('GET', `/mocks/${await resolveId(args[0])}`)).json()) as Mock;
+			return console.log(
+				m.versions
+					.toReversed()
+					.map(
+						(v) =>
+							`${m.url}@${v.n}/  ${formatDate(v.createdAt)}, ${v.files.length} files` +
+							(v.n === m.version ? ' (served at the link)' : ''),
+					)
+					.join('\n'),
+			);
+		}
 		case 'ttl': {
 			need(2);
 			const ttl = parseDuration(args[1]);

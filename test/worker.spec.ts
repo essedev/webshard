@@ -9,6 +9,8 @@ type MockView = {
 	id: string;
 	url: string;
 	label: string;
+	version: number;
+	versions: { n: number; entry: string; files: string[] }[];
 	files: string[];
 	expiresAt: string | null;
 	deletedAt: string | null;
@@ -21,6 +23,16 @@ function form(files: Record<string, string>, extra: Record<string, string> = {})
 		f.append(`file:${path}`, new Blob([body]), path);
 	for (const [k, v] of Object.entries(extra)) f.append(k, v);
 	return f;
+}
+
+async function update(id: string, files: Record<string, string>, extra?: Record<string, string>) {
+	const res = await SELF.fetch(`${BASE}/_api/mocks/${id}`, {
+		method: 'PUT',
+		headers: AUTH,
+		body: form(files, extra),
+	});
+	expect(res.status).toBe(200);
+	return (await res.json()) as MockView;
 }
 
 async function create(files: Record<string, string>, extra?: Record<string, string>) {
@@ -155,17 +167,39 @@ describe('upload validation', () => {
 });
 
 describe('lifecycle', () => {
-	it('replaces the files under the same link and drops the stale ones', async () => {
+	it('adds a version on every push and serves the last one under the same link', async () => {
 		const m = await create({ 'index.html': 'v1', 'old.css': 'a{}' });
-		const res = await SELF.fetch(`${BASE}/_api/mocks/${m.id}`, {
-			method: 'PUT',
-			headers: AUTH,
-			body: form({ 'index.html': 'v2' }),
-		});
-		expect(res.status).toBe(200);
+		expect(m.version).toBe(1);
+		const next = await update(m.id, { 'index.html': 'v2' });
+		expect(next.version).toBe(2);
+		expect(next.files).toEqual(['index.html']);
+		expect(next.versions.map((v) => v.n)).toEqual([1, 2]);
 		expect(await (await SELF.fetch(m.url)).text()).toBe('v2');
 		expect((await SELF.fetch(`${m.url}old.css`)).status).toBe(404);
-		expect(await env.MOCKS.head(`m/${m.id}/old.css`)).toBeNull();
+	});
+
+	it('keeps every version reachable under @n', async () => {
+		const m = await create({ 'index.html': 'v1', 'old.css': 'a{}' });
+		await update(m.id, { 'index.html': 'v2' });
+		expect(await (await SELF.fetch(`${m.url}@1/`)).text()).toBe('v1');
+		expect(await (await SELF.fetch(`${m.url}@1/old.css`)).text()).toBe('a{}');
+		expect(await (await SELF.fetch(`${m.url}@2/`)).text()).toBe('v2');
+		const bare = await SELF.fetch(`${m.url}@1`, { redirect: 'manual' });
+		expect(bare.status).toBe(301);
+		expect(bare.headers.get('Location')).toBe(`/${m.id}/@1/`);
+		for (const path of ['@3/', '@0/', '@01/', '@x/', '@-1/']) {
+			const res = await SELF.fetch(`${m.url}${path}`);
+			expect(res.status, path).toBe(404);
+			expect(await res.text()).toBe('Not found');
+		}
+	});
+
+	it('redirects a pinned version to its own entry page', async () => {
+		const m = await create({ 'index.html': 'v1' });
+		await update(m.id, { 'a/b.html': 'v2' }, { entry: 'a/b.html' });
+		const res = await SELF.fetch(`${m.url}@2/`, { redirect: 'manual' });
+		expect(res.headers.get('Location')).toBe(`/${m.id}/@2/a/b.html`);
+		expect(await (await SELF.fetch(`${m.url}@1/`)).text()).toBe('v1');
 	});
 
 	it('sets, keeps and clears the expiry', async () => {
@@ -190,7 +224,7 @@ describe('lifecycle', () => {
 		const del = await SELF.fetch(`${BASE}/_api/mocks/${m.id}`, { method: 'DELETE', headers: AUTH });
 		expect(((await del.json()) as MockView).deletedAt).not.toBeNull();
 		expect((await SELF.fetch(m.url)).status).toBe(404);
-		expect(await env.MOCKS.head(`m/${m.id}/index.html`)).not.toBeNull();
+		expect(await env.MOCKS.head(`m/${m.id}/1/index.html`)).not.toBeNull();
 
 		const ids = async (q: string) =>
 			(
@@ -216,16 +250,70 @@ describe('lifecycle', () => {
 		expect((await SELF.fetch(m.url)).status).toBe(200);
 	});
 
-	it('purges files and manifest', async () => {
+	it('purges the files of every version and the manifest', async () => {
 		const m = await create({ 'index.html': 'x', 'a.css': 'a{}' });
+		await update(m.id, { 'index.html': 'y' });
 		const res = await SELF.fetch(`${BASE}/_api/mocks/${m.id}?purge=1`, {
 			method: 'DELETE',
 			headers: AUTH,
 		});
 		expect(res.status).toBe(204);
-		expect(await env.MOCKS.head(`m/${m.id}/a.css`)).toBeNull();
+		expect((await env.MOCKS.list({ prefix: `m/${m.id}/` })).objects).toEqual([]);
 		expect(await getManifest(env.MOCKS, m.id)).toBeNull();
 		const again = await SELF.fetch(`${BASE}/_api/mocks/${m.id}`, { headers: AUTH });
 		expect(again.status).toBe(404);
+	});
+});
+
+describe('migration to versions', () => {
+	it('moves a legacy mock to version 1 and leaves migrated ones alone', async () => {
+		const id = newId();
+		const legacy = {
+			id,
+			label: 'old',
+			entry: 'index.html',
+			files: ['index.html', 'img/a.svg'],
+			createdAt: '2026-01-01T00:00:00.000Z',
+			updatedAt: '2026-01-02T00:00:00.000Z',
+			expiresAt: null,
+			deletedAt: null,
+		};
+		await env.MOCKS.put(`_meta/${id}.json`, JSON.stringify(legacy));
+		await env.MOCKS.put(`m/${id}/index.html`, 'old', {
+			httpMetadata: { contentType: 'text/html; charset=utf-8' },
+		});
+		await env.MOCKS.put(`m/${id}/img/a.svg`, '<svg/>');
+
+		const migrate = () =>
+			SELF.fetch(`${BASE}/_api/migrate-versions`, { method: 'POST', headers: AUTH });
+		const report = (await (await migrate()).json()) as { migrated: string[] };
+		expect(report.migrated).toContain(id);
+
+		const m = (await getManifest(env.MOCKS, id))!;
+		expect(m.versions).toEqual([
+			{ n: 1, entry: 'index.html', files: legacy.files, createdAt: legacy.updatedAt },
+		]);
+		expect('files' in m).toBe(false);
+		const page = await SELF.fetch(`${BASE}/${id}/`);
+		expect(await page.text()).toBe('old');
+		expect(page.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+		expect(await env.MOCKS.head(`m/${id}/index.html`)).toBeNull();
+
+		const again = (await (await migrate()).json()) as { migrated: string[] };
+		expect(again.migrated).not.toContain(id);
+	});
+
+	it('skips a legacy mock whose top-level folder would collide with a version', async () => {
+		const id = newId();
+		await env.MOCKS.put(
+			`_meta/${id}.json`,
+			JSON.stringify({ id, entry: 'index.html', files: ['index.html', '1/x.png'] }),
+		);
+		const res = await SELF.fetch(`${BASE}/_api/migrate-versions`, {
+			method: 'POST',
+			headers: AUTH,
+		});
+		const report = (await res.json()) as { skipped: { id: string }[] };
+		expect(report.skipped.map((s) => s.id)).toContain(id);
 	});
 });

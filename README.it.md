@@ -28,6 +28,8 @@ mock, nessun altro ha un modo per trovarlo.
 - Un file HTML singolo si porta dietro i file che usa (`src`, `href`, `srcset`, `url()`, CSS
   compreso) da qualunque punto del suo repository git, così i link relativi funzionano senza
   toccarli. I file che la pagina carica da JavaScript si aggiungono con `--with`.
+- Ogni push aggiunge una versione: il link mostra sempre l'ultima, e `/<id>/@<n>/` tiene
+  raggiungibile ogni versione precedente.
 - Rimuovere un mock smette di servirlo e tiene i file; `--purge` li cancella per sempre.
 
 I dettagli, e il perché delle scelte, sono in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -79,7 +81,8 @@ La CLI salva host e token in `~/.config/mockbox/config.json` con permessi 600;
 
 ```bash
 mock push page.html                  # upload, print the link, copy it
-mock push page.html                  # again: same link, new files
+mock push page.html                  # again: same link, a new version
+mock versions page.html              # every version, each at its own /<id>/@<n>/ link
 mock push page.html --new            # a fresh link for the same file
 mock push ./dist --ttl 30d           # a folder with an index.html, expiring in 30 days
 mock push page.html --with img/      # also files the page loads from JavaScript (remembered)

@@ -11,12 +11,14 @@ import {
 	isLive,
 	isValidId,
 	isValidPath,
+	latest,
 	listManifests,
 	newId,
 	purge,
 	putManifest,
 	writeVersion,
 } from './mocks';
+import { migrateToVersions } from './migrate';
 
 const MIN_TTL = 60;
 const MAX_TTL = 5 * 365 * 24 * 3600;
@@ -52,6 +54,10 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
 
 async function route(request: Request, env: Env, url: URL): Promise<Response> {
 	const parts = url.pathname.split('/').filter(Boolean); // ["_api", "mocks", id?]
+	if (parts[1] === 'migrate-versions' && parts.length === 2) {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		return json(await migrateToVersions(env.MOCKS));
+	}
 	if (parts[1] !== 'mocks' || parts.length > 3) return json({ error: 'not found' }, 404);
 	const bucket = env.MOCKS;
 
@@ -68,14 +74,13 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 			const m: Manifest = {
 				id: newId(),
 				label: label ?? '',
-				entry,
-				files: files.map((f) => f.path),
+				versions: [{ n: 1, entry, files: files.map((f) => f.path), createdAt: now.toISOString() }],
 				createdAt: now.toISOString(),
 				updatedAt: now.toISOString(),
 				expiresAt: ttl === undefined || ttl === null ? null : expiry(now, ttl),
 				deletedAt: null,
 			};
-			await writeVersion(bucket, m, files, null);
+			await writeVersion(bucket, m, files);
 			return json(view(m, url, now), 201);
 		}
 		return methodNotAllowed('GET, POST');
@@ -92,15 +97,20 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
 			const { files, entry, label, ttl } = await readUpload(request);
+			const version = {
+				n: latest(current).n + 1,
+				entry,
+				files: files.map((f) => f.path),
+				createdAt: now.toISOString(),
+			};
 			const next: Manifest = {
 				...current,
 				label: label ?? current.label,
-				entry,
-				files: files.map((f) => f.path),
+				versions: [...current.versions, version],
 				updatedAt: now.toISOString(),
 				expiresAt: ttl === undefined ? current.expiresAt : ttl === null ? null : expiry(now, ttl),
 			};
-			await writeVersion(bucket, next, files, current);
+			await writeVersion(bucket, next, files);
 			return json(view(next, url, now));
 		}
 		case 'PATCH': {
@@ -117,7 +127,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 		}
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
-				await purge(bucket, current);
+				await purge(bucket, current.id);
 				return new Response(null, { status: 204 });
 			}
 			const next: Manifest = { ...current, deletedAt: current.deletedAt ?? now.toISOString() };
@@ -196,8 +206,17 @@ function expiry(now: Date, ttl: number): string {
 	return new Date(now.getTime() + ttl * 1000).toISOString();
 }
 
+// The mock as the CLI sees it: `entry` and `files` are those of the version `/<id>/` serves.
 function view(m: Manifest, url: URL, now: Date) {
-	return { ...m, url: `${url.origin}/${m.id}/`, live: isLive(m, now) };
+	const { n, entry, files } = latest(m);
+	return {
+		...m,
+		version: n,
+		entry,
+		files,
+		url: `${url.origin}/${m.id}/`,
+		live: isLive(m, now),
+	};
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
