@@ -14,6 +14,10 @@ link sees the mock, whoever does not has no way to find it.
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
   - `_meta/<id>.json`: the manifest, with `label`, `versions` (each with `n`, `entry`, `files`,
     `createdAt`), `createdAt`, `updatedAt`, `expiresAt`, `deletedAt`.
+- **D1**, database `mockbox`: comments and personal links, see
+  [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
+- **Static assets** (`assets/`): the comments overlay, reachable only through the Worker
+  (`run_worker_first`), which serves it at `/_c/overlay.js` with the public headers.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it.
@@ -47,11 +51,28 @@ link sees the mock, whoever does not has no way to find it.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
   a server nobody chose.
 
+- **Comments, off by default**: a mock turns them on with `PATCH {comments: true}` or by inviting
+  someone. Only then do its HTML pages get the overlay script, appended by `HTMLRewriter` while
+  serving (the file in R2 stays as uploaded), and only then does `/_c/<id>/comments` answer;
+  otherwise it gives the same 404 as everything else. The injected page has its own ETag, so a
+  copy cached before the switch is not revalidated as current.
+- **Two identities, no accounts**: a personal link (`/<id>/#r=<key>`) carries a key the owner
+  issued for a name, so comments written with it show that name as verified, from any device
+  that opens the link, until the owner revokes it. Anyone else with the plain link comments with
+  a key the browser generates and a name they type: unverified, and tied to that browser. The key
+  sits in the fragment, which never reaches a server or a Referer, and the overlay moves it to
+  `localStorage` and drops it from the address bar. The server stores only SHA-256 digests, and
+  a key edits and deletes only what it wrote; resolving is open to anyone taking part.
+- **Writes from the public side**: with comments on, the link also lets people write. Writes are
+  rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
+  2000 comments, bodies at most 4000 characters, anchors at most 2 KB.
+
 ## Deliberate limits
 
-- All mocks share one origin: the JavaScript of one mock can read the `localStorage` of another.
-  Fine for static mocks. Isolating them would take a subdomain per mock with a wildcard
-  certificate.
+- All mocks share one origin: the JavaScript of one mock can read the `localStorage` of another,
+  comment keys included. Fine for mocks uploaded by their owner. Isolating them would take a
+  subdomain per mock with a wildcard certificate.
+- Whoever forwards a personal link forwards the identity with it; `mock revoke` is the remedy.
 - Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access
   on a dedicated path, not a longer id.
 - Uploads are limited to 200 files and 50 MB per mock, within the request body limit of a Worker.

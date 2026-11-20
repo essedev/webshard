@@ -17,6 +17,8 @@ export interface Manifest {
 	id: string;
 	label: string;
 	versions: Version[];
+	// Whether the comments overlay is on. Absent on mocks pushed before comments existed: off.
+	comments?: boolean;
 	createdAt: string;
 	updatedAt: string;
 	expiresAt: string | null;

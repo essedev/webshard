@@ -1,0 +1,365 @@
+// Comments on mocks and the identities behind them, stored in D1. Two kinds of author: a person
+// invited with a personal link (`#r=<key>`, the name is the one the owner gave, so it is
+// verified) and anyone else with the link, through a key their browser generated and a name
+// they typed. Either way the server keeps only the SHA-256 of the key, and a key can edit and
+// delete only the comments it wrote.
+
+import { BadRequest, Forbidden } from './http';
+import { type Manifest, findVersion, newId } from './mocks';
+
+const KEY_PATTERN = /^[0-9A-Za-z_-]{22,64}$/;
+const MAX_BODY = 4000;
+const MAX_NAME = 60;
+const MAX_ANCHOR_BYTES = 2048;
+// A ceiling on what a link can be made to store, whatever the rate limiter lets through.
+export const MAX_COMMENTS_PER_MOCK = 2000;
+
+/** Who is calling, as far as the key in `X-Mockbox-Key` tells. */
+export type Identity =
+	| { kind: 'none' }
+	| { kind: 'browser'; keyHash: string }
+	| { kind: 'reviewer'; keyHash: string; reviewer: Reviewer }
+	| { kind: 'revoked' };
+
+/** A person invited with a personal link, as stored. */
+export interface Reviewer {
+	id: string;
+	mock_id: string;
+	name: string;
+	role: 'owner' | 'reviewer';
+	created_at: string;
+	revoked_at: string | null;
+}
+
+interface CommentRow {
+	id: string;
+	mock_id: string;
+	version: number;
+	page: string;
+	anchor: string;
+	body: string;
+	author_key_hash: string;
+	author_name: string;
+	reviewer_id: string | null;
+	reviewer_role: 'owner' | 'reviewer' | null;
+	resolved_at: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+/** A comment as callers see it: never the key hash, only whether the caller wrote it. */
+export interface CommentView {
+	id: string;
+	version: number;
+	page: string;
+	anchor: unknown;
+	body: string;
+	author: { name: string; verified: boolean; role: 'owner' | 'reviewer' | null };
+	mine: boolean;
+	resolvedAt: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+/** The hex SHA-256 of a key: what the tables store in its place. */
+export async function hashKey(key: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The identity behind a key: an invited reviewer of this mock, a browser, or nobody. */
+export async function identify(
+	db: D1Database,
+	mockId: string,
+	key: string | null,
+): Promise<Identity> {
+	if (!key) return { kind: 'none' };
+	if (!KEY_PATTERN.test(key)) throw new BadRequest('invalid key');
+	const keyHash = await hashKey(key);
+	const reviewer = await db
+		.prepare(
+			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE mock_id = ? AND key_hash = ?',
+		)
+		.bind(mockId, keyHash)
+		.first<Reviewer>();
+	if (!reviewer) return { kind: 'browser', keyHash };
+	if (reviewer.revoked_at) return { kind: 'revoked' };
+	return { kind: 'reviewer', keyHash, reviewer };
+}
+
+/** The live comments of a mock, oldest first, as `identity` sees them. */
+export async function listComments(
+	db: D1Database,
+	mockId: string,
+	identity: Identity,
+): Promise<CommentView[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT c.*, r.role AS reviewer_role FROM comments c
+			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
+			 WHERE c.mock_id = ? AND c.deleted_at IS NULL ORDER BY c.created_at, c.id`,
+		)
+		.bind(mockId)
+		.all<CommentRow>();
+	const own = 'keyHash' in identity ? identity.keyHash : null;
+	return results.map((row) => toView(row, own));
+}
+
+/** A new comment by `identity` on a page of a version of the mock. */
+export async function createComment(
+	db: D1Database,
+	manifest: Manifest,
+	identity: Identity,
+	input: Record<string, unknown>,
+): Promise<CommentView> {
+	const author = writer(identity);
+	const version = findVersion(manifest, Number(input.version));
+	if (!version) throw new BadRequest('unknown version');
+	const page = input.page;
+	if (typeof page !== 'string' || !version.files.includes(page) || !/\.html?$/i.test(page)) {
+		throw new BadRequest('unknown page');
+	}
+	const anchor = parseAnchor(input.anchor);
+	const body = parseBody(input.body);
+	let name: string;
+	if (author.kind === 'reviewer') name = author.reviewer.name;
+	else name = parseName(input.name);
+
+	const count = await db
+		.prepare('SELECT COUNT(*) AS n FROM comments WHERE mock_id = ?')
+		.bind(manifest.id)
+		.first<{ n: number }>();
+	if ((count?.n ?? 0) >= MAX_COMMENTS_PER_MOCK) throw new Forbidden('too many comments');
+
+	const now = new Date().toISOString();
+	const row: CommentRow = {
+		id: newId(),
+		mock_id: manifest.id,
+		version: version.n,
+		page,
+		anchor,
+		body,
+		author_key_hash: author.keyHash,
+		author_name: name,
+		reviewer_id: author.kind === 'reviewer' ? author.reviewer.id : null,
+		reviewer_role: author.kind === 'reviewer' ? author.reviewer.role : null,
+		resolved_at: null,
+		created_at: now,
+		updated_at: now,
+	};
+	await db
+		.prepare(
+			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
+			 author_name, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		)
+		.bind(
+			row.id,
+			row.mock_id,
+			row.version,
+			row.page,
+			row.anchor,
+			row.body,
+			row.author_key_hash,
+			row.author_name,
+			row.reviewer_id,
+			row.created_at,
+			row.updated_at,
+		)
+		.run();
+	return toView(row, author.keyHash);
+}
+
+// The text belongs to whoever wrote it; marking a comment resolved, or open again, is open to
+// anyone taking part in the review.
+/** The comment after changing its text (author only) or its resolved state (anyone). */
+export async function updateComment(
+	db: D1Database,
+	mockId: string,
+	commentId: string,
+	identity: Identity,
+	input: Record<string, unknown>,
+): Promise<CommentView | null> {
+	const author = writer(identity);
+	const row = await getRow(db, mockId, commentId);
+	if (!row) return null;
+	const now = new Date().toISOString();
+	if ('body' in input) {
+		if (row.author_key_hash !== author.keyHash) throw new Forbidden('not your comment');
+		row.body = parseBody(input.body);
+		row.updated_at = now;
+	}
+	if ('resolved' in input) {
+		if (typeof input.resolved !== 'boolean') throw new BadRequest('resolved must be a boolean');
+		row.resolved_at = input.resolved ? (row.resolved_at ?? now) : null;
+	}
+	await db
+		.prepare('UPDATE comments SET body = ?, resolved_at = ?, updated_at = ? WHERE id = ?')
+		.bind(row.body, row.resolved_at, row.updated_at, row.id)
+		.run();
+	return toView(row, author.keyHash);
+}
+
+/** Soft deletes a comment of `identity`; false when there is no such live comment. */
+export async function deleteComment(
+	db: D1Database,
+	mockId: string,
+	commentId: string,
+	identity: Identity | 'owner',
+): Promise<boolean> {
+	const row = await getRow(db, mockId, commentId);
+	if (!row) return false;
+	if (identity !== 'owner' && row.author_key_hash !== writer(identity).keyHash) {
+		throw new Forbidden('not your comment');
+	}
+	await db
+		.prepare('UPDATE comments SET deleted_at = ? WHERE id = ?')
+		.bind(new Date().toISOString(), row.id)
+		.run();
+	return true;
+}
+
+/** The reviewers of a mock, revoked ones included, oldest first. */
+export async function listReviewers(db: D1Database, mockId: string): Promise<Reviewer[]> {
+	const { results } = await db
+		.prepare(
+			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE mock_id = ? ORDER BY created_at',
+		)
+		.bind(mockId)
+		.all<Reviewer>();
+	return results;
+}
+
+// Two active reviewers with the same name could not be told apart in the comments; owners are
+// exempt, since the owner opens the mock from more than one machine under the same name.
+/** A new reviewer and the key of their personal link, returned only here. */
+export async function createReviewer(
+	db: D1Database,
+	mockId: string,
+	input: Record<string, unknown>,
+): Promise<{ reviewer: Reviewer; key: string }> {
+	const name = parseName(input.name);
+	const role = input.role === undefined ? 'reviewer' : input.role;
+	if (role !== 'owner' && role !== 'reviewer') throw new BadRequest('invalid role');
+	if (role === 'reviewer') {
+		const taken = await db
+			.prepare(
+				`SELECT 1 FROM reviewers WHERE mock_id = ? AND role = 'reviewer'
+				 AND revoked_at IS NULL AND lower(name) = lower(?)`,
+			)
+			.bind(mockId, name)
+			.first();
+		if (taken) throw new BadRequest(`"${name}" is already invited to this mock`);
+	}
+	const key = newId();
+	const reviewer: Reviewer = {
+		id: newId(),
+		mock_id: mockId,
+		name,
+		role,
+		created_at: new Date().toISOString(),
+		revoked_at: null,
+	};
+	await db
+		.prepare(
+			'INSERT INTO reviewers (id, mock_id, name, role, key_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+		)
+		.bind(reviewer.id, mockId, name, role, await hashKey(key), reviewer.created_at)
+		.run();
+	return { reviewer, key };
+}
+
+/** The reviewer after revoking their link; null when the mock has no such reviewer. */
+export async function revokeReviewer(
+	db: D1Database,
+	mockId: string,
+	reviewerId: string,
+): Promise<Reviewer | null> {
+	const now = new Date().toISOString();
+	await db
+		.prepare(
+			'UPDATE reviewers SET revoked_at = ? WHERE mock_id = ? AND id = ? AND revoked_at IS NULL',
+		)
+		.bind(now, mockId, reviewerId)
+		.run();
+	return db
+		.prepare(
+			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE mock_id = ? AND id = ?',
+		)
+		.bind(mockId, reviewerId)
+		.first<Reviewer>();
+}
+
+/** Deletes every comment and reviewer of a mock: the database side of a purge. */
+export async function purgeComments(db: D1Database, mockId: string): Promise<void> {
+	await db.batch([
+		db.prepare('DELETE FROM comments WHERE mock_id = ?').bind(mockId),
+		db.prepare('DELETE FROM reviewers WHERE mock_id = ?').bind(mockId),
+	]);
+}
+
+function writer(identity: Identity) {
+	if (identity.kind === 'none') throw new Forbidden('a key is needed to write');
+	if (identity.kind === 'revoked') throw new Forbidden('this personal link was revoked');
+	return identity;
+}
+
+async function getRow(db: D1Database, mockId: string, commentId: string) {
+	return db
+		.prepare(
+			`SELECT c.*, r.role AS reviewer_role FROM comments c
+			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
+			 WHERE c.mock_id = ? AND c.id = ? AND c.deleted_at IS NULL`,
+		)
+		.bind(mockId, commentId)
+		.first<CommentRow>();
+}
+
+function toView(row: CommentRow, ownKeyHash: string | null): CommentView {
+	return {
+		id: row.id,
+		version: row.version,
+		page: row.page,
+		anchor: JSON.parse(row.anchor),
+		body: row.body,
+		author: {
+			name: row.author_name,
+			verified: row.reviewer_id !== null,
+			role: row.reviewer_role,
+		},
+		mine: ownKeyHash !== null && row.author_key_hash === ownKeyHash,
+		resolvedAt: row.resolved_at,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+	};
+}
+
+function parseBody(value: unknown): string {
+	if (typeof value !== 'string') throw new BadRequest('body must be text');
+	const body = value.trim();
+	if (body.length === 0 || body.length > MAX_BODY) {
+		throw new BadRequest(`body must be 1 to ${MAX_BODY} characters`);
+	}
+	return body;
+}
+
+function parseName(value: unknown): string {
+	if (typeof value !== 'string') throw new BadRequest('name must be text');
+	const name = value.trim().replace(/\s+/g, ' ');
+	if (name.length === 0 || name.length > MAX_NAME) {
+		throw new BadRequest(`name must be 1 to ${MAX_NAME} characters`);
+	}
+	return name;
+}
+
+// The anchor is the overlay's business and the server stores it as it comes, within a size:
+// a JSON object, so a bad client cannot store something the overlay cannot read back.
+function parseAnchor(value: unknown): string {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new BadRequest('anchor must be an object');
+	}
+	const text = JSON.stringify(value);
+	if (new TextEncoder().encode(text).byteLength > MAX_ANCHOR_BYTES) {
+		throw new BadRequest('anchor is too large');
+	}
+	return text;
+}

@@ -92,7 +92,9 @@ mock rm page.html --purge            # delete the files for good
 
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
 fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
-work on `/_api/mocks/<id>`. All of them want `Authorization: Bearer <token>`.
+work on `/_api/mocks/<id>`. Under it, `comments` (`GET`, and `DELETE` on one) and `reviewers`
+(`GET`, `POST {name}`, and `DELETE` on one to revoke). All of them want
+`Authorization: Bearer <token>`.
 
 ## Development
 

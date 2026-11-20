@@ -1,0 +1,230 @@
+import { SELF, env } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { newId } from '../src/mocks';
+
+const BASE = 'https://mock.esse.dev';
+const AUTH = { Authorization: 'Bearer test-token' };
+const ANCHOR = { selector: 'body > h1', x: 0.5, y: 0.5, text: 'hi' };
+
+type Comment = {
+	id: string;
+	version: number;
+	page: string;
+	body: string;
+	author: { name: string; verified: boolean; role: string | null };
+	mine: boolean;
+	resolvedAt: string | null;
+};
+
+async function createMock(files: Record<string, string> = { 'index.html': '<h1>hi</h1>' }) {
+	const f = new FormData();
+	for (const [path, body] of Object.entries(files))
+		f.append(`file:${path}`, new Blob([body]), path);
+	const res = await SELF.fetch(`${BASE}/_api/mocks`, { method: 'POST', headers: AUTH, body: f });
+	return ((await res.json()) as { id: string }).id;
+}
+
+async function api(method: string, path: string, body?: object) {
+	return SELF.fetch(`${BASE}/_api/mocks${path}`, {
+		method,
+		headers: { ...AUTH, 'Content-Type': 'application/json' },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+}
+
+function call(method: string, id: string, rest: string, key?: string, body?: object) {
+	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+	if (key) headers['X-Mockbox-Key'] = key;
+	return SELF.fetch(`${BASE}/_c/${id}/comments${rest}`, {
+		method,
+		headers,
+		body: body ? JSON.stringify(body) : undefined,
+	});
+}
+
+async function withComments() {
+	const id = await createMock();
+	await api('PATCH', `/${id}`, { comments: true });
+	return id;
+}
+
+async function post(id: string, key: string, extra: object = {}) {
+	return call('POST', id, '', key, {
+		version: 1,
+		page: 'index.html',
+		anchor: ANCHOR,
+		body: 'Bigger title',
+		name: 'Anna',
+		...extra,
+	});
+}
+
+describe('comments switch', () => {
+	it('keeps the routes and the overlay off until comments are turned on', async () => {
+		const id = await createMock();
+		const res = await call('GET', id, '');
+		expect(res.status).toBe(404);
+		expect(await res.text()).toBe('Not found');
+		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toBe('<h1>hi</h1>');
+
+		await api('PATCH', `/${id}`, { comments: true });
+		expect((await call('GET', id, '')).status).toBe(200);
+		const page = await (await SELF.fetch(`${BASE}/${id}/`)).text();
+		expect(page).toContain('<h1>hi</h1>');
+		expect(page).toContain(
+			`<script src="/_c/overlay.js" defer data-mockbox-id="${id}" data-mockbox-version="1" data-mockbox-page="index.html"></script>`,
+		);
+	});
+
+	it('injects only into HTML and changes the ETag when comments are on', async () => {
+		const id = await createMock({ 'index.html': '<p>x</p>', 'a.css': 'p{}' });
+		const before = (await SELF.fetch(`${BASE}/${id}/`)).headers.get('ETag');
+		await api('PATCH', `/${id}`, { comments: true });
+		const after = await SELF.fetch(`${BASE}/${id}/`);
+		await after.text();
+		expect(after.headers.get('ETag')).not.toBe(before);
+		const cached = await SELF.fetch(`${BASE}/${id}/`, {
+			headers: { 'If-None-Match': after.headers.get('ETag')! },
+		});
+		expect(cached.status).toBe(304);
+		expect(await (await SELF.fetch(`${BASE}/${id}/a.css`)).text()).toBe('p{}');
+	});
+
+	it('serves the overlay script with the public headers', async () => {
+		const res = await SELF.fetch(`${BASE}/_c/overlay.js`);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('Content-Type')).toContain('javascript');
+		expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+	});
+
+	it('answers the same 404 for an unknown mock and a removed one', async () => {
+		const id = await withComments();
+		await api('DELETE', `/${id}`);
+		for (const target of [id, newId(), 'nope']) {
+			const res = await call('GET', target, '');
+			expect(res.status, target).toBe(404);
+			expect(await res.text()).toBe('Not found');
+		}
+	});
+});
+
+describe('browser identity', () => {
+	it('lets a browser key write, edit and delete its own comments only', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const bruno = newId();
+		const res = await post(id, anna);
+		expect(res.status).toBe(201);
+		const c = (await res.json()) as Comment;
+		expect(c.author).toEqual({ name: 'Anna', verified: false, role: null });
+		expect(c.mine).toBe(true);
+
+		const list = (await (await call('GET', id, '', bruno)).json()) as {
+			comments: Comment[];
+			latest: number;
+			me: unknown;
+		};
+		expect(list.latest).toBe(1);
+		expect(list.me).toBeNull();
+		expect(list.comments.map((x) => [x.id, x.mine])).toEqual([[c.id, false]]);
+
+		expect((await call('PATCH', id, `/${c.id}`, bruno, { body: 'no' })).status).toBe(403);
+		expect((await call('DELETE', id, `/${c.id}`, bruno)).status).toBe(403);
+		const edited = await call('PATCH', id, `/${c.id}`, anna, { body: 'Much bigger' });
+		expect(((await edited.json()) as Comment).body).toBe('Much bigger');
+
+		const resolved = await call('PATCH', id, `/${c.id}`, bruno, { resolved: true });
+		expect(((await resolved.json()) as Comment).resolvedAt).not.toBeNull();
+
+		expect((await call('DELETE', id, `/${c.id}`, anna)).status).toBe(204);
+		const after = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
+		expect(after.comments).toEqual([]);
+		const row = await env.DB.prepare('SELECT deleted_at FROM comments WHERE id = ?')
+			.bind(c.id)
+			.first<{ deleted_at: string | null }>();
+		expect(row?.deleted_at).not.toBeNull();
+	});
+
+	it('rejects writes without a key and invalid input', async () => {
+		const id = await withComments();
+		const key = newId();
+		expect((await call('POST', id, '', undefined, { body: 'x' })).status).toBe(403);
+		const bad: [string, object][] = [
+			['unknown version', { version: 2 }],
+			['unknown page', { page: 'nope.html' }],
+			['empty body', { body: '   ' }],
+			['missing name', { name: '' }],
+			['anchor not an object', { anchor: 'x' }],
+			['anchor too large', { anchor: { text: 'x'.repeat(3000) } }],
+		];
+		for (const [name, extra] of bad) {
+			expect((await post(id, key, extra)).status, name).toBe(400);
+		}
+		expect((await post(id, 'short')).status).toBe(400);
+	});
+
+	it('keeps the version a comment was written on', async () => {
+		const id = await withComments();
+		const f = new FormData();
+		f.append('file:index.html', new Blob(['<h1>v2</h1>']), 'index.html');
+		await SELF.fetch(`${BASE}/_api/mocks/${id}`, { method: 'PUT', headers: AUTH, body: f });
+		await post(id, newId(), { version: 1 });
+		await post(id, newId(), { version: 2 });
+		const list = (await (await call('GET', id, '')).json()) as {
+			comments: Comment[];
+			latest: number;
+		};
+		expect(list.latest).toBe(2);
+		expect(list.comments.map((c) => c.version)).toEqual([1, 2]);
+		const pinned = await (await SELF.fetch(`${BASE}/${id}/@1/`)).text();
+		expect(pinned).toContain('data-mockbox-version="1"');
+	});
+});
+
+describe('personal links', () => {
+	it('invites a reviewer whose comments carry the verified name', async () => {
+		const id = await createMock();
+		const res = await api('POST', `/${id}/reviewers`, { name: 'Mario' });
+		expect(res.status).toBe(201);
+		const invite = (await res.json()) as { id: string; url: string };
+		const key = invite.url.split('#r=')[1];
+		expect(invite.url).toBe(`${BASE}/${id}/#r=${key}`);
+
+		// Inviting turns comments on.
+		const list = (await (await call('GET', id, '', key)).json()) as { me: unknown };
+		expect(list.me).toEqual({ name: 'Mario', verified: true, role: 'reviewer' });
+
+		const c = (await (await post(id, key, { name: 'Someone else' })).json()) as Comment;
+		expect(c.author).toEqual({ name: 'Mario', verified: true, role: 'reviewer' });
+
+		expect((await api('POST', `/${id}/reviewers`, { name: 'mario' })).status).toBe(400);
+
+		const revoked = await api('DELETE', `/${id}/reviewers/${invite.id}`);
+		expect(((await revoked.json()) as { revoked_at: string | null }).revoked_at).not.toBeNull();
+		expect((await post(id, key)).status).toBe(403);
+		const after = (await (await call('GET', id, '', key)).json()) as { me: unknown };
+		expect(after.me).toEqual({ revoked: true });
+
+		expect((await api('POST', `/${id}/reviewers`, { name: 'Mario' })).status).toBe(201);
+	});
+
+	it('lets the owner list and delete any comment, and purge everything', async () => {
+		const id = await withComments();
+		const c = (await (await post(id, newId())).json()) as Comment;
+		await api('POST', `/${id}/reviewers`, { name: 'Owner', role: 'owner' });
+		const listed = (await (await api('GET', `/${id}/comments`)).json()) as {
+			comments: Comment[];
+		};
+		expect(listed.comments.map((x) => x.id)).toEqual([c.id]);
+		expect((await api('DELETE', `/${id}/comments/${c.id}`)).status).toBe(204);
+
+		await post(id, newId());
+		expect((await api('DELETE', `/${id}?purge=1`)).status).toBe(204);
+		const left = await env.DB.prepare(
+			'SELECT (SELECT COUNT(*) FROM comments WHERE mock_id = ?1) + (SELECT COUNT(*) FROM reviewers WHERE mock_id = ?1) AS n',
+		)
+			.bind(id)
+			.first<{ n: number }>();
+		expect(left?.n).toBe(0);
+	});
+});

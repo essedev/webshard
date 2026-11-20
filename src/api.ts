@@ -1,6 +1,7 @@
 // The `/_api` routes, all behind the bearer token. Uploads are multipart: each file is a
 // field named `file:<relative path>`, plus the optional `entry` (the page `/<id>/` opens,
-// default `index.html`), `label` and `ttl` (seconds, or `none`) fields.
+// default `index.html`), `label` and `ttl` (seconds, or `none`) fields. Under a mock, the owner
+// manages its comments and the reviewers it has invited.
 
 import {
 	type Manifest,
@@ -19,12 +20,19 @@ import {
 	writeVersion,
 } from './mocks';
 import { migrateToVersions } from './migrate';
+import {
+	createReviewer,
+	deleteComment,
+	listComments,
+	listReviewers,
+	purgeComments,
+	revokeReviewer,
+} from './comments';
+import { BadRequest, json, methodNotAllowed, readJson, withErrors } from './http';
 
 const MIN_TTL = 60;
 const MAX_TTL = 5 * 365 * 24 * 3600;
 const MAX_LABEL = 200;
-
-class BadRequest extends Error {}
 
 export async function isAuthorized(request: Request, token: string | undefined): Promise<boolean> {
 	if (!token) return false;
@@ -44,21 +52,17 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
 	if (!(await isAuthorized(request, env.UPLOAD_TOKEN))) {
 		return json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
 	}
-	try {
-		return await route(request, env, url);
-	} catch (e) {
-		if (e instanceof BadRequest) return json({ error: e.message }, 400);
-		throw e;
-	}
+	return withErrors(() => route(request, env, url));
 }
 
 async function route(request: Request, env: Env, url: URL): Promise<Response> {
-	const parts = url.pathname.split('/').filter(Boolean); // ["_api", "mocks", id?]
+	// ["_api", "mocks", id?, "comments" | "reviewers", item?]
+	const parts = url.pathname.split('/').filter(Boolean);
 	if (parts[1] === 'migrate-versions' && parts.length === 2) {
 		if (request.method !== 'POST') return methodNotAllowed('POST');
 		return json(await migrateToVersions(env.MOCKS));
 	}
-	if (parts[1] !== 'mocks' || parts.length > 3) return json({ error: 'not found' }, 404);
+	if (parts[1] !== 'mocks' || parts.length > 5) return json({ error: 'not found' }, 404);
 	const bucket = env.MOCKS;
 
 	if (parts.length === 2) {
@@ -89,6 +93,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 	const id = parts[2];
 	const current = isValidId(id) ? await getManifest(bucket, id) : null;
 	if (!current) return json({ error: 'not found' }, 404);
+	if (parts.length > 3) return routeReview(request, env, url, current, parts[3], parts[4]);
 	const now = new Date();
 
 	switch (request.method) {
@@ -122,12 +127,17 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 				next.expiresAt = ttl === null || ttl === undefined ? null : expiry(now, ttl);
 			}
 			if (body.restore === true) next.deletedAt = null;
+			if ('comments' in body) {
+				if (typeof body.comments !== 'boolean') throw new BadRequest('comments must be a boolean');
+				next.comments = body.comments;
+			}
 			await putManifest(bucket, next);
 			return json(view(next, url, now));
 		}
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
 				await purge(bucket, current.id);
+				await purgeComments(env.DB, current.id);
 				return new Response(null, { status: 204 });
 			}
 			const next: Manifest = { ...current, deletedAt: current.deletedAt ?? now.toISOString() };
@@ -175,15 +185,44 @@ async function readUpload(request: Request) {
 	};
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-	try {
-		const body = await request.json();
-		if (body && typeof body === 'object' && !Array.isArray(body))
-			return body as Record<string, unknown>;
-	} catch {
-		throw new BadRequest('invalid JSON body');
+// Comments are read in full by the owner (the CLI prints them for the agent that applies the
+// feedback) and deleted as moderation; a reviewer gets a personal link, and inviting someone
+// turns comments on, since that is what the link is for.
+async function routeReview(
+	request: Request,
+	env: Env,
+	url: URL,
+	m: Manifest,
+	resource: string,
+	item: string | undefined,
+): Promise<Response> {
+	if (resource === 'comments') {
+		if (item === undefined) {
+			if (request.method !== 'GET') return methodNotAllowed('GET');
+			return json({
+				comments: await listComments(env.DB, m.id, { kind: 'none' }),
+				versions: m.versions.map((v) => ({ n: v.n, createdAt: v.createdAt })),
+			});
+		}
+		if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+		return (await deleteComment(env.DB, m.id, item, 'owner'))
+			? new Response(null, { status: 204 })
+			: json({ error: 'not found' }, 404);
 	}
-	throw new BadRequest('expected a JSON object');
+	if (resource === 'reviewers') {
+		if (item === undefined) {
+			if (request.method === 'GET') return json({ reviewers: await listReviewers(env.DB, m.id) });
+			if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+			if (m.deletedAt) return json({ error: 'deleted' }, 410);
+			const { reviewer, key } = await createReviewer(env.DB, m.id, await readJson(request));
+			if (!m.comments) await putManifest(env.MOCKS, { ...m, comments: true });
+			return json({ ...reviewer, url: `${url.origin}/${m.id}/#r=${key}` }, 201);
+		}
+		if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+		const reviewer = await revokeReviewer(env.DB, m.id, item);
+		return reviewer ? json(reviewer) : json({ error: 'not found' }, 404);
+	}
+	return json({ error: 'not found' }, 404);
 }
 
 function parseLabel(value: unknown): string | undefined {
@@ -212,17 +251,10 @@ function view(m: Manifest, url: URL, now: Date) {
 	return {
 		...m,
 		version: n,
+		comments: m.comments ?? false,
 		entry,
 		files,
 		url: `${url.origin}/${m.id}/`,
 		live: isLive(m, now),
 	};
-}
-
-function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-	return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
-}
-
-function methodNotAllowed(allow: string): Response {
-	return json({ error: 'method not allowed' }, 405, { Allow: allow });
 }

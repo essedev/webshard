@@ -14,6 +14,22 @@
 	"routes": [{ "pattern": "mock.esse.dev", "custom_domain": true }],
 	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`.
 	"r2_buckets": [{ "binding": "MOCKS", "bucket_name": "mockbox" }],
+	// Comments and personal links. Create it with `wrangler d1 create mockbox` and put its id
+	// here; `make db-migrate` applies `migrations/` to the remote database.
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "mockbox",
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations",
+		},
+	],
+	// Writes of comments, per mock and client address. Approximate and per location by design.
+	"ratelimits": [
+		{ "name": "COMMENT_LIMITER", "namespace_id": "4630", "simple": { "limit": 20, "period": 60 } },
+	],
+	// The comments overlay, reachable only through the Worker (`/_c/overlay.js`).
+	"assets": { "directory": "./assets", "binding": "ASSETS", "run_worker_first": true },
 	// Secret `UPLOAD_TOKEN` (wrangler secret put): the bearer token of the `/_api` routes.
 	"dev": { "port": 4630 },
 }

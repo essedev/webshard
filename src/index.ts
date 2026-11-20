@@ -1,17 +1,12 @@
 // mockbox: serves HTML mocks at `/<id>/`, where the id is 128 random bits, and manages them
-// through the token-protected `/_api`. Anything that is not a live mock gets the same 404, so
-// from outside an unknown id, a deleted mock and an expired one look alike.
+// through the token-protected `/_api`; comments live under `/_c/`. Anything that is not a live
+// mock gets the same 404, so from outside an unknown id, a deleted mock and an expired one look
+// alike.
 
 import { handleApi } from './api';
-import { findVersion, getFile, getManifest, isLive, isValidId, latest } from './mocks';
-
-// On every public response: the link is the only secret, so it must not travel in a Referer
-// to the fonts or CDNs a mock loads, and search engines must not keep it.
-const PUBLIC_HEADERS = {
-	'X-Robots-Tag': 'noindex, nofollow, noarchive',
-	'Referrer-Policy': 'no-referrer',
-	'X-Content-Type-Options': 'nosniff',
-};
+import { PUBLIC_HEADERS, notFound } from './http';
+import { contentType, findVersion, getFile, getManifest, isLive, isValidId, latest } from './mocks';
+import { handleReview } from './review';
 
 export default {
 	async fetch(request, env): Promise<Response> {
@@ -19,6 +14,7 @@ export default {
 		if (url.pathname === '/_api' || url.pathname.startsWith('/_api/')) {
 			return handleApi(request, env, url);
 		}
+		if (url.pathname.startsWith('/_c/')) return handleReview(request, env, url);
 		if (request.method !== 'GET' && request.method !== 'HEAD') {
 			return new Response('Method not allowed', {
 				status: 405,
@@ -68,6 +64,10 @@ async function serveMock(request: Request, env: Env, url: URL): Promise<Response
 	if (path === '' || path.endsWith('/')) path += 'index.html';
 	if (!version.files.includes(path)) return notFound();
 
+	if (manifest.comments && contentType(path).startsWith('text/html')) {
+		return serveWithOverlay(request, env, id, version.n, path);
+	}
+
 	const obj = await getFile(env.MOCKS, id, version.n, path, request.headers);
 	if (!obj) return notFound();
 
@@ -84,13 +84,37 @@ function redirect(status: 301 | 302, location: string): Response {
 	return new Response(null, { status, headers: { ...PUBLIC_HEADERS, Location: location } });
 }
 
-function notFound(): Response {
-	return new Response('Not found', {
-		status: 404,
-		headers: {
-			...PUBLIC_HEADERS,
-			'Content-Type': 'text/plain; charset=utf-8',
-			'Cache-Control': 'no-store',
-		},
-	});
+// A page of a mock with comments on gets the overlay script at the end of the document: the file
+// in R2 stays as it was uploaded. Content after `</html>` still ends up in the body, so pages
+// without a `<body>` tag get it too. The ETag differs from the file's, so a page cached before
+// comments were turned on is not answered with a 304.
+async function serveWithOverlay(
+	request: Request,
+	env: Env,
+	id: string,
+	n: number,
+	path: string,
+): Promise<Response> {
+	const obj = await getFile(env.MOCKS, id, n, path);
+	if (!obj) return notFound();
+	const etag = `"${obj.etag}-c"`;
+	const headers = new Headers(PUBLIC_HEADERS);
+	obj.writeHttpMetadata(headers);
+	headers.set('ETag', etag);
+	headers.set('Cache-Control', 'private, no-cache');
+	if (request.headers.get('If-None-Match') === etag || request.method === 'HEAD') {
+		await obj.body.cancel();
+		return new Response(null, { status: request.method === 'HEAD' ? 200 : 304, headers });
+	}
+	const script =
+		`<script src="/_c/overlay.js" defer data-mockbox-id="${id}" ` +
+		`data-mockbox-version="${n}" data-mockbox-page="${escapeAttr(path)}"></script>`;
+	const page = new Response(obj.body, { headers });
+	return new HTMLRewriter()
+		.onDocument({ end: (end) => void end.append(script, { html: true }) })
+		.transform(page);
+}
+
+function escapeAttr(value: string): string {
+	return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
