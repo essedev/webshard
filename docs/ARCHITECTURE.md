@@ -6,6 +6,9 @@ An HTML mock has to reach a client or a colleague as a link, without a deploy pe
 without an account to create. mockbox does it with an unguessable id in the path: whoever has the
 link sees the mock, whoever does not has no way to find it.
 
+A mock is any static HTML with its files: a prototype, a document, a demo without a backend.
+mockbox does not ask which, and serves and comments them the same way.
+
 ## Components
 
 - **Worker** (`src/`), on a custom domain set in `wrangler.jsonc`; `workers.dev` and preview URLs
@@ -80,7 +83,13 @@ link sees the mock, whoever does not has no way to find it.
 
 - All mocks share one origin: the JavaScript of one mock can read the `localStorage` of another,
   comment keys included. Fine for mocks uploaded by their owner. Isolating them would take a
-  subdomain per mock with a wildcard certificate.
+  subdomain per mock with a wildcard certificate. It stops being fine once several people upload
+  or guests hold keys worth stealing, which is why isolated origins come first in
+  [ROADMAP.md](ROADMAP.md).
+- A mock lives under `/<id>/`, and a path that is not a file of the version is a 404. A build
+  that loads `/assets/...` by absolute path does not find its files, and an app that changes the
+  address without reloading breaks on reload: today a demo needs relative paths and hash
+  routing.
 - Whoever forwards a personal link forwards the identity with it; `mock revoke` is the remedy.
 - Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access
   on a dedicated path, not a longer id.

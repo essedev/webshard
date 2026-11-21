@@ -31,7 +31,7 @@ goes in `.prose-allow` (one glob per line); a single line opts out with the mark
 
 | Italian              | English    | Notes                                               |
 | -------------------- | ---------- | --------------------------------------------------- |
-| mock                 | mock       | an uploaded HTML page with its files                |
+| mock                 | mock       | any uploaded static HTML with its files             |
 | link                 | link       | `https://<host>/<id>/`, the only secret             |
 | pagina d'ingresso    | entry page | the page `/<id>/` opens, `entry` in the manifest    |
 | scadenza             | expiry     | `expiresAt`, set with `--ttl`                       |

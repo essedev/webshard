@@ -127,6 +127,10 @@ make logs       # live logs of the deployed Worker
 In daily use by its author to share design concepts with clients and colleagues. Single user by
 design: one token, no accounts.
 
+A direction is under evaluation: from a sharing tool for one person to a review loop a small team
+uses with its clients, for any HTML an agent writes. It is described, with its open decisions, in
+[docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## License
 
 [MIT](LICENSE)

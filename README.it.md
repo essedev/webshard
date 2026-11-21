@@ -131,6 +131,10 @@ make logs       # live logs of the deployed Worker
 Usato ogni giorno dal suo autore per condividere concept di design con clienti e colleghi.
 Pensato per un utente solo: un token, nessun account.
 
+C'è una direzione in valutazione: da strumento di condivisione per una persona a giro di review
+che un piccolo team usa con i suoi clienti, per qualunque HTML scritto da un agent. È descritta,
+con le decisioni ancora aperte, in [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Licenza
 
 [MIT](LICENSE)
