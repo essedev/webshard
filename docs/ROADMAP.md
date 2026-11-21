@@ -8,10 +8,13 @@ from versions and comments to the five milestones of the review loop.
 
 ## Next
 
-- [ ] Choose the product's name and domain, a zone that hosts nothing else.
+- [ ] Register the domain: the name stays mockbox; on 2026-11-21 RDAP found no registration for
+      `mockbox.dev` or `mockbox.page` (`mockbox.app` is taken). A zone that hosts nothing else.
 - [ ] Deploy: set the domain and the D1 id in `wrangler.jsonc` (`make deploy` refuses the
       examples), add the proxied wildcard DNS record, `make deploy`, then
-      `POST /_api/migrate-versions` once and drop the endpoint in the next commit.
+      `POST /_api/migrate-versions` once (versions and subdomain labels for the mocks stored
+      before) and drop the endpoint in the next commit. Keep `mock.esse.dev` as a permanent
+      redirect to the new domain, so the links already sent keep working.
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 

@@ -1,8 +1,8 @@
 // The two kinds of host the Worker answers on. The app origin serves the review page (the bar,
 // the comments, the keys) and the API; each mock runs in a frame on a subdomain of its own, so
-// its JavaScript cannot read the keys or another mock's storage. The subdomain is derived from
-// the id and is not secret: hostnames often travel in clear in DNS queries, so the id, the only
-// secret, stays in the path on both sides.
+// its JavaScript cannot read the keys or another mock's storage. The subdomain's label is random,
+// drawn once per mock and kept unique by D1; it is not secret: hostnames often travel in clear in
+// DNS queries, so the id, the only secret, stays in the path on both sides.
 
 /** Where the Worker serves what, read from `APP_ORIGIN` and `CONTENT_ORIGIN`. */
 export interface Origins {
@@ -16,7 +16,7 @@ export interface Origins {
 	contentSource: string;
 }
 
-const LABEL_PATTERN = /^[a-z2-7]{26}$/;
+const LABEL_PATTERN = /^[a-z2-7]{8}$/;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
 // `CONTENT_ORIGIN` is a template like `https://{label}.example.dev`: one level below the domain,
@@ -41,22 +41,39 @@ export function origins(env: Env): Origins {
 	};
 }
 
-/** The subdomain label of a mock: 128 bits of SHA-256 of its id, in lowercase base32. */
-export async function labelFor(id: string): Promise<string> {
-	const digest = new Uint8Array(
-		await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`mockbox-label:${id}`)),
-	);
-	let bits = 0;
-	let value = 0;
-	let out = '';
-	for (const byte of digest.subarray(0, 16)) {
-		value = (value << 8) | byte;
-		bits += 8;
-		while (bits >= 5) {
-			out += BASE32[(value >>> (bits - 5)) & 31];
-			bits -= 5;
-		}
+// Eight characters of base32 are 2^40 labels: drawing one already taken is rare, and the primary
+// key of `labels` turns it into a retry instead of two mocks on one origin.
+const LABEL_LENGTH = 8;
+const ATTEMPTS = 8;
+
+/** A random subdomain label. */
+export function newLabel(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(LABEL_LENGTH));
+	return [...bytes].map((b) => BASE32[b & 31]).join('');
+}
+
+// A mock that already holds a label keeps it: a migration interrupted between recording the label
+// and writing the manifest picks up the same one when it runs again.
+/** A label no other mock has, recorded for this one; `draw` is replaceable for tests. */
+export async function claimLabel(
+	db: D1Database,
+	mockId: string,
+	draw: () => string = newLabel,
+): Promise<string> {
+	const held = await db
+		.prepare('SELECT label FROM labels WHERE mock_id = ?')
+		.bind(mockId)
+		.first<{ label: string }>();
+	if (held) return held.label;
+	for (let i = 0; i < ATTEMPTS; i++) {
+		const label = draw();
+		const { meta } = await db
+			.prepare(
+				'INSERT INTO labels (label, mock_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+			)
+			.bind(label, mockId, new Date().toISOString())
+			.run();
+		if (meta.changes === 1) return label;
 	}
-	if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
-	return out;
+	throw new Error(`no free label after ${ATTEMPTS} attempts`);
 }

@@ -1,7 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { getManifest, newId, putManifest } from '../src/mocks';
-import { labelFor } from '../src/origins';
+import { claimLabel } from '../src/origins';
 
 const BASE = 'https://mock.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
@@ -27,8 +27,13 @@ function form(files: Record<string, string>, extra: Record<string, string> = {})
 }
 
 // A file of a mock on its own origin, where the files are served.
+// The origin of a mock: its subdomain label is in the manifest.
+async function origin(id: string) {
+	return `https://${(await getManifest(env.MOCKS, id))!.subdomain}.mock.esse.dev`;
+}
+
 async function file(m: { id: string }, path = '', init?: RequestInit) {
-	return SELF.fetch(`https://${await labelFor(m.id)}.mock.esse.dev/${m.id}/${path}`, init);
+	return SELF.fetch(`${await origin(m.id)}/${m.id}/${path}`, init);
 }
 
 // The text of a page without the frame script the Worker appends to it.
@@ -118,8 +123,8 @@ describe('serving', () => {
 
 	it('gives the same 404 to unknown ids, unknown files, the root and traversal', async () => {
 		const m = await create({ 'index.html': 'x' });
-		const own = `https://${await labelFor(m.id)}.mock.esse.dev`;
-		const other = `https://${await labelFor(newId())}.mock.esse.dev`;
+		const own = await origin(m.id);
+		const other = await origin((await create({ 'index.html': 'y' })).id);
 		for (const url of [
 			`${BASE}/`,
 			`${BASE}/${newId()}/`,
@@ -141,8 +146,8 @@ describe('serving', () => {
 
 	it('opens a page in the review page, which frames it from the mock origin', async () => {
 		const m = await create({ 'index.html': '<h1>hi</h1>', 'a.css': 'h1{}' });
-		const label = await labelFor(m.id);
-		expect(label).toMatch(/^[a-z2-7]{26}$/);
+		const label = (await getManifest(env.MOCKS, m.id))!.subdomain;
+		expect(label).toMatch(/^[a-z2-7]{8}$/);
 		const res = await SELF.fetch(`${m.url}?x=1`);
 		const html = await res.text();
 		expect(html).toContain(`src="https://${label}.mock.esse.dev/${m.id}/?x=1"`);
@@ -164,9 +169,7 @@ describe('serving', () => {
 		expect(html).toContain(
 			`<script src="/_mockbox/frame.js" defer data-mockbox-id="${m.id}" data-mockbox-version="1" data-mockbox-page="index.html" data-mockbox-comments="" data-mockbox-app="${BASE}"></script>`,
 		);
-		const script = await SELF.fetch(
-			`https://${await labelFor(m.id)}.mock.esse.dev/_mockbox/frame.js`,
-		);
+		const script = await SELF.fetch(`${await origin(m.id)}/_mockbox/frame.js`);
 		expect(script.status).toBe(200);
 		expect(script.headers.get('Content-Type')).toContain('javascript');
 	});
@@ -344,6 +347,7 @@ describe('migration to versions', () => {
 		expect(m.versions).toEqual([
 			{ n: 1, entry: 'index.html', files: legacy.files, createdAt: legacy.updatedAt },
 		]);
+		expect(m.subdomain).toMatch(/^[a-z2-7]{8}$/);
 		expect('files' in m).toBe(false);
 		const res = await file({ id });
 		expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
@@ -366,5 +370,35 @@ describe('migration to versions', () => {
 		});
 		const report = (await res.json()) as { skipped: { id: string }[] };
 		expect(report.skipped.map((s) => s.id)).toContain(id);
+	});
+});
+
+describe('subdomain labels', () => {
+	it('are drawn again when taken, and kept by a mock that already has one', async () => {
+		const taken = (await create({ 'index.html': 'x' })) as { id: string; subdomain?: string };
+		const held = (await getManifest(env.MOCKS, taken.id))!.subdomain;
+		const draws = [held, held, 'zzzzzzzz'];
+		const id = newId();
+		expect(await claimLabel(env.DB, id, () => draws.shift()!)).toBe('zzzzzzzz');
+		expect(await claimLabel(env.DB, id, () => 'yyyyyyyy')).toBe('zzzzzzzz');
+		await expect(claimLabel(env.DB, newId(), () => held)).rejects.toThrow('no free label');
+	});
+
+	it('are given by the migration to mocks without one, and freed by a purge', async () => {
+		const m = await create({ 'index.html': 'x' });
+		const manifest = (await getManifest(env.MOCKS, m.id))!;
+		const { subdomain: _, ...bare } = manifest;
+		await env.MOCKS.put(`_meta/${m.id}.json`, JSON.stringify(bare));
+		await env.DB.prepare('DELETE FROM labels WHERE mock_id = ?').bind(m.id).run();
+		const res = await SELF.fetch(`${BASE}/_api/migrate-versions`, {
+			method: 'POST',
+			headers: AUTH,
+		});
+		expect(((await res.json()) as { labelled: string[] }).labelled).toContain(m.id);
+		expect(await page(await file(m))).toBe('x');
+
+		await SELF.fetch(`${BASE}/_api/mocks/${m.id}?purge=1`, { method: 'DELETE', headers: AUTH });
+		const row = await env.DB.prepare('SELECT 1 FROM labels WHERE mock_id = ?').bind(m.id).first();
+		expect(row).toBeNull();
 	});
 });

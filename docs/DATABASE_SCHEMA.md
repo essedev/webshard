@@ -5,6 +5,19 @@ to the remote database, `make dev` to the local one, the tests to theirs). It ho
 personal links, the team and its activity log: what a mock is and whether it is served stays in
 the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not at a table.
 
+## labels
+
+The subdomain of each mock, `<label>.<domain>`.
+
+| Column       | Type | Notes                                                           |
+| ------------ | ---- | --------------------------------------------------------------- |
+| `label`      | TEXT | primary key: 8 random base32 characters, unique by construction |
+| `mock_id`    | TEXT | unique; the manifest keeps a copy, read when serving            |
+| `created_at` | TEXT |                                                                 |
+
+A label already taken is drawn again; a mock that holds one keeps it, so the migration can run
+twice. A purge frees the label.
+
 ## members
 
 The owner and the members of the team.

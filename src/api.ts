@@ -23,7 +23,7 @@ import {
 } from './mocks';
 import { migrateToVersions } from './migrate';
 import { signal } from './live';
-import { origins } from './origins';
+import { claimLabel, origins } from './origins';
 import {
 	createComment,
 	createReviewer,
@@ -113,7 +113,7 @@ async function route(
 	if (parts[1] === 'migrate-versions' && parts.length === 2) {
 		ownerOnly(actor);
 		if (request.method !== 'POST') return methodNotAllowed('POST');
-		return json(await migrateToVersions(env.MOCKS));
+		return json(await migrateToVersions(env.MOCKS, env.DB));
 	}
 	if (parts[1] === 'team') return routeTeam(request, env, actor, parts[2], parts[3]);
 	if (parts[1] === 'me' && parts.length === 2) {
@@ -148,8 +148,10 @@ async function route(
 			const { files, entry, label, ttl, message, resolves } = await readUpload(request);
 			if (resolves.length > 0) throw new BadRequest('a new mock has no threads to resolve');
 			const now = new Date();
+			const id = newId();
 			const m: Manifest = {
-				id: newId(),
+				id,
+				subdomain: await claimLabel(env.DB, id),
 				label: label ?? '',
 				versions: [
 					{

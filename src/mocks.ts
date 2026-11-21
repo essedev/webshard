@@ -19,6 +19,8 @@ export interface Manifest {
 	id: string;
 	label: string;
 	versions: Version[];
+	// The label of the mock's own subdomain, `<subdomain>.<domain>`, unique among mocks.
+	subdomain: string;
 	// Whether the comments overlay is on. Absent on mocks pushed before comments existed: off.
 	comments?: boolean;
 	createdAt: string;

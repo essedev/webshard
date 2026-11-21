@@ -1,7 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { newId } from '../src/mocks';
-import { labelFor } from '../src/origins';
+import { getManifest, newId } from '../src/mocks';
 
 const BASE = 'https://mock.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
@@ -29,7 +28,8 @@ async function createMock(files: Record<string, string> = { 'index.html': '<h1>h
 
 // A file of a mock on its own origin, where the frame script is appended to pages.
 async function mockFile(id: string, path = '', init?: RequestInit) {
-	return SELF.fetch(`https://${await labelFor(id)}.mock.esse.dev/${id}/${path}`, init);
+	const label = (await getManifest(env.MOCKS, id))!.subdomain;
+	return SELF.fetch(`https://${label}.mock.esse.dev/${id}/${path}`, init);
 }
 
 async function api(method: string, path: string, body?: object) {

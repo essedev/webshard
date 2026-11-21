@@ -409,6 +409,7 @@ export async function purgeComments(db: D1Database, mockId: string): Promise<voi
 	await db.batch([
 		db.prepare('DELETE FROM comments WHERE mock_id = ?').bind(mockId),
 		db.prepare('DELETE FROM reviewers WHERE mock_id = ?').bind(mockId),
+		db.prepare('DELETE FROM labels WHERE mock_id = ?').bind(mockId),
 	]);
 }
 

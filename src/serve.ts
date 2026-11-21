@@ -14,19 +14,28 @@ import {
 	isValidId,
 	latest,
 } from './mocks';
-import { type Origins, labelFor } from './origins';
+import type { Origins } from './origins';
 
 type Resolved =
 	| { kind: 'redirect'; status: 301 | 302; location: string }
-	| { kind: 'file'; id: string; version: Version; path: string; comments: boolean };
+	| {
+			kind: 'file';
+			id: string;
+			subdomain: string;
+			version: Version;
+			path: string;
+			comments: boolean;
+	  };
 
 // `/<id>/<path>` is the last version, `/<id>/@<n>/<path>` version n. `@` is outside the
 // characters a file path may use, so a version segment never shadows a file of the mock.
-async function resolve(env: Env, url: URL): Promise<Resolved | null> {
+// On a mock's subdomain, `label` must be that mock's: another mock's id under it is not found.
+async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | null> {
 	const [, id = '', ...rest] = url.pathname.split('/');
 	if (!isValidId(id)) return null;
 	const manifest = await getManifest(env.MOCKS, id);
 	if (!manifest || !isLive(manifest)) return null;
+	if (label !== undefined && manifest.subdomain !== label) return null;
 
 	let version = latest(manifest);
 	let base = `/${id}/`;
@@ -53,7 +62,14 @@ async function resolve(env: Env, url: URL): Promise<Resolved | null> {
 	}
 	if (path === '' || path.endsWith('/')) path += 'index.html';
 	if (!version.files.includes(path)) return null;
-	return { kind: 'file', id, version, path, comments: manifest.comments ?? false };
+	return {
+		kind: 'file',
+		id,
+		subdomain: manifest.subdomain,
+		version,
+		path,
+		comments: manifest.comments ?? false,
+	};
 }
 
 /** The review page for a mock's page on the app origin; any other file goes to the mock's origin. */
@@ -61,7 +77,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 	const r = await resolve(env, url);
 	if (!r) return notFound();
 	if (r.kind === 'redirect') return redirect(r.status, r.location);
-	const target = `${o.content(await labelFor(r.id))}${url.pathname}${url.search}`;
+	const target = `${o.content(r.subdomain)}${url.pathname}${url.search}`;
 	if (!isHtml(r.path)) return redirect(302, target);
 
 	const html = `<!doctype html>
@@ -114,10 +130,8 @@ export async function serveMockFile(
 	o: Origins,
 	label: string,
 ): Promise<Response> {
-	const r = await resolve(env, url);
+	const r = await resolve(env, url, label);
 	if (!r) return notFound();
-	const id = url.pathname.split('/')[1];
-	if ((await labelFor(id)) !== label) return notFound();
 	if (r.kind === 'redirect') return redirect(r.status, r.location);
 
 	const headers = new Headers(PUBLIC_HEADERS);

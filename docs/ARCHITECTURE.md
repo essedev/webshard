@@ -17,8 +17,9 @@ mockbox does not ask which, and serves and comments them the same way.
   way into the same links.
 - **R2**, bucket `mockbox`:
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
-  - `_meta/<id>.json`: the manifest, with `label`, `versions` (each with `n`, `entry`, `files`,
-    `createdAt`), `createdAt`, `updatedAt`, `expiresAt`, `deletedAt`.
+  - `_meta/<id>.json`: the manifest, with `label`, `subdomain`, `versions` (each with `n`,
+    `entry`, `files`, `createdAt`, `message`), `comments`, `createdAt`, `updatedAt`,
+    `expiresAt`, `deletedAt`.
 - **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
   offers): the review pages open on it, as hibernating WebSockets, to tell when something
   changed.
@@ -61,10 +62,12 @@ mockbox does not ask which, and serves and comments them the same way.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
   a server nobody chose.
 - **Isolated origins**: `/<id>/<path>` on the app origin answers with the review page, which
-  frames the same path on `<label>.<domain>`, the mock's own origin. The label is 128 bits of
-  SHA-256 of the id, so it needs no storage and reveals nothing about the id; it is not a secret
-  either, since hostnames often travel in clear in DNS queries even where ECH hides them in TLS,
-  so the id stays in the path on both sides. One level below the domain is the only depth
+  frames the same path on `<label>.<domain>`, the mock's own origin. The label is 8 random
+  base32 characters drawn when the mock is created; the primary key of the `labels` table in D1
+  makes it unique, so two mocks never share an origin (a label already taken is drawn again),
+  and the manifest keeps a copy, so serving a file never reads D1. It is not a secret: hostnames
+  often travel in clear in DNS queries even where ECH hides them in TLS, so the id stays in the
+  path on both sides, and a subdomain serves only the mock whose manifest names it. One level below the domain is the only depth
   Universal SSL covers for free. The review page holds the keys and talks to the API under a
   strict Content Security Policy, frames only mock origins and cannot be framed; a mock may be
   framed only by the review page, and its frame is sandboxed. Neither side can read the other:
