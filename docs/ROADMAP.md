@@ -50,7 +50,8 @@ resolves, and a size one person can read in an hour.
 3. **Management page** (built) at `/_app/`, for whoever does not use a terminal: the list of mocks with
    open comments and expiry, one mock with its versions, links and guests, the team, the
    activity log, and publishing by dropping a file or a folder. Plain JavaScript on the same
-   `/_api` routes as the CLI; without a key it answers the usual 404.
+   `/_api` routes as the CLI; the page holds no data, and without a key it shows only how to get
+   in (a static page cannot know about a key kept in the browser).
 4. **Live updates** (built). One Durable Object per mock that only signals "something changed" over a
    hibernating WebSocket; browsers read the comments again. Data stays in D1 and permissions
    stay in the read. Reading again when the tab comes back to the foreground is the fallback.
