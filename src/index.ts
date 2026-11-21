@@ -7,11 +7,13 @@
 import { handleApi } from './api';
 import { PUBLIC_HEADERS, notFound } from './http';
 import { origins } from './origins';
+
+export { MockRoom } from './live';
 import { handleReview, serveAsset } from './review';
 import { serveAppPage, serveMockFile, serveReviewPage } from './serve';
 
 export default {
-	async fetch(request, env): Promise<Response> {
+	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);
 		const o = origins(env);
 		const label = o.labelOf(url.host);
@@ -19,9 +21,9 @@ export default {
 		if (!label && !onApp) return notFound();
 
 		if (onApp && (url.pathname === '/_api' || url.pathname.startsWith('/_api/'))) {
-			return handleApi(request, env, url);
+			return handleApi(request, env, url, ctx);
 		}
-		if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url);
+		if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url, ctx);
 		if (onApp && (url.pathname === '/_app' || url.pathname.startsWith('/_app/'))) {
 			if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
 			if (url.pathname === '/_app') {

@@ -240,3 +240,49 @@ describe('management page', () => {
 		expect(all.mocks.find((x) => x.id === id)?.open).toBe(1);
 	});
 });
+
+describe('live updates', () => {
+	it('tell a page open on the mock that something changed, and only that', async () => {
+		const id = await createMock();
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		const res = await SELF.fetch(`${BASE}/_c/${id}/live`, { headers: { Upgrade: 'websocket' } });
+		expect(res.status).toBe(101);
+		const ws = res.webSocket!;
+		ws.accept();
+		const next = () =>
+			new Promise<string>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('no message')), 2000);
+				ws.addEventListener(
+					'message',
+					(e) => {
+						clearTimeout(timer);
+						resolve(String(e.data));
+					},
+					{ once: true },
+				);
+			});
+
+		const first = next();
+		await comments('POST', id, '', newId(), draft());
+		expect(await first).toBe('changed');
+
+		const second = next();
+		const f = new FormData();
+		f.append('file:index.html', new Blob(['v2']), 'index.html');
+		await SELF.fetch(`${BASE}/_api/mocks/${id}`, {
+			method: 'PUT',
+			headers: { Authorization: `Bearer ${OWNER}` },
+			body: f,
+		});
+		expect(await second).toBe('changed');
+		ws.close();
+	});
+
+	it('answer the same 404 when comments are off or there is no upgrade', async () => {
+		const id = await createMock();
+		const off = await SELF.fetch(`${BASE}/_c/${id}/live`, { headers: { Upgrade: 'websocket' } });
+		expect(off.status).toBe(404);
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		expect((await SELF.fetch(`${BASE}/_c/${id}/live`)).status).toBe(404);
+	});
+});

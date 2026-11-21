@@ -5,22 +5,34 @@
 import { createComment, deleteComment, identify, listComments, updateComment } from './comments';
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
 import { getManifest, isLive, isValidId, latest } from './mocks';
+import { joinRoom, signal } from './live';
 import { join, log } from './team';
 
 /** The header carrying the caller's key: a personal link key or the browser's own. */
 export const KEY_HEADER = 'X-Mockbox-Key';
 
 /** Handles every request under `/_c/`. */
-export async function handleReview(request: Request, env: Env, url: URL): Promise<Response> {
+export async function handleReview(
+	request: Request,
+	env: Env,
+	url: URL,
+	ctx: ExecutionContext,
+): Promise<Response> {
 	const [, , id = '', resource, commentId, ...extra] = url.pathname.split('/');
 	if (ASSETS.includes(id as Asset) && id !== 'frame.js' && resource === undefined) {
 		return serveAsset(request, env, id as Asset);
 	}
 	if (id === 'join' && resource === undefined) return joinTeam(request, env);
-	if (resource !== 'comments' || extra.length > 0 || commentId === '') return notFound();
+	if (resource !== 'comments' && resource !== 'live') return notFound();
+	if (extra.length > 0 || commentId === '') return notFound();
 	if (!isValidId(id)) return notFound();
 	const manifest = await getManifest(env.MOCKS, id);
 	if (!manifest || !isLive(manifest) || !manifest.comments) return notFound();
+	if (resource === 'live') {
+		if (commentId !== undefined || request.headers.get('Upgrade') !== 'websocket')
+			return notFound();
+		return joinRoom(env, id, request);
+	}
 
 	return withErrors(async () => {
 		const identity = await identify(env.DB, id, request.headers.get(KEY_HEADER));
@@ -53,6 +65,7 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 			}
 			if (request.method === 'POST') {
 				const comment = await createComment(env.DB, manifest, identity, await readJson(request));
+				signal(env, ctx, id);
 				return json(comment, 201);
 			}
 			return methodNotAllowed('GET, POST');
@@ -60,12 +73,14 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 
 		if (request.method === 'PATCH') {
 			const comment = await updateComment(env.DB, id, commentId, identity, await readJson(request));
-			return comment ? json(comment) : notFound();
+			if (!comment) return notFound();
+			signal(env, ctx, id);
+			return json(comment);
 		}
 		if (request.method === 'DELETE') {
-			return (await deleteComment(env.DB, id, commentId, identity))
-				? new Response(null, { status: 204 })
-				: notFound();
+			if (!(await deleteComment(env.DB, id, commentId, identity))) return notFound();
+			signal(env, ctx, id);
+			return new Response(null, { status: 204 });
 		}
 		return methodNotAllowed('PATCH, DELETE');
 	});

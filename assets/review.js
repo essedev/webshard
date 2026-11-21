@@ -855,6 +855,7 @@
 				if (ui.placing) tell('placing', { on: true });
 				if (!ready) {
 					ready = true;
+					listen();
 					refresh().then(() => {
 						if (focusId && data.comments.some((c) => c.id === focusId)) openComment(focusId);
 					});
@@ -904,6 +905,24 @@
 			togglePlacing();
 		}
 	});
+
+	// Live updates: the room of the mock says "changed" and the page reads again. A dropped
+	// connection retries with a growing pause; the tab coming back to the foreground reads anyway.
+	let backoff = 1000;
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let soon;
+	function listen() {
+		const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/_c/${mockId}/live`);
+		ws.addEventListener('open', () => (backoff = 1000));
+		ws.addEventListener('message', () => {
+			clearTimeout(soon);
+			soon = setTimeout(refresh, 150);
+		});
+		ws.addEventListener('close', () => {
+			setTimeout(listen, backoff);
+			backoff = Math.min(backoff * 2, 30000);
+		});
+	}
 
 	addEventListener('resize', position);
 	document.addEventListener('visibilitychange', () => {

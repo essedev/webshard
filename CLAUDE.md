@@ -18,6 +18,7 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
   and personal links (`migrations/`, `docs/DATABASE_SCHEMA.md`).
 - `src/team.ts`: members, their keys, one-time invites, the activity log; `src/crypto.ts`: key
   digests.
+- `src/live.ts`: the Durable Object of each mock, which signals open review pages over WebSockets.
 - `src/http.ts`: public headers, the one 404, JSON errors.
 - `assets/app.js` and `app.css`: the management page at `/_app/`, on the same `/_api` as the CLI.
 - `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);

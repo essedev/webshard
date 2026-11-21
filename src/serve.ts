@@ -91,7 +91,8 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 				"default-src 'none'",
 				"script-src 'self'",
 				"style-src 'self'",
-				"connect-src 'self'",
+				// The WebSocket of live updates, spelled out: not every browser counts it as 'self'.
+				`connect-src 'self' ${o.app.replace(/^http/, 'ws')}`,
 				"img-src 'self' data:",
 				`frame-src ${o.contentSource}`,
 				"base-uri 'none'",

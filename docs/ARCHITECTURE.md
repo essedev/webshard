@@ -19,6 +19,9 @@ mockbox does not ask which, and serves and comments them the same way.
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
   - `_meta/<id>.json`: the manifest, with `label`, `versions` (each with `n`, `entry`, `files`,
     `createdAt`), `createdAt`, `updatedAt`, `expiresAt`, `deletedAt`.
+- **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
+  offers): the review pages open on it, as hibernating WebSockets, to tell when something
+  changed.
 - **D1**, database `mockbox`: comments and personal links, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
@@ -105,6 +108,13 @@ mockbox does not ask which, and serves and comments them the same way.
   share its place and its resolved state, as in Figma. Deleting the comment that opens a thread
   leaves a placeholder while it has replies, so one person's delete does not take down what
   others wrote.
+- **Live updates carry no data**: after a comment is written, changed or deleted, a version is
+  pushed or the mock's settings change, the Worker tells the mock's room "changed" (after the
+  response, through `waitUntil`) and the open review pages read the comments again through the
+  API with their own keys. The room checks no permission and so can leak nothing but the fact
+  that something moved, team-only threads included. Hibernation keeps the sockets open without
+  keeping the object awake; a page whose socket drops retries, and reads again when its tab comes
+  back to the foreground.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
   2000 comments, bodies at most 4000 characters, anchors at most 2 KB.

@@ -48,7 +48,7 @@ resolves, and a size one person can read in an hour.
    open comments and expiry, one mock with its versions, links and guests, the team, the
    activity log, and publishing by dropping a file or a folder. Plain JavaScript on the same
    `/_api` routes as the CLI; without a key it answers the usual 404.
-4. **Live updates.** One Durable Object per mock that only signals "something changed" over a
+4. **Live updates** (built). One Durable Object per mock that only signals "something changed" over a
    hibernating WebSocket; browsers read the comments again. Data stays in D1 and permissions
    stay in the read. Reading again when the tab comes back to the foreground is the fallback.
 5. **Closing the loop with the agent.** Short stable comment numbers,
@@ -73,10 +73,6 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
   link.
 - **One-time invites for members**: the key in the link is exchanged for one bound to that
   browser. Not for guests, who must be able to reopen the same link from another device.
-
-### To check in the Cloudflare docs first
-
-- Durable Objects and WebSocket hibernation on the free plan.
 
 ### Out on purpose
 

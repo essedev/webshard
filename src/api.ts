@@ -22,6 +22,7 @@ import {
 	writeVersion,
 } from './mocks';
 import { migrateToVersions } from './migrate';
+import { signal } from './live';
 import { origins } from './origins';
 import {
 	createReviewer,
@@ -62,11 +63,16 @@ export async function isAuthorized(request: Request, token: string | undefined):
 	return crypto.subtle.timingSafeEqual(a, b);
 }
 
-export async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+export async function handleApi(
+	request: Request,
+	env: Env,
+	url: URL,
+	ctx: ExecutionContext,
+): Promise<Response> {
 	if (!env.UPLOAD_TOKEN) return json({ error: 'UPLOAD_TOKEN is not configured' }, 503);
 	const actor = await authenticate(request, env);
 	if (!actor) return json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
-	return withErrors(() => route(request, env, url, actor));
+	return withErrors(() => route(request, env, url, actor, ctx));
 }
 
 // A member whose record says owner (the owner's own devices) counts as the owner.
@@ -86,7 +92,13 @@ function ownerOnly(actor: Actor): void {
 	if (actor.kind !== 'owner') throw new Forbidden('only the owner can do this');
 }
 
-async function route(request: Request, env: Env, url: URL, actor: Actor): Promise<Response> {
+async function route(
+	request: Request,
+	env: Env,
+	url: URL,
+	actor: Actor,
+	ctx: ExecutionContext,
+): Promise<Response> {
 	const app = origins(env).app;
 	// ["_api", "mocks", id?, "comments" | "reviewers", item?]
 	const parts = url.pathname.split('/').filter(Boolean);
@@ -146,7 +158,9 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 	const id = parts[2];
 	const current = isValidId(id) ? await getManifest(bucket, id) : null;
 	if (!current) return json({ error: 'not found' }, 404);
-	if (parts.length > 3) return routeReview(request, env, actor, current, parts[3], parts[4]);
+	if (parts.length > 3) {
+		return routeReview(request, env, ctx, actor, current, parts[3], parts[4]);
+	}
 	const now = new Date();
 
 	switch (request.method) {
@@ -172,6 +186,8 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 			};
 			await writeVersion(bucket, next, files);
 			await log(env.DB, actor, 'mock.push', current.id, { version: version.n });
+			// Pages open on the mock learn there is a newer version.
+			signal(env, ctx, current.id);
 			return json(view(next, app, now));
 		}
 		case 'PATCH': {
@@ -194,6 +210,7 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 					.map((k) => [k, k === 'ttl' ? next.expiresAt : body[k]]),
 			);
 			await log(env.DB, actor, 'mock.update', current.id, changed);
+			signal(env, ctx, current.id);
 			return json(view(next, app, now));
 		}
 		case 'DELETE': {
@@ -256,6 +273,7 @@ async function readUpload(request: Request) {
 async function routeReview(
 	request: Request,
 	env: Env,
+	ctx: ExecutionContext,
 	actor: Actor,
 	m: Manifest,
 	resource: string,
@@ -274,6 +292,7 @@ async function routeReview(
 			return json({ error: 'not found' }, 404);
 		}
 		await log(env.DB, actor, 'comment.delete', m.id, { comment: item });
+		signal(env, ctx, m.id);
 		return new Response(null, { status: 204 });
 	}
 	if (resource === 'reviewers') {
