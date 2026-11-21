@@ -165,3 +165,6 @@ dist
 .env*
 !.env.example
 .wrangler/
+
+# Working documents in Italian (concepts, presentations): local only.
+docs/concepts/
