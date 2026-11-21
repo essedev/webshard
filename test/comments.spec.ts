@@ -1,6 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { newId } from '../src/mocks';
+import { labelFor } from '../src/origins';
 
 const BASE = 'https://mock.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
@@ -24,6 +25,11 @@ async function createMock(files: Record<string, string> = { 'index.html': '<h1>h
 		f.append(`file:${path}`, new Blob([body]), path);
 	const res = await SELF.fetch(`${BASE}/_api/mocks`, { method: 'POST', headers: AUTH, body: f });
 	return ((await res.json()) as { id: string }).id;
+}
+
+// A file of a mock on its own origin, where the frame script is appended to pages.
+async function mockFile(id: string, path = '', init?: RequestInit) {
+	return SELF.fetch(`https://${await labelFor(id)}.mock.esse.dev/${id}/${path}`, init);
 }
 
 async function api(method: string, path: string, body?: object) {
@@ -62,41 +68,47 @@ async function post(id: string, key: string, extra: object = {}) {
 }
 
 describe('comments switch', () => {
-	it('keeps the routes and the overlay off until comments are turned on', async () => {
+	it('keeps the routes and the bar off until comments are turned on', async () => {
 		const id = await createMock();
 		const res = await call('GET', id, '');
 		expect(res.status).toBe(404);
 		expect(await res.text()).toBe('Not found');
-		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toBe('<h1>hi</h1>');
+		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toContain('data-comments=""');
+		expect(await (await mockFile(id)).text()).toContain('data-mockbox-comments=""');
 
 		await api('PATCH', `/${id}`, { comments: true });
 		expect((await call('GET', id, '')).status).toBe(200);
-		const page = await (await SELF.fetch(`${BASE}/${id}/`)).text();
+		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toContain('data-comments="1"');
+		const page = await (await mockFile(id)).text();
 		expect(page).toContain('<h1>hi</h1>');
-		expect(page).toContain(
-			`<script src="/_c/overlay.js" defer data-mockbox-id="${id}" data-mockbox-version="1" data-mockbox-page="index.html"></script>`,
-		);
+		expect(page).toContain('data-mockbox-comments="1"');
 	});
 
-	it('injects only into HTML and changes the ETag when comments are on', async () => {
+	it('changes the ETag of pages, not of other files, when comments are turned on', async () => {
 		const id = await createMock({ 'index.html': '<p>x</p>', 'a.css': 'p{}' });
-		const before = (await SELF.fetch(`${BASE}/${id}/`)).headers.get('ETag');
+		const before = (await mockFile(id)).headers.get('ETag');
+		const css = (await mockFile(id, 'a.css')).headers.get('ETag');
 		await api('PATCH', `/${id}`, { comments: true });
-		const after = await SELF.fetch(`${BASE}/${id}/`);
+		const after = await mockFile(id);
 		await after.text();
 		expect(after.headers.get('ETag')).not.toBe(before);
-		const cached = await SELF.fetch(`${BASE}/${id}/`, {
+		const cached = await mockFile(id, '', {
 			headers: { 'If-None-Match': after.headers.get('ETag')! },
 		});
 		expect(cached.status).toBe(304);
-		expect(await (await SELF.fetch(`${BASE}/${id}/a.css`)).text()).toBe('p{}');
+		expect((await mockFile(id, 'a.css')).headers.get('ETag')).toBe(css);
 	});
 
-	it('serves the overlay script with the public headers', async () => {
-		const res = await SELF.fetch(`${BASE}/_c/overlay.js`);
-		expect(res.status).toBe(200);
-		expect(res.headers.get('Content-Type')).toContain('javascript');
-		expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+	it('serves the script and the stylesheet of the review page', async () => {
+		for (const [name, type] of [
+			['review.js', 'javascript'],
+			['review.css', 'text/css'],
+		]) {
+			const res = await SELF.fetch(`${BASE}/_c/${name}`);
+			expect(res.status, name).toBe(200);
+			expect(res.headers.get('Content-Type')).toContain(type);
+			expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+		}
 	});
 
 	it('answers the same 404 for an unknown mock and a removed one', async () => {
@@ -178,7 +190,7 @@ describe('browser identity', () => {
 		};
 		expect(list.latest).toBe(2);
 		expect(list.comments.map((c) => c.version)).toEqual([1, 2]);
-		const pinned = await (await SELF.fetch(`${BASE}/${id}/@1/`)).text();
+		const pinned = await (await mockFile(id, '@1/')).text();
 		expect(pinned).toContain('data-mockbox-version="1"');
 	});
 });

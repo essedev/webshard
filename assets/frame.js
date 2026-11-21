@@ -1,0 +1,323 @@
+// @ts-check
+// The frame script of mockbox: appended by the Worker to every HTML page of a mock, on the mock's
+// own origin. It tells the review page around it which page and version are showing and, when
+// comments are on, does the part that needs the mock's DOM: resolving anchors, drawing the pins,
+// and picking the element a new comment points at. It never sees a key or the text of a comment:
+// those stay in the review page, on another origin, out of reach of the mock's JavaScript.
+
+(() => {
+	/** @typedef {{ selector?: string, x?: number, y?: number, text?: string, tag?: string }} Anchor */
+	/** @typedef {{ id: string, n: number, anchor: Anchor, version: number, done: boolean }} Thread */
+
+	const script = /** @type {HTMLScriptElement | null} */ (
+		document.currentScript ?? document.querySelector('script[data-mockbox-id]')
+	);
+	// Opened on its own, outside the review page, a mock is just a page.
+	if (!script || window.parent === window) return;
+	const version = Number(script.dataset.mockboxVersion);
+	const page = script.dataset.mockboxPage ?? 'index.html';
+	const app = script.dataset.mockboxApp ?? '';
+	const comments = script.dataset.mockboxComments === '1';
+
+	/** @param {string} type @param {Record<string, unknown>} [data] */
+	const send = (type, data = {}) => window.parent.postMessage({ mockbox: 1, type, ...data }, app);
+
+	send('ready', {
+		version,
+		page,
+		path: location.pathname + location.search,
+		title: document.title,
+	});
+	if (!comments) return;
+
+	// State pushed by the review page.
+	/** @type {Thread[]} */
+	let threads = [];
+	let placing = false;
+	let active = '';
+	/** @type {{ el: Element, anchor: Anchor } | null} */
+	let draft = null;
+
+	addEventListener('message', (e) => {
+		if (e.source !== window.parent || e.origin !== app) return;
+		const m = e.data;
+		if (!m || m.mockbox !== 1) return;
+		if (m.type === 'threads') {
+			threads = m.threads;
+			active = m.active ?? '';
+			if (!m.draft) draft = null;
+			render();
+		} else if (m.type === 'placing') {
+			setPlacing(Boolean(m.on));
+		} else if (m.type === 'focus') {
+			const el = placed.get(m.id);
+			if (!el) return send('missing', { id: m.id });
+			const r = el.getBoundingClientRect();
+			if (r.top < 0 || r.bottom > innerHeight) el.scrollIntoView({ block: 'center' });
+			const at = pinPoint(m.id);
+			if (at) send('open', { id: m.id, ...at });
+		}
+	});
+
+	// Anchors. A comment points at an element (a CSS path, the offset inside its box, and the
+	// start of its text). On its own version the path is enough, since the file is the same; on
+	// another version the text must match too, or the comment stays in the list instead of being
+	// pinned somewhere it does not belong.
+	/** @param {Element} el */
+	function textOf(el) {
+		return (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+	}
+
+	/** @param {Element} el */
+	function cssPath(el) {
+		/** @type {string[]} */
+		const parts = [];
+		/** @type {Element | null} */
+		let node = el;
+		while (node && node !== document.body && node !== document.documentElement) {
+			if (node.id && /^[A-Za-z][\w-]*$/.test(node.id)) {
+				const sel = `#${CSS.escape(node.id)}`;
+				if (document.querySelectorAll(sel).length === 1) {
+					parts.unshift(sel);
+					return parts.join(' > ');
+				}
+			}
+			const tag = node.tagName.toLowerCase();
+			const parent = /** @type {Element | null} */ (node.parentElement);
+			const same = parent ? [...parent.children].filter((c) => c.tagName === node?.tagName) : [];
+			parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(node) + 1})` : tag);
+			node = parent;
+		}
+		parts.unshift('body');
+		return parts.join(' > ');
+	}
+
+	/** @param {Element} el @param {number} clientX @param {number} clientY @returns {Anchor} */
+	function anchorFor(el, clientX, clientY) {
+		const r = el.getBoundingClientRect();
+		const clamp = (/** @type {number} */ v) =>
+			Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.5));
+		return {
+			selector: cssPath(el),
+			x: Math.round(clamp((clientX - r.left) / r.width) * 1000) / 1000,
+			y: Math.round(clamp((clientY - r.top) / r.height) * 1000) / 1000,
+			text: textOf(el),
+			tag: el.tagName.toLowerCase(),
+		};
+	}
+
+	/** @param {Thread} t @returns {Element | null} */
+	function resolve(t) {
+		const a = t.anchor ?? {};
+		/** @type {Element | null} */
+		let el = null;
+		try {
+			el = a.selector ? document.querySelector(a.selector) : null;
+		} catch {
+			el = null;
+		}
+		if (el && host.contains(el)) el = null;
+		if (t.version === version) return el;
+		if (!a.text) return el;
+		if (el && textOf(el) === a.text) return el;
+		if (a.text.length < 3) return null;
+		const tag = a.tag && /^[a-z][a-z0-9-]*$/.test(a.tag) ? a.tag : '*';
+		for (const candidate of document.body.querySelectorAll(tag)) {
+			if (!host.contains(candidate) && textOf(candidate) === a.text) return candidate;
+		}
+		return null;
+	}
+
+	// The pins live in a Shadow DOM, so the mock's CSS does not reach them and theirs does not
+	// reach the mock.
+	const host = document.createElement('mockbox-pins');
+	host.style.cssText =
+		'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block';
+	const shadow = host.attachShadow({ mode: 'open' });
+	const style = document.createElement('style');
+	style.textContent = `
+.pin { position: fixed; transform: translate(-50%, -100%); min-width: 26px; height: 26px; padding: 0 7px; border: 2px solid #fff; border-radius: 13px 13px 13px 2px; background: #ff5a1f; color: #fff; font: 600 12px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; cursor: pointer; box-shadow: 0 2px 6px rgb(0 0 0 / .3); pointer-events: auto; }
+.pin.other { background: #fff; color: #ff5a1f; border-color: #ff5a1f; border-style: dashed; }
+.pin.done { background: #8a8a93; }
+.pin.active { outline: 3px solid rgb(255 90 31 / .35); }
+.pin.draft { background: #1b1b1f; }
+.hover { position: fixed; display: none; outline: 2px solid #ff5a1f; outline-offset: 1px; background: rgb(255 90 31 / .06); border-radius: 2px; }`;
+	const layer = document.createElement('div');
+	const hover = document.createElement('div');
+	hover.className = 'hover';
+	shadow.append(style, layer, hover);
+	(document.body ?? document.documentElement).appendChild(host);
+
+	const cursor = document.createElement('style');
+	cursor.textContent = '*{cursor:crosshair !important}';
+
+	/** @type {Map<string, Element>} */
+	let placed = new Map();
+
+	function render() {
+		placed = new Map();
+		for (const t of threads) {
+			const el = resolve(t);
+			if (el) placed.set(t.id, el);
+		}
+		send('placed', { ids: [...placed.keys()] });
+		layer.replaceChildren(
+			...threads
+				.filter((t) => placed.has(t.id))
+				.map((t) => {
+					const pin = document.createElement('button');
+					pin.className = `pin${t.version !== version ? ' other' : ''}${t.done ? ' done' : ''}${
+						t.id === active ? ' active' : ''
+					}`;
+					pin.dataset.id = t.id;
+					pin.textContent = String(t.n);
+					pin.addEventListener('click', (e) => {
+						e.stopPropagation();
+						const at = pinPoint(t.id);
+						if (at) send('open', { id: t.id, ...at });
+					});
+					return pin;
+				}),
+			...(draft
+				? [
+						Object.assign(document.createElement('div'), {
+							className: 'pin draft',
+							textContent: '+',
+						}),
+					]
+				: []),
+		);
+		position();
+	}
+
+	/** @param {string} id */
+	function pinPoint(id) {
+		const el = placed.get(id);
+		const t = threads.find((x) => x.id === id);
+		if (!el || !t) return null;
+		return pointOn(el, t.anchor);
+	}
+
+	/** @param {Element} el @param {Anchor} anchor */
+	function pointOn(el, anchor) {
+		const r = el.getBoundingClientRect();
+		return {
+			x: r.left + (anchor.x ?? 0.5) * r.width,
+			y: r.top + (anchor.y ?? 0.5) * r.height,
+			visible: r.width > 0 || r.height > 0,
+		};
+	}
+
+	// Pins follow their element; the review page is told where the open thread's pin went, so its
+	// popover follows too.
+	function position() {
+		for (const pin of /** @type {NodeListOf<HTMLElement>} */ (layer.querySelectorAll('.pin'))) {
+			const at = pin.dataset.id
+				? pinPoint(pin.dataset.id)
+				: draft && pointOn(draft.el, draft.anchor);
+			if (!at) continue;
+			pin.style.display = at.visible ? '' : 'none';
+			pin.style.left = `${at.x}px`;
+			pin.style.top = `${at.y}px`;
+		}
+		const at = active ? pinPoint(active) : draft && pointOn(draft.el, draft.anchor);
+		if (at) send('moved', at);
+	}
+
+	let frame = 0;
+	const schedule = () => {
+		if (!frame) frame = requestAnimationFrame(() => ((frame = 0), position()));
+	};
+	addEventListener('scroll', schedule, { capture: true, passive: true });
+	addEventListener('resize', schedule);
+
+	// The mock may build or change its DOM after load: anchors are resolved again when it does.
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let pending;
+	new MutationObserver(() => {
+		clearTimeout(pending);
+		pending = setTimeout(render, 300);
+	}).observe(document.body ?? document.documentElement, {
+		childList: true,
+		subtree: true,
+		characterData: true,
+	});
+
+	// Placing a comment: the next click on the page picks the element under the pointer instead of
+	// reaching the mock.
+	/** @param {boolean} on */
+	function setPlacing(on) {
+		placing = on;
+		if (on) document.head.append(cursor);
+		else {
+			cursor.remove();
+			hover.style.display = 'none';
+		}
+	}
+
+	/** @param {Event} e */
+	const fromPins = (e) => e.composedPath().includes(host);
+
+	/** @param {MouseEvent} e */
+	function target(e) {
+		const el = document.elementFromPoint(e.clientX, e.clientY);
+		return el && el !== host && !host.contains(el) ? el : null;
+	}
+
+	document.addEventListener(
+		'mousemove',
+		(e) => {
+			if (!placing || fromPins(e)) return;
+			const el = target(e);
+			if (!el) {
+				hover.style.display = 'none';
+				return;
+			}
+			const r = el.getBoundingClientRect();
+			Object.assign(hover.style, {
+				display: 'block',
+				left: `${r.left}px`,
+				top: `${r.top}px`,
+				width: `${r.width}px`,
+				height: `${r.height}px`,
+			});
+		},
+		true,
+	);
+
+	for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
+		document.addEventListener(
+			type,
+			(e) => {
+				if (!placing || fromPins(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (type !== 'click') return;
+				const m = /** @type {MouseEvent} */ (e);
+				const el = target(m);
+				if (!el) return;
+				setPlacing(false);
+				const anchor = anchorFor(el, m.clientX, m.clientY);
+				draft = { el, anchor };
+				render();
+				send('anchor', { anchor, x: m.clientX, y: m.clientY });
+			},
+			true,
+		);
+	}
+
+	// With the focus inside the frame the review page does not see the keyboard: its two keys are
+	// passed on, unless the reviewer is typing into the mock.
+	document.addEventListener('keydown', (e) => {
+		const t = e.target;
+		const typing =
+			t instanceof HTMLElement &&
+			(t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+		if (
+			e.key === 'Escape' ||
+			(!typing && e.key?.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey)
+		) {
+			send('key', { key: e.key === 'Escape' ? 'Escape' : 'c' });
+		}
+	});
+})();

@@ -1,0 +1,166 @@
+// Serving a mock, on both sides of the frame. On the app origin `/<id>/<path>` answers with the
+// review page, which frames the same path on the mock's own origin; there the files are served,
+// with the frame script appended to every HTML page. Both sides resolve the request the same way,
+// so a path that is not a file of the version is the same 404 on either.
+
+import { PUBLIC_HEADERS, notFound } from './http';
+import {
+	type Version,
+	contentType,
+	findVersion,
+	getFile,
+	getManifest,
+	isLive,
+	isValidId,
+	latest,
+} from './mocks';
+import { type Origins, labelFor } from './origins';
+
+type Resolved =
+	| { kind: 'redirect'; status: 301 | 302; location: string }
+	| { kind: 'file'; id: string; version: Version; path: string; comments: boolean };
+
+// `/<id>/<path>` is the last version, `/<id>/@<n>/<path>` version n. `@` is outside the
+// characters a file path may use, so a version segment never shadows a file of the mock.
+async function resolve(env: Env, url: URL): Promise<Resolved | null> {
+	const [, id = '', ...rest] = url.pathname.split('/');
+	if (!isValidId(id)) return null;
+	const manifest = await getManifest(env.MOCKS, id);
+	if (!manifest || !isLive(manifest)) return null;
+
+	let version = latest(manifest);
+	let base = `/${id}/`;
+	const pinned = /^@([1-9]\d{0,8})$/.exec(rest[0] ?? '');
+	if (pinned) {
+		const found = findVersion(manifest, Number(pinned[1]));
+		if (!found) return null;
+		version = found;
+		base = `/${id}/@${found.n}/`;
+		rest.shift();
+	}
+
+	// `/<id>` without the slash would resolve the mock's relative links against `/`.
+	if (rest.length === 0) return { kind: 'redirect', status: 301, location: `${base}${url.search}` };
+
+	let path: string;
+	try {
+		path = rest.map(decodeURIComponent).join('/');
+	} catch {
+		return null;
+	}
+	if (path === '' && version.entry !== 'index.html') {
+		return { kind: 'redirect', status: 302, location: `${base}${version.entry}${url.search}` };
+	}
+	if (path === '' || path.endsWith('/')) path += 'index.html';
+	if (!version.files.includes(path)) return null;
+	return { kind: 'file', id, version, path, comments: manifest.comments ?? false };
+}
+
+/** The review page for a mock's page on the app origin; any other file goes to the mock's origin. */
+export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<Response> {
+	const r = await resolve(env, url);
+	if (!r) return notFound();
+	if (r.kind === 'redirect') return redirect(r.status, r.location);
+	const target = `${o.content(await labelFor(r.id))}${url.pathname}${url.search}`;
+	if (!isHtml(r.path)) return redirect(302, target);
+
+	const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mockbox</title>
+<link rel="stylesheet" href="/_c/review.css">
+<script src="/_c/review.js" defer></script>
+</head>
+<body>
+<iframe id="mockbox-frame" title="mock" src="${escapeAttr(target)}"
+ sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation"
+ allow="fullscreen; clipboard-write"
+ data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(new URL(target).origin)}"></iframe>
+</body>
+</html>`;
+	return new Response(html, {
+		headers: {
+			...PUBLIC_HEADERS,
+			'Content-Type': 'text/html; charset=utf-8',
+			'Cache-Control': 'private, no-cache',
+			// The page that holds the keys runs only its own script, talks only to its own API and
+			// frames only mock origins; nothing may frame it.
+			'Content-Security-Policy': [
+				"default-src 'none'",
+				"script-src 'self'",
+				"style-src 'self'",
+				"connect-src 'self'",
+				"img-src 'self' data:",
+				`frame-src ${o.contentSource}`,
+				"base-uri 'none'",
+				"form-action 'none'",
+				"frame-ancestors 'none'",
+			].join('; '),
+		},
+	});
+}
+
+// The frame script goes at the end of every HTML page: the file in R2 stays as uploaded.
+// Content after `</html>` still ends up in the body, so pages without a `<body>` tag get it too.
+// The ETag differs from the file's, so a copy cached before the script existed is not current.
+/** A file of a mock on its own origin, the one whose label matches the id in the path. */
+export async function serveMockFile(
+	request: Request,
+	env: Env,
+	url: URL,
+	o: Origins,
+	label: string,
+): Promise<Response> {
+	const r = await resolve(env, url);
+	if (!r) return notFound();
+	const id = url.pathname.split('/')[1];
+	if ((await labelFor(id)) !== label) return notFound();
+	if (r.kind === 'redirect') return redirect(r.status, r.location);
+
+	const headers = new Headers(PUBLIC_HEADERS);
+	// Only the review page may frame a mock: another site cannot dress it up as its own.
+	headers.set('Content-Security-Policy', `frame-ancestors ${o.app}`);
+	// Revalidated on every load: a mock is re-uploaded while it is being reviewed.
+	headers.set('Cache-Control', 'private, no-cache');
+
+	if (!isHtml(r.path)) {
+		const obj = await getFile(env.MOCKS, r.id, r.version.n, r.path, request.headers);
+		if (!obj) return notFound();
+		obj.writeHttpMetadata(headers);
+		headers.set('ETag', obj.httpEtag);
+		if (!('body' in obj)) return new Response(null, { status: 304, headers });
+		return new Response(request.method === 'HEAD' ? null : obj.body, { headers });
+	}
+
+	const obj = await getFile(env.MOCKS, r.id, r.version.n, r.path);
+	if (!obj) return notFound();
+	obj.writeHttpMetadata(headers);
+	// The script carries whether comments are on: turning them on must not get a 304.
+	const etag = `"${obj.etag}-f${r.comments ? 1 : 0}"`;
+	headers.set('ETag', etag);
+	if (request.headers.get('If-None-Match') === etag || request.method === 'HEAD') {
+		await obj.body.cancel();
+		return new Response(null, { status: request.method === 'HEAD' ? 200 : 304, headers });
+	}
+	const script =
+		`<script src="/_mockbox/frame.js" defer data-mockbox-id="${r.id}" ` +
+		`data-mockbox-version="${r.version.n}" data-mockbox-page="${escapeAttr(r.path)}" ` +
+		`data-mockbox-comments="${r.comments ? '1' : ''}" data-mockbox-app="${escapeAttr(o.app)}"></script>`;
+	return new HTMLRewriter()
+		.onDocument({ end: (end) => void end.append(script, { html: true }) })
+		.transform(new Response(obj.body, { headers }));
+}
+
+function isHtml(path: string): boolean {
+	return contentType(path).startsWith('text/html');
+}
+
+function redirect(status: 301 | 302, location: string): Response {
+	return new Response(null, { status, headers: { ...PUBLIC_HEADERS, Location: location } });
+}
+
+function escapeAttr(value: string): string {
+	return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}

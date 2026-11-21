@@ -45,32 +45,35 @@ Il link è l'unico segreto. È un compromesso voluto, e ha dei limiti:
   Le risposte sono `private, no-cache`.
 - Chi riceve un link lo può inoltrare. Per un mock che non deve circolare, metti Cloudflare
   Access davanti a un percorso dedicato invece di affidarti al link.
-- Tutti i mock condividono un'origine, quindi il JavaScript di un mock può leggere il
-  `localStorage` di un altro. Per mock statici va bene; non caricare pagine che salvano dati
-  sensibili.
+- Ogni mock gira in un frame su un sottodominio tutto suo, quindi il suo JavaScript non può
+  leggere i dati di un altro mock, le chiavi dei commenti né la pagina di revisione intorno.
 - Il token di upload si confronta in tempo costante. Gli upload hanno un limite di 200 file e
   50 MB.
 
 ## Installazione
 
-Serve: un account Cloudflare con una zona, Workers e R2; Node 24 o successivo; pnpm.
+Serve: un account Cloudflare con una zona usata solo per mockbox, Workers, R2 e D1; Node 24 o
+successivo; pnpm.
 
 ```bash
 git clone https://github.com/essedev/mockbox && cd mockbox
 make install                      # dependencies, and the `mock` command in ~/.local/bin
 pnpm exec wrangler login
 pnpm exec wrangler r2 bucket create mockbox
+pnpm exec wrangler d1 create mockbox    # put its id in wrangler.jsonc
 ```
 
-Imposta il tuo host in `wrangler.jsonc` (`routes`, un dominio personalizzato su una zona tua),
-poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
+Imposta il tuo dominio in `wrangler.jsonc`: le due `routes` (l'apex come dominio personalizzato,
+i sottodomini come route), `APP_ORIGIN` e `CONTENT_ORIGIN`, e aggiungi un record DNS wildcard
+(`*`) proxato per i sottodomini. I mock girano un livello sotto il dominio, la profondità che il
+certificato gratuito copre. Poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
 a schermo:
 
 ```bash
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
 make deploy                       # runs the checks first
-printf %s "$TOKEN" | mock login --url https://mock.example.com
+printf %s "$TOKEN" | mock login --url https://mockbox.example
 unset TOKEN
 ```
 

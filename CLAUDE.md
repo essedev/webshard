@@ -9,13 +9,17 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
 
 ## Map
 
-- `src/index.ts`: public serving, privacy headers, the same 404 for everything that is not served.
+- `src/index.ts`: dispatch by host (app origin or a mock's subdomain, `src/origins.ts`).
+- `src/serve.ts`: the review page on the app origin, the mock's files with `frame.js` appended on
+  its subdomain.
 - `src/api.ts`: `/_api/mocks` behind a bearer token (POST, PUT, PATCH, DELETE).
 - `src/mocks.ts`: the R2 layout (one folder per version), ids, path validation, content types.
 - `src/review.ts` and `src/comments.ts`: the public `/_c/` routes and the D1 side of comments
   and personal links (`migrations/`, `docs/DATABASE_SCHEMA.md`).
 - `src/http.ts`: public headers, the one 404, JSON errors.
-- `assets/overlay.js`: the comments overlay, plain JavaScript run in the reviewer's browser.
+- `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);
+  `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by
+  `tsconfig.assets.json`; they talk only through `postMessage`.
 - `cli/mock.ts` and `cli/lib.ts`: the CLI; `lib.ts` stays free of filesystem access so it is testable.
 
 ## Commands
@@ -32,8 +36,10 @@ typecheck, tests), `make deploy` (runs `check` first), `make logs`.
   applies migrations before the Worker goes out.
 - The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the
   `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
-- Under `wrangler dev`, `request.url` carries the production route as its host: the links the API
-  returns point to the deployed host even locally. To try one, use `http://localhost:4630/<id>/`.
+- `wrangler dev` rewrites `request.url` to the production route unless started with
+  `--infer-origin-from-routes=false`, as `make dev` does; without it every host looks like the
+  apex and the subdomains never match. Locally the mocks run on `<label>.localhost:4630`
+  (`.dev.vars`).
 - The manifest decides what is served: a file in R2 without a live manifest, or outside the
   versions it lists, never goes out. That is why `writeVersion` writes the files first, then the
   manifest; a push never deletes files, only `rm --purge` does.

@@ -1,7 +1,8 @@
 // @ts-check
-// The comments overlay of mockbox: appended by the Worker to every HTML page of a mock with
-// comments on. It lives in a Shadow DOM, so the mock's CSS does not reach it and its CSS does not
-// reach the mock, and it intercepts clicks only while the reviewer is placing a comment.
+// The review page of mockbox, on the app origin: the bar, the list, the threads, the keys and the
+// calls to the API. The mock runs in the frame on an origin of its own, where frame.js resolves
+// anchors and draws pins; the two talk only through postMessage, each checking the other's origin,
+// so the mock's JavaScript never sees a key or a comment it was not shown as a pin number.
 // Comment text is always set through textContent: it is user input and never becomes markup.
 
 (() => {
@@ -19,13 +20,17 @@
 	 *   comments: Comment[] }} Data
 	 */
 
-	const script = /** @type {HTMLScriptElement | null} */ (
-		document.currentScript ?? document.querySelector('script[data-mockbox-id]')
+	const frameEl = /** @type {HTMLIFrameElement | null} */ (
+		document.getElementById('mockbox-frame')
 	);
-	if (!script || document.querySelector('mockbox-comments')) return;
-	const mockId = script.dataset.mockboxId ?? '';
-	const version = Number(script.dataset.mockboxVersion);
-	const page = script.dataset.mockboxPage ?? 'index.html';
+	if (!frameEl) return;
+	const iframe = frameEl;
+	const mockId = iframe.dataset.id ?? '';
+	const frameOrigin = iframe.dataset.origin ?? '';
+	const commentsOn = iframe.dataset.comments === '1';
+	// The page and version on show, as the frame reports them on every load.
+	let version = 0;
+	let page = '';
 
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
 
@@ -80,13 +85,16 @@
 	const readKey = () => reviewerKey() ?? load(BROWSER_KEY);
 
 	/** @type {Data} */
-	let data = { me: null, latest: version, versions: [], comments: [] };
+	let data = { me: null, latest: 0, versions: [], comments: [] };
 	const ui = {
 		placing: false,
 		panel: false,
 		showResolved: false,
 		/** @type {null | { kind: 'draft', anchor: Anchor, x: number, y: number } | { kind: 'thread', id: string, editing: string | null, confirming: string | null }} */
 		popover: null,
+		// Where the open thread's pin, or the draft's, sits in the frame; null when not on show.
+		/** @type {{ x: number, y: number } | null} */
+		at: null,
 		error: '',
 		/** @type {Record<string, string>} */
 		fields: {},
@@ -147,83 +155,6 @@
 		else data.comments[i] = c;
 	}
 
-	// Anchors. A comment points at an element (a CSS path, the offset inside its box, and the
-	// start of its text). On its own version the path is enough, since the file is the same; on
-	// another version the text must match too, or the comment stays in the list instead of being
-	// pinned somewhere it does not belong.
-	/** @param {Element} el */
-	function textOf(el) {
-		return (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
-	}
-
-	/** @param {Element} el */
-	function cssPath(el) {
-		/** @type {string[]} */
-		const parts = [];
-		/** @type {Element | null} */
-		let node = el;
-		while (node && node !== document.body && node !== document.documentElement) {
-			if (node.id && /^[A-Za-z][\w-]*$/.test(node.id)) {
-				const sel = `#${CSS.escape(node.id)}`;
-				if (document.querySelectorAll(sel).length === 1) {
-					parts.unshift(sel);
-					return parts.join(' > ');
-				}
-			}
-			const tag = node.tagName.toLowerCase();
-			const parent = /** @type {Element | null} */ (node.parentElement);
-			const same = parent ? [...parent.children].filter((c) => c.tagName === node?.tagName) : [];
-			parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(node) + 1})` : tag);
-			node = parent;
-		}
-		parts.unshift('body');
-		return parts.join(' > ');
-	}
-
-	/** @param {Element} el @param {number} clientX @param {number} clientY @returns {Anchor} */
-	function anchorFor(el, clientX, clientY) {
-		const r = el.getBoundingClientRect();
-		const clamp = (/** @type {number} */ v) =>
-			Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.5));
-		return {
-			selector: cssPath(el),
-			x: Math.round(clamp((clientX - r.left) / r.width) * 1000) / 1000,
-			y: Math.round(clamp((clientY - r.top) / r.height) * 1000) / 1000,
-			text: textOf(el),
-			tag: el.tagName.toLowerCase(),
-		};
-	}
-
-	/** @param {Comment} c @returns {Element | null} */
-	function resolve(c) {
-		const a = c.anchor ?? {};
-		/** @type {Element | null} */
-		let el = null;
-		try {
-			el = a.selector ? document.querySelector(a.selector) : null;
-		} catch {
-			el = null;
-		}
-		if (el && host.contains(el)) el = null;
-		if (c.version === version) return el;
-		if (!a.text) return el;
-		if (el && textOf(el) === a.text) return el;
-		if (a.text.length < 3) return null;
-		const tag = a.tag && /^[a-z][a-z0-9-]*$/.test(a.tag) ? a.tag : '*';
-		for (const candidate of document.body.querySelectorAll(tag)) {
-			if (!host.contains(candidate) && textOf(candidate) === a.text) return candidate;
-		}
-		return null;
-	}
-
-	// DOM of the overlay.
-	const host = document.createElement('mockbox-comments');
-	host.style.cssText =
-		'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block';
-	const shadow = host.attachShadow({ mode: 'open' });
-	shadow.innerHTML = `<style>${STYLE()}</style>`;
-	(document.body ?? document.documentElement).appendChild(host);
-
 	/**
 	 * @param {string} tag
 	 * @param {Record<string, any>} [props]
@@ -247,18 +178,19 @@
 		return el;
 	}
 
-	const layer = h('div', { class: 'layer' });
-	const hover = h('div', { class: 'hover' });
 	const chrome = h('div', { class: 'chrome' });
-	shadow.append(layer, hover, chrome);
+	document.body.append(chrome);
 
-	const cursorStyle = document.createElement('style');
-	cursorStyle.textContent = '*{cursor:crosshair !important}';
+	// Messages to and from the frame. Only the frame of this page, from the mock's origin, is heard.
+	/** @param {string} type @param {Record<string, unknown>} [msg] */
+	const tell = (type, msg = {}) =>
+		iframe.contentWindow?.postMessage({ mockbox: 1, type, ...msg }, frameOrigin);
 
-	// Rendering. The whole overlay is rebuilt from `data` and `ui` on every change: a mock holds
-	// at most a few hundred comments, and one code path keeps pins, list and popover in step.
-	/** @type {Map<string, { comment: Comment, el: Element }>} */
-	let placed = new Map();
+	// Rendering. The page's part is rebuilt from `data` and `ui` on every change, and the frame is
+	// told which pins to draw: a mock holds at most a few hundred comments.
+	/** The threads the frame found an element for. @type {Set<string>} */
+	let placed = new Set();
+	let sent = '';
 
 	// Pins, numbers and the list are about threads: the comments without a parent.
 	function visible() {
@@ -277,11 +209,26 @@
 	}
 
 	function render() {
-		placed = new Map();
-		for (const c of visible()) {
-			if (c.page !== page) continue;
-			const el = resolve(c);
-			if (el) placed.set(c.id, { comment: c, el });
+		if (!commentsOn || !page) return;
+		const numbers = numbering();
+		const threads = visible()
+			.filter((c) => c.page === page)
+			.map((c) => ({
+				id: c.id,
+				n: numbers.get(c.id),
+				anchor: c.anchor,
+				version: c.version,
+				done: c.resolvedAt !== null,
+			}));
+		const msg = {
+			threads,
+			active: ui.popover?.kind === 'thread' ? ui.popover.id : '',
+			draft: ui.popover?.kind === 'draft',
+		};
+		const json = JSON.stringify(msg);
+		if (json !== sent) {
+			sent = json;
+			tell('threads', msg);
 		}
 		renderChrome();
 		position();
@@ -298,26 +245,6 @@
 		const numbers = numbering();
 		const open = data.comments.filter((c) => !c.parentId && c.resolvedAt === null);
 		const revoked = data.me !== null && 'revoked' in data.me;
-
-		layer.replaceChildren(
-			...[...placed.values()].map(({ comment: c }) =>
-				h(
-					'button',
-					{
-						class: `pin${c.version !== version ? ' other' : ''}${c.resolvedAt ? ' done' : ''}${
-							ui.popover?.kind === 'thread' && ui.popover.id === c.id ? ' active' : ''
-						}`,
-						'data-id': c.id,
-						title: summary(c).slice(0, 100),
-						onclick: (/** @type {Event} */ e) => {
-							e.stopPropagation();
-							openComment(c.id);
-						},
-					},
-					String(numbers.get(c.id)),
-				),
-			),
-		);
 
 		/** @type {HTMLElement[]} */
 		const parts = [];
@@ -374,7 +301,7 @@
 		);
 		// The rebuilt field gets the focus back, with the caret where it was.
 		const active = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
-			shadow.activeElement
+			document.activeElement
 		);
 		const focusKey = ui.focus || active?.dataset?.field || '';
 		const caret =
@@ -583,7 +510,11 @@
 					});
 					upsert(c);
 					clear('draft', 'name');
-					ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
+					// The reviewer may have moved on while the request was out: only the draft that
+					// was sent turns into its thread.
+					if (ui.popover === p) {
+						ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
+					}
 				});
 			return h(
 				'div',
@@ -672,7 +603,9 @@
 									await request('DELETE', `/${m.id}`);
 									p.confirming = null;
 									data = await request('GET', '');
-									if (!data.comments.some((x) => x.id === root.id)) ui.popover = null;
+									if (ui.popover === p && !data.comments.some((x) => x.id === root.id)) {
+										ui.popover = null;
+									}
 								}),
 						},
 						T.delete,
@@ -809,37 +742,13 @@
 		);
 	}
 
-	// Positions follow the page: pins sit on their element, the popover next to its pin or to the
-	// point clicked, clamped to the viewport.
-	let frame = 0;
-	function schedule() {
-		if (!frame) frame = requestAnimationFrame(() => ((frame = 0), position()));
-	}
-
+	// The popover sits next to its pin, or the point clicked, clamped to the viewport; the frame
+	// reports where that is as the mock scrolls.
 	function position() {
-		for (const pin of /** @type {NodeListOf<HTMLElement>} */ (layer.querySelectorAll('.pin'))) {
-			const entry = placed.get(pin.dataset.id ?? '');
-			if (!entry) continue;
-			const r = entry.el.getBoundingClientRect();
-			const shown = r.width > 0 || r.height > 0;
-			pin.style.display = shown ? '' : 'none';
-			pin.style.left = `${r.left + (entry.comment.anchor.x ?? 0.5) * r.width}px`;
-			pin.style.top = `${r.top + (entry.comment.anchor.y ?? 0.5) * r.height}px`;
-		}
 		const pop = /** @type {HTMLElement | null} */ (chrome.querySelector('.popover'));
 		if (!pop) return;
-		let x = Number(pop.dataset.x);
-		let y = Number(pop.dataset.y);
-		const forId = pop.dataset.for;
-		if (forId) {
-			const pin = /** @type {HTMLElement | null} */ (
-				layer.querySelector(`.pin[data-id="${forId}"]`)
-			);
-			if (pin) {
-				x = parseFloat(pin.style.left);
-				y = parseFloat(pin.style.top);
-			}
-		}
+		let x = ui.at?.x ?? NaN;
+		let y = ui.at?.y ?? NaN;
 		if (!Number.isFinite(x) || !Number.isFinite(y)) {
 			x = innerWidth / 2 - 160;
 			y = innerHeight / 3;
@@ -853,122 +762,105 @@
 	/** @param {string} id */
 	function openComment(id) {
 		ui.popover = { kind: 'thread', id, editing: null, confirming: null };
+		ui.at = null;
 		setPlacing(false);
-		const entry = placed.get(id);
-		if (entry) {
-			const r = entry.el.getBoundingClientRect();
-			if (r.top < 0 || r.bottom > innerHeight) {
-				entry.el.scrollIntoView({ block: 'center' });
-			}
-		}
+		const c = data.comments.find((x) => x.id === id);
+		if (c && c.page === page) tell('focus', { id });
 		render();
 	}
 
-	// Placing a comment: the next click on the page picks the element under the pointer instead of
-	// reaching the mock.
+	// Placing a comment: the frame turns the next click on the mock into an anchor.
 	/** @param {boolean} on */
 	function setPlacing(on) {
 		ui.placing = on;
-		if (on) {
-			ui.popover = null;
-			document.head.append(cursorStyle);
-		} else {
-			cursorStyle.remove();
-			hover.style.display = 'none';
-		}
-		renderChrome();
-		position();
+		if (on) ui.popover = null;
+		tell('placing', { on });
+		render();
 	}
 
-	/** @param {Event} e */
-	const fromOverlay = (e) => e.composedPath().includes(host);
-
-	/** @param {MouseEvent} e */
-	function target(e) {
-		const el = document.elementFromPoint(e.clientX, e.clientY);
-		return el && el !== host && !host.contains(el) ? el : null;
+	function closeAll() {
+		ui.popover = null;
+		ui.at = null;
+		setPlacing(false);
 	}
 
-	document.addEventListener(
-		'mousemove',
-		(e) => {
-			if (!ui.placing || fromOverlay(e)) return;
-			const el = target(e);
-			if (!el) return ((hover.style.display = 'none'), undefined);
-			const r = el.getBoundingClientRect();
-			Object.assign(hover.style, {
-				display: 'block',
-				left: `${r.left}px`,
-				top: `${r.top}px`,
-				width: `${r.width}px`,
-				height: `${r.height}px`,
-			});
-		},
-		true,
-	);
+	function togglePlacing() {
+		const revoked = data.me !== null && 'revoked' in data.me;
+		if (!revoked) setPlacing(!ui.placing);
+	}
 
-	for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
-		document.addEventListener(
-			type,
-			(e) => {
-				if (!ui.placing || fromOverlay(e)) return;
-				e.preventDefault();
-				e.stopPropagation();
-				if (type !== 'click') return;
-				const m = /** @type {MouseEvent} */ (e);
-				const el = target(m);
-				if (!el) return;
-				setPlacing(false);
-				ui.popover = {
-					kind: 'draft',
-					anchor: anchorFor(el, m.clientX, m.clientY),
-					x: m.clientX,
-					y: m.clientY,
-				};
+	addEventListener('message', (e) => {
+		if (e.source !== iframe.contentWindow || e.origin !== frameOrigin) return;
+		const m = e.data;
+		if (!m || m.mockbox !== 1) return;
+		switch (m.type) {
+			case 'ready': {
+				version = Number(m.version);
+				page = String(m.page);
+				if (typeof m.title === 'string' && m.title) document.title = m.title;
+				// The address bar follows the frame, so a reload or a shared link opens the same page.
+				if (typeof m.path === 'string' && m.path.startsWith(`/${mockId}/`)) {
+					history.replaceState(history.state, '', m.path);
+				}
+				sent = '';
+				placed = new Set();
+				if (ui.popover?.kind === 'draft') ui.popover = null;
+				if (ui.placing) tell('placing', { on: true });
+				if (!ready) {
+					ready = true;
+					refresh().then(() => {
+						if (focusId && data.comments.some((c) => c.id === focusId)) openComment(focusId);
+					});
+				} else render();
+				break;
+			}
+			case 'placed':
+				placed = new Set(m.ids);
+				renderChrome();
+				position();
+				break;
+			case 'anchor':
+				ui.placing = false;
+				ui.popover = { kind: 'draft', anchor: m.anchor, x: m.x, y: m.y };
+				ui.at = { x: m.x, y: m.y };
 				ui.focus = reviewerKey() || load(NAME_KEY) ? 'draft' : 'name';
 				render();
-			},
-			true,
-		);
-	}
+				break;
+			case 'open':
+				ui.popover = { kind: 'thread', id: m.id, editing: null, confirming: null };
+				ui.at = { x: m.x, y: m.y };
+				render();
+				break;
+			case 'moved':
+				ui.at = m.visible ? { x: m.x, y: m.y } : null;
+				position();
+				break;
+			case 'missing':
+				ui.at = null;
+				position();
+				break;
+			case 'key':
+				if (m.key === 'Escape') closeAll();
+				else togglePlacing();
+				break;
+		}
+	});
+	let ready = false;
 
 	document.addEventListener('keydown', (e) => {
-		if (fromOverlay(e)) {
-			if (e.key === 'Escape') ((ui.popover = null), render());
-			return;
-		}
+		if (!commentsOn) return;
 		const inField =
 			e.target instanceof HTMLElement &&
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-		if (e.key === 'Escape' && (ui.placing || ui.popover)) {
-			ui.popover = null;
-			setPlacing(false);
-			render();
-		} else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
-			const revoked = data.me !== null && 'revoked' in data.me;
-			if (!revoked) setPlacing(!ui.placing);
+		if (e.key === 'Escape' && (ui.placing || ui.popover)) closeAll();
+		else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			togglePlacing();
 		}
 	});
 
-	addEventListener('scroll', schedule, { capture: true, passive: true });
-	addEventListener('resize', schedule);
+	addEventListener('resize', position);
 	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible') refresh();
-	});
-
-	// The mock may build or change its DOM after load: anchors are resolved again when it does.
-	let pending = 0;
-	new MutationObserver(() => {
-		clearTimeout(pending);
-		pending = setTimeout(render, 300);
-	}).observe(document.body ?? document.documentElement, {
-		childList: true,
-		subtree: true,
-		characterData: true,
-	});
-
-	refresh().then(() => {
-		if (focusId && data.comments.some((c) => c.id === focusId)) openComment(focusId);
+		if (commentsOn && ready && document.visibilityState === 'visible') refresh();
 	});
 
 	function ICON() {
@@ -1069,71 +961,5 @@
 			/** @param {string} m */
 			loadError: (m) => `Comments not loaded (${m}).`,
 		};
-	}
-
-	function STYLE() {
-		return `
-:host { all: initial; }
-* { box-sizing: border-box; font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1b1b1f; }
-button, select, input, textarea { font: inherit; }
-.layer, .chrome { position: fixed; inset: 0; pointer-events: none; }
-.layer > *, .chrome > * { pointer-events: auto; }
-.hover { position: fixed; display: none; pointer-events: none; outline: 2px solid #ff5a1f; outline-offset: 1px; background: rgb(255 90 31 / .06); border-radius: 2px; }
-.pin { position: fixed; transform: translate(-50%, -100%); min-width: 26px; height: 26px; padding: 0 7px; border: 2px solid #fff; border-radius: 13px 13px 13px 2px; background: #ff5a1f; color: #fff; font-weight: 600; font-size: 12px; cursor: pointer; box-shadow: 0 2px 6px rgb(0 0 0 / .3); }
-.pin.other { background: #fff; color: #ff5a1f; border-color: #ff5a1f; border-style: dashed; }
-.pin.done { background: #8a8a93; }
-.pin.active { outline: 3px solid rgb(255 90 31 / .35); }
-.bar { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 2px; padding: 4px; border-radius: 999px; background: #1b1b1f; box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
-.bar button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: #fff; cursor: pointer; }
-.bar button:hover, .bar button.on { background: #3a3a42; }
-.bar button.primary.on { background: #ff5a1f; }
-.bar button:disabled { opacity: .5; cursor: default; }
-.bar svg { width: 16px; height: 16px; color: #fff; }
-.bar button * { color: #fff; }
-.bar .count { min-width: 32px; justify-content: center; padding: 0 10px; font-weight: 600; }
-.banner { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: #1b1b1f; color: #fff; box-shadow: 0 4px 16px rgb(0 0 0 / .2); max-width: calc(100vw - 32px); }
-.banner, .banner * { color: #fff; }
-.banner a { text-decoration: underline; }
-.toast { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); display: flex; gap: 12px; align-items: center; padding: 8px 14px; border-radius: 8px; background: #b42318; box-shadow: 0 4px 16px rgb(0 0 0 / .2); max-width: calc(100vw - 32px); }
-.toast, .toast * { color: #fff; }
-.panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 100vw); display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 72px; overflow-y: auto; background: #fff; border-left: 1px solid #e4e4e7; box-shadow: -8px 0 24px rgb(0 0 0 / .08); }
-.panel header, .popover header { display: flex; align-items: center; gap: 6px; }
-.panel header strong { flex: 1; font-size: 15px; }
-.panel ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.panel h3 { margin: 8px 0 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #6b6b75; }
-.panel footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid #e4e4e7; }
-.item { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
-.item:hover { background: #f4f4f5; }
-.item .num { grid-row: span 2; }
-.item .body { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: pre-wrap; }
-li.done .item { opacity: .6; }
-.num { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #ff5a1f; color: #fff; font-size: 11px; font-weight: 600; }
-.badge { padding: 1px 6px; border-radius: 999px; background: #e7f6ec; color: #146c2e; font-size: 11px; }
-.muted { color: #6b6b75; margin: 0; }
-.popover { position: fixed; width: min(320px, calc(100vw - 16px)); display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 10px; background: #fff; border: 1px solid #e4e4e7; box-shadow: 0 8px 28px rgb(0 0 0 / .18); }
-.popover .grow { flex: 1; }
-.thread { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
-.message { display: flex; flex-direction: column; gap: 2px; }
-.message + .message { padding-top: 10px; border-top: 1px solid #f0f0f2; }
-.byline { display: flex; align-items: center; gap: 6px; }
-.byline .muted { margin-left: auto; font-size: 12px; }
-.gone { font-style: italic; }
-.confirm { margin-right: auto; }
-.reply { display: flex; gap: 6px; align-items: flex-end; }
-.reply textarea { min-height: 34px; }
-.reply .primary { height: 34px; padding: 0 12px; border: 0; border-radius: 6px; background: #1b1b1f; color: #fff; cursor: pointer; flex: none; }
-.popover .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.popover p { margin: 0; }
-textarea, input.name { width: 100%; padding: 8px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; resize: vertical; }
-textarea:focus, input.name:focus { outline: 2px solid rgb(255 90 31 / .4); border-color: #ff5a1f; }
-.actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 4px; }
-.actions .primary, .actions .danger { height: 30px; padding: 0 14px; border: 0; border-radius: 6px; background: #1b1b1f; color: #fff; cursor: pointer; }
-.actions .danger { background: #b42318; }
-.link { padding: 0; border: 0; background: none; color: #6b6b75; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.link:hover { color: #1b1b1f; }
-.close { text-decoration: none; font-size: 18px; line-height: 1; }
-select { padding: 4px 6px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; }
-@media (max-width: 480px) { .panel { width: 100vw; } }
-`;
 	}
 })();

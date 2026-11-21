@@ -20,6 +20,7 @@ import {
 	writeVersion,
 } from './mocks';
 import { migrateToVersions } from './migrate';
+import { origins } from './origins';
 import {
 	createReviewer,
 	deleteComment,
@@ -56,6 +57,7 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
 }
 
 async function route(request: Request, env: Env, url: URL): Promise<Response> {
+	const app = origins(env).app;
 	// ["_api", "mocks", id?, "comments" | "reviewers", item?]
 	const parts = url.pathname.split('/').filter(Boolean);
 	if (parts[1] === 'migrate-versions' && parts.length === 2) {
@@ -70,7 +72,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 			const all = url.searchParams.get('all') === '1';
 			const now = new Date();
 			const mocks = (await listManifests(bucket)).filter((m) => all || isLive(m, now));
-			return json({ mocks: mocks.map((m) => view(m, url, now)) });
+			return json({ mocks: mocks.map((m) => view(m, app, now)) });
 		}
 		if (request.method === 'POST') {
 			const { files, entry, label, ttl } = await readUpload(request);
@@ -85,7 +87,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 				deletedAt: null,
 			};
 			await writeVersion(bucket, m, files);
-			return json(view(m, url, now), 201);
+			return json(view(m, app, now), 201);
 		}
 		return methodNotAllowed('GET, POST');
 	}
@@ -98,7 +100,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 
 	switch (request.method) {
 		case 'GET':
-			return json(view(current, url, now));
+			return json(view(current, app, now));
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
 			const { files, entry, label, ttl } = await readUpload(request);
@@ -116,7 +118,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 				expiresAt: ttl === undefined ? current.expiresAt : ttl === null ? null : expiry(now, ttl),
 			};
 			await writeVersion(bucket, next, files);
-			return json(view(next, url, now));
+			return json(view(next, app, now));
 		}
 		case 'PATCH': {
 			const body = await readJson(request);
@@ -132,7 +134,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 				next.comments = body.comments;
 			}
 			await putManifest(bucket, next);
-			return json(view(next, url, now));
+			return json(view(next, app, now));
 		}
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
@@ -142,7 +144,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 			}
 			const next: Manifest = { ...current, deletedAt: current.deletedAt ?? now.toISOString() };
 			await putManifest(bucket, next);
-			return json(view(next, url, now));
+			return json(view(next, app, now));
 		}
 		default:
 			return methodNotAllowed('GET, PUT, PATCH, DELETE');
@@ -216,7 +218,7 @@ async function routeReview(
 			if (m.deletedAt) return json({ error: 'deleted' }, 410);
 			const { reviewer, key } = await createReviewer(env.DB, m.id, await readJson(request));
 			if (!m.comments) await putManifest(env.MOCKS, { ...m, comments: true });
-			return json({ ...reviewer, url: `${url.origin}/${m.id}/#r=${key}` }, 201);
+			return json({ ...reviewer, url: `${origins(env).app}/${m.id}/#r=${key}` }, 201);
 		}
 		if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
 		const reviewer = await revokeReviewer(env.DB, m.id, item);
@@ -246,7 +248,7 @@ function expiry(now: Date, ttl: number): string {
 }
 
 // The mock as the CLI sees it: `entry` and `files` are those of the version `/<id>/` serves.
-function view(m: Manifest, url: URL, now: Date) {
+function view(m: Manifest, app: string, now: Date) {
 	const { n, entry, files } = latest(m);
 	return {
 		...m,
@@ -254,7 +256,7 @@ function view(m: Manifest, url: URL, now: Date) {
 		comments: m.comments ?? false,
 		entry,
 		files,
-		url: `${url.origin}/${m.id}/`,
+		url: `${app}/${m.id}/`,
 		live: isLive(m, now),
 	};
 }

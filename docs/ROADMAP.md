@@ -4,7 +4,7 @@
 
 Deployed and in daily use: uploads of files and folders, a stable link across pushes, expiry,
 soft delete and purge, extra files with `--with`. Built, not yet deployed: versions, comments
-with personal links and one-level threads.
+with personal links and one-level threads, isolated origins.
 
 ## Next
 
@@ -33,7 +33,7 @@ resolves, and a size one person can read in an hour.
 
 ### Milestones, in order
 
-1. **Isolated origins.** The page with the bar and the comments stays on the main host; the mock
+1. **Isolated origins** (built). The page with the bar and the comments stays on the main host; the mock
    runs in an iframe at `<label>.<domain>/<id>/`, one subdomain per mock. The label is random but
    not secret: hostnames often travel in clear in DNS queries even where ECH hides them in TLS, so
    the id stays in the path. The two sides talk through `postMessage`, each checking the other's

@@ -1,5 +1,5 @@
-// The public side of comments, under `/_c/`: the overlay script, and the comments of a mock for
-// whoever has its link. A mock without comments turned on, or not live, answers the same 404 as
+// The public side of comments, under `/_c/` on the app origin: the review page's script and
+// stylesheet, and the comments of a mock for whoever has its link. A mock without comments turned on, or not live, answers the same 404 as
 // everything else that is not served, so these routes reveal nothing the link does not.
 
 import { createComment, deleteComment, identify, listComments, updateComment } from './comments';
@@ -12,7 +12,9 @@ export const KEY_HEADER = 'X-Mockbox-Key';
 /** Handles every request under `/_c/`. */
 export async function handleReview(request: Request, env: Env, url: URL): Promise<Response> {
 	const [, , id = '', resource, commentId, ...extra] = url.pathname.split('/');
-	if (id === 'overlay.js' && resource === undefined) return overlay(request, env);
+	if ((id === 'review.js' || id === 'review.css') && resource === undefined) {
+		return serveAsset(request, env, id);
+	}
 	if (resource !== 'comments' || extra.length > 0 || commentId === '') return notFound();
 	if (!isValidId(id)) return notFound();
 	const manifest = await getManifest(env.MOCKS, id);
@@ -60,9 +62,14 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 	});
 }
 
-async function overlay(request: Request, env: Env): Promise<Response> {
+/** One of the files in `assets/`, with the public headers and revalidated on every load. */
+export async function serveAsset(
+	request: Request,
+	env: Env,
+	name: 'review.js' | 'review.css' | 'frame.js',
+): Promise<Response> {
 	if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed('GET, HEAD');
-	const asset = await env.ASSETS.fetch(new Request('https://assets.local/overlay.js', request));
+	const asset = await env.ASSETS.fetch(new Request(`https://assets.local/${name}`, request));
 	if (!asset.ok && asset.status !== 304) return notFound();
 	const headers = new Headers(asset.headers);
 	for (const [k, v] of Object.entries(PUBLIC_HEADERS)) headers.set(k, v);

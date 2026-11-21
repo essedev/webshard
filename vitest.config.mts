@@ -8,7 +8,14 @@ export default defineConfig({
 	plugins: [
 		cloudflareTest({
 			wrangler: { configPath: './wrangler.jsonc' },
-			miniflare: { bindings: { UPLOAD_TOKEN: 'test-token', TEST_MIGRATIONS: migrations } },
+			miniflare: {
+				bindings: {
+					UPLOAD_TOKEN: 'test-token',
+					APP_ORIGIN: 'https://mock.esse.dev',
+					CONTENT_ORIGIN: 'https://{label}.mock.esse.dev',
+					TEST_MIGRATIONS: migrations,
+				},
+			},
 		}),
 	],
 	test: { include: ['test/**/*.spec.ts'], setupFiles: ['./test/apply-migrations.ts'] },

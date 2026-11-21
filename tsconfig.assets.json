@@ -1,5 +1,5 @@
 {
-	// Type checks assets/overlay.js, the script that runs in the reviewer's browser, through its
+	// Type checks the scripts in assets/, which run in the reviewer's browser, through their
 	// JSDoc annotations: DOM types, none of the Worker's.
 	"compilerOptions": {
 		"target": "es2022",
@@ -11,5 +11,5 @@
 		"skipLibCheck": true,
 		"types": []
 	},
-	"include": ["assets/overlay.js"]
+	"include": ["assets/*.js"]
 }

@@ -1,6 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { getManifest, newId, putManifest } from '../src/mocks';
+import { labelFor } from '../src/origins';
 
 const BASE = 'https://mock.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
@@ -23,6 +24,16 @@ function form(files: Record<string, string>, extra: Record<string, string> = {})
 		f.append(`file:${path}`, new Blob([body]), path);
 	for (const [k, v] of Object.entries(extra)) f.append(k, v);
 	return f;
+}
+
+// A file of a mock on its own origin, where the files are served.
+async function file(m: { id: string }, path = '', init?: RequestInit) {
+	return SELF.fetch(`https://${await labelFor(m.id)}.mock.esse.dev/${m.id}/${path}`, init);
+}
+
+// The text of a page without the frame script the Worker appends to it.
+async function page(res: Response) {
+	return (await res.text()).replace(/<script src="\/_mockbox\/frame\.js"[^>]*><\/script>$/, '');
 }
 
 async function update(id: string, files: Record<string, string>, extra?: Record<string, string>) {
@@ -75,15 +86,16 @@ describe('serving', () => {
 		expect(m.url).toBe(`${BASE}/${m.id}/`);
 		expect(m.label).toBe('demo');
 
-		const page = await SELF.fetch(m.url);
-		expect(page.status).toBe(200);
-		expect(await page.text()).toBe('<h1>hi</h1>');
-		expect(page.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-		expect(page.headers.get('X-Robots-Tag')).toContain('noindex');
-		expect(page.headers.get('Referrer-Policy')).toBe('no-referrer');
-		expect(page.headers.get('Cache-Control')).toBe('private, no-cache');
+		const res = await file(m);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+		expect(res.headers.get('X-Robots-Tag')).toContain('noindex');
+		expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+		expect(res.headers.get('Cache-Control')).toBe('private, no-cache');
+		expect(res.headers.get('Content-Security-Policy')).toBe(`frame-ancestors ${BASE}`);
+		expect(await page(res)).toBe('<h1>hi</h1>');
 
-		const asset = await SELF.fetch(`${m.url}img/a.svg`);
+		const asset = await file(m, `img/a.svg`);
 		expect(asset.headers.get('Content-Type')).toBe('image/svg+xml');
 	});
 
@@ -96,9 +108,9 @@ describe('serving', () => {
 
 	it('answers 304 to a matching If-None-Match', async () => {
 		const m = await create({ 'index.html': 'x' });
-		const first = await SELF.fetch(m.url);
+		const first = await file(m);
 		await first.text();
-		const again = await SELF.fetch(m.url, {
+		const again = await file(m, '', {
 			headers: { 'If-None-Match': first.headers.get('ETag')! },
 		});
 		expect(again.status).toBe(304);
@@ -106,18 +118,57 @@ describe('serving', () => {
 
 	it('gives the same 404 to unknown ids, unknown files, the root and traversal', async () => {
 		const m = await create({ 'index.html': 'x' });
-		for (const path of [
-			'/',
-			`/${newId()}/`,
-			`/${m.id}/nope.html`,
-			'/_meta/x',
-			`/${m.id}/%2E%2E/x`,
+		const own = `https://${await labelFor(m.id)}.mock.esse.dev`;
+		const other = `https://${await labelFor(newId())}.mock.esse.dev`;
+		for (const url of [
+			`${BASE}/`,
+			`${BASE}/${newId()}/`,
+			`${BASE}/${m.id}/nope.html`,
+			`${BASE}/_meta/x`,
+			`${BASE}/${m.id}/%2E%2E/x`,
+			`${own}/${m.id}/nope.html`,
+			`${other}/${m.id}/`,
+			`${own}/_c/review.js`,
+			`https://abc.mock.esse.dev/${m.id}/`,
+			`https://elsewhere.dev/${m.id}/`,
 		]) {
-			const res = await SELF.fetch(`${BASE}${path}`);
-			expect(res.status, path).toBe(404);
+			const res = await SELF.fetch(url);
+			expect(res.status, url).toBe(404);
 			expect(await res.text()).toBe('Not found');
 			expect(res.headers.get('X-Robots-Tag')).toContain('noindex');
 		}
+	});
+
+	it('opens a page in the review page, which frames it from the mock origin', async () => {
+		const m = await create({ 'index.html': '<h1>hi</h1>', 'a.css': 'h1{}' });
+		const label = await labelFor(m.id);
+		expect(label).toMatch(/^[a-z2-7]{26}$/);
+		const res = await SELF.fetch(`${m.url}?x=1`);
+		const html = await res.text();
+		expect(html).toContain(`src="https://${label}.mock.esse.dev/${m.id}/?x=1"`);
+		expect(html).toContain('sandbox="allow-scripts allow-same-origin');
+		expect(html).not.toContain('<h1>hi</h1>');
+		const csp = res.headers.get('Content-Security-Policy')!;
+		expect(csp).toContain("script-src 'self'");
+		expect(csp).toContain('frame-src https://*.mock.esse.dev');
+		expect(csp).toContain("frame-ancestors 'none'");
+
+		const asset = await SELF.fetch(`${m.url}a.css`, { redirect: 'manual' });
+		expect(asset.status).toBe(302);
+		expect(asset.headers.get('Location')).toBe(`https://${label}.mock.esse.dev/${m.id}/a.css`);
+	});
+
+	it('appends the frame script to the pages of the mock and serves it', async () => {
+		const m = await create({ 'index.html': '<p>x</p>' });
+		const html = await (await file(m)).text();
+		expect(html).toContain(
+			`<script src="/_mockbox/frame.js" defer data-mockbox-id="${m.id}" data-mockbox-version="1" data-mockbox-page="index.html" data-mockbox-comments="" data-mockbox-app="${BASE}"></script>`,
+		);
+		const script = await SELF.fetch(
+			`https://${await labelFor(m.id)}.mock.esse.dev/_mockbox/frame.js`,
+		);
+		expect(script.status).toBe(200);
+		expect(script.headers.get('Content-Type')).toContain('javascript');
 	});
 
 	it('opens the entry page when it is not index.html', async () => {
@@ -126,10 +177,10 @@ describe('serving', () => {
 			{ entry: 'concepts/a.html' },
 		);
 		expect(m.url).toBe(`${BASE}/${m.id}/`);
-		const res = await SELF.fetch(m.url, { redirect: 'manual' });
+		const res = await file(m, '', { redirect: 'manual' });
 		expect(res.status).toBe(302);
 		expect(res.headers.get('Location')).toBe(`/${m.id}/concepts/a.html`);
-		expect((await SELF.fetch(`${m.url}shots/x.png`)).status).toBe(200);
+		expect((await file(m, `shots/x.png`)).status).toBe(200);
 	});
 
 	it('blocks every crawler in robots.txt', async () => {
@@ -144,7 +195,7 @@ describe('serving', () => {
 			...manifest,
 			expiresAt: new Date(Date.now() - 1000).toISOString(),
 		});
-		expect((await SELF.fetch(m.url)).status).toBe(404);
+		expect((await file(m)).status).toBe(404);
 	});
 });
 
@@ -174,21 +225,21 @@ describe('lifecycle', () => {
 		expect(next.version).toBe(2);
 		expect(next.files).toEqual(['index.html']);
 		expect(next.versions.map((v) => v.n)).toEqual([1, 2]);
-		expect(await (await SELF.fetch(m.url)).text()).toBe('v2');
-		expect((await SELF.fetch(`${m.url}old.css`)).status).toBe(404);
+		expect(await page(await file(m))).toBe('v2');
+		expect((await file(m, `old.css`)).status).toBe(404);
 	});
 
 	it('keeps every version reachable under @n', async () => {
 		const m = await create({ 'index.html': 'v1', 'old.css': 'a{}' });
 		await update(m.id, { 'index.html': 'v2' });
-		expect(await (await SELF.fetch(`${m.url}@1/`)).text()).toBe('v1');
-		expect(await (await SELF.fetch(`${m.url}@1/old.css`)).text()).toBe('a{}');
-		expect(await (await SELF.fetch(`${m.url}@2/`)).text()).toBe('v2');
-		const bare = await SELF.fetch(`${m.url}@1`, { redirect: 'manual' });
+		expect(await page(await file(m, `@1/`))).toBe('v1');
+		expect(await page(await file(m, `@1/old.css`))).toBe('a{}');
+		expect(await page(await file(m, `@2/`))).toBe('v2');
+		const bare = await file(m, `@1`, { redirect: 'manual' });
 		expect(bare.status).toBe(301);
 		expect(bare.headers.get('Location')).toBe(`/${m.id}/@1/`);
 		for (const path of ['@3/', '@0/', '@01/', '@x/', '@-1/']) {
-			const res = await SELF.fetch(`${m.url}${path}`);
+			const res = await file(m, `${path}`);
 			expect(res.status, path).toBe(404);
 			expect(await res.text()).toBe('Not found');
 		}
@@ -197,9 +248,9 @@ describe('lifecycle', () => {
 	it('redirects a pinned version to its own entry page', async () => {
 		const m = await create({ 'index.html': 'v1' });
 		await update(m.id, { 'a/b.html': 'v2' }, { entry: 'a/b.html' });
-		const res = await SELF.fetch(`${m.url}@2/`, { redirect: 'manual' });
+		const res = await file(m, `@2/`, { redirect: 'manual' });
 		expect(res.headers.get('Location')).toBe(`/${m.id}/@2/a/b.html`);
-		expect(await (await SELF.fetch(`${m.url}@1/`)).text()).toBe('v1');
+		expect(await page(await file(m, `@1/`))).toBe('v1');
 	});
 
 	it('sets, keeps and clears the expiry', async () => {
@@ -223,7 +274,7 @@ describe('lifecycle', () => {
 		const m = await create({ 'index.html': 'x' });
 		const del = await SELF.fetch(`${BASE}/_api/mocks/${m.id}`, { method: 'DELETE', headers: AUTH });
 		expect(((await del.json()) as MockView).deletedAt).not.toBeNull();
-		expect((await SELF.fetch(m.url)).status).toBe(404);
+		expect((await file(m)).status).toBe(404);
 		expect(await env.MOCKS.head(`m/${m.id}/1/index.html`)).not.toBeNull();
 
 		const ids = async (q: string) =>
@@ -247,7 +298,7 @@ describe('lifecycle', () => {
 			headers: AUTH,
 			body: JSON.stringify({ restore: true }),
 		});
-		expect((await SELF.fetch(m.url)).status).toBe(200);
+		expect((await file(m)).status).toBe(200);
 	});
 
 	it('purges the files of every version and the manifest', async () => {
@@ -294,9 +345,9 @@ describe('migration to versions', () => {
 			{ n: 1, entry: 'index.html', files: legacy.files, createdAt: legacy.updatedAt },
 		]);
 		expect('files' in m).toBe(false);
-		const page = await SELF.fetch(`${BASE}/${id}/`);
-		expect(await page.text()).toBe('old');
-		expect(page.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+		const res = await file({ id });
+		expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+		expect(await page(res)).toBe('old');
 		expect(await env.MOCKS.head(`m/${id}/index.html`)).toBeNull();
 
 		const again = (await (await migrate()).json()) as { migrated: string[] };

@@ -11,16 +11,19 @@ mockbox does not ask which, and serves and comments them the same way.
 
 ## Components
 
-- **Worker** (`src/`), on a custom domain set in `wrangler.jsonc`; `workers.dev` and preview URLs
-  are off, so there is no second way into the same links.
+- **Worker** (`src/`), on the product's domain set in `wrangler.jsonc`: the apex
+  (`APP_ORIGIN`) serves the review page, the API and the comments, each mock's subdomain
+  (`CONTENT_ORIGIN`) its files. `workers.dev` and preview URLs are off, so there is no second
+  way into the same links.
 - **R2**, bucket `mockbox`:
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
   - `_meta/<id>.json`: the manifest, with `label`, `versions` (each with `n`, `entry`, `files`,
     `createdAt`), `createdAt`, `updatedAt`, `expiresAt`, `deletedAt`.
 - **D1**, database `mockbox`: comments and personal links, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
-- **Static assets** (`assets/`): the comments overlay, reachable only through the Worker
-  (`run_worker_first`), which serves it at `/_c/overlay.js` with the public headers.
+- **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
+  serves them with the public headers: `review.js` and `review.css` for the review page at
+  `/_c/`, `frame.js` for the mock's pages at `/_mockbox/frame.js` on the mock's origin.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it.
@@ -53,24 +56,38 @@ mockbox does not ask which, and serves and comments them the same way.
   user, so no account system.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
   a server nobody chose.
+- **Isolated origins**: `/<id>/<path>` on the app origin answers with the review page, which
+  frames the same path on `<label>.<domain>`, the mock's own origin. The label is 128 bits of
+  SHA-256 of the id, so it needs no storage and reveals nothing about the id; it is not a secret
+  either, since hostnames often travel in clear in DNS queries even where ECH hides them in TLS,
+  so the id stays in the path on both sides. One level below the domain is the only depth
+  Universal SSL covers for free. The review page holds the keys and talks to the API under a
+  strict Content Security Policy, frames only mock origins and cannot be framed; a mock may be
+  framed only by the review page, and its frame is sandboxed. Neither side can read the other:
+  they exchange `postMessage`, each checking the sender's window and origin.
+- **The frame script**: `HTMLRewriter` appends `frame.js` to every HTML page served on a mock's
+  origin (the file in R2 stays as uploaded). It reports the page, version and title on show, so
+  the address bar and the title of the review page follow navigation inside the mock, and with
+  comments on it resolves anchors, draws the pins and turns a click into an anchor. It never
+  receives a key or the text of a comment: a pin is a number. The page's ETag carries whether
+  comments are on, so turning them on is never answered with a 304.
 - **Comments, off by default**: a mock turns them on with `PATCH {comments: true}` or by inviting
-  someone. Only then do its HTML pages get the overlay script, appended by `HTMLRewriter` while
-  serving (the file in R2 stays as uploaded), and only then does `/_c/<id>/comments` answer;
-  otherwise it gives the same 404 as everything else. The injected page has its own ETag, so a
-  copy cached before the switch is not revalidated as current.
+  someone. Only then does the review page show the bar and `/_c/<id>/comments` answer; otherwise
+  it gives the same 404 as everything else.
 - **Two identities, no accounts**: a personal link (`/<id>/#r=<key>`) carries a key the owner
   issued for a name, so comments written with it show that name as verified, from any device
   that opens the link, until the owner revokes it. Anyone else with the plain link comments with
   a key the browser generates and a name they type: unverified, and tied to that browser. The key
-  sits in the fragment, which never reaches a server or a Referer, and the overlay moves it to
-  `localStorage` and drops it from the address bar. The server stores only SHA-256 digests, and
+  sits in the fragment, which never reaches a server or a Referer, and the review page moves it
+  to `localStorage` on the app origin, out of the mocks' reach, and drops it from the address
+  bar. The server stores only SHA-256 digests, and
   a key edits and deletes only what it wrote; resolving is open to anyone taking part.
 - **Anchors**: a comment points at an element (its CSS path, the offset inside its box, the
   first 80 characters of its text) on the version it was written on. There the path is enough,
   since the file is the same. On another version the text must match too, otherwise the comment
   stays in the list with a link to its own version, instead of a pin on the wrong spot. The
-  overlay runs in a Shadow DOM, captures clicks only while a comment is being placed, and
-  resolves anchors again when the mock changes its own DOM.
+  pins live in a Shadow DOM inside the frame; the frame captures clicks only while a comment is
+  being placed, and resolves anchors again when the mock changes its own DOM.
 - **Threads, one level deep**: a comment without a parent opens a thread on a point; replies
   share its place and its resolved state, as in Figma. Deleting the comment that opens a thread
   leaves a placeholder while it has replies, so one person's delete does not take down what
@@ -81,15 +98,11 @@ mockbox does not ask which, and serves and comments them the same way.
 
 ## Deliberate limits
 
-- All mocks share one origin: the JavaScript of one mock can read the `localStorage` of another,
-  comment keys included. Fine for mocks uploaded by their owner. Isolating them would take a
-  subdomain per mock with a wildcard certificate. It stops being fine once several people upload
-  or guests hold keys worth stealing, which is why isolated origins come first in
-  [ROADMAP.md](ROADMAP.md).
 - A mock lives under `/<id>/`, and a path that is not a file of the version is a 404. A build
   that loads `/assets/...` by absolute path does not find its files, and an app that changes the
-  address without reloading breaks on reload: today a demo needs relative paths and hash
-  routing.
+  address without reloading breaks on reload: a demo needs relative paths and hash routing.
+- The domain must host nothing else: a mock's JavaScript runs on one of its subdomains, so it
+  could set cookies for the whole domain. The app origin sets none.
 - Whoever forwards a personal link forwards the identity with it; `mock revoke` is the remedy.
 - Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access
   on a dedicated path, not a longer id.

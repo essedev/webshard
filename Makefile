@@ -11,7 +11,7 @@ install: ## Dependencies, and the `mock` command in ~/.local/bin
 dev: ## Worker locally on :4630, simulated R2 and D1, token in .dev.vars
 	@test -f .dev.vars || cp .dev.vars.example .dev.vars
 	pnpm exec wrangler d1 migrations apply mockbox --local
-	pnpm exec wrangler dev
+	pnpm exec wrangler dev --infer-origin-from-routes=false
 
 test: ## Tests of the Worker (local R2) and the CLI
 	pnpm test
@@ -37,10 +37,14 @@ types: ## Regenerate worker-configuration.d.ts after a change to wrangler.jsonc
 db-migrate: ## Apply migrations/ to the remote D1 database
 	pnpm exec wrangler d1 migrations apply mockbox --remote
 
-deploy: check db-migrate ## Deploy the Worker, only after a green check and the migrations
+deploy: deploy-config check db-migrate ## Deploy the Worker, after a green check and the migrations
 	pnpm exec wrangler deploy
+
+deploy-config:
+	@! grep -qE 'mockbox\.example|00000000-0000' wrangler.jsonc || \
+		(echo "wrangler.jsonc still has the example domain or D1 id: set the real ones" && exit 1)
 
 logs: ## Live logs of the deployed Worker
 	pnpm exec wrangler tail
 
-.PHONY: help install dev test typecheck format lint check types db-migrate deploy logs
+.PHONY: help install dev test typecheck format lint check types db-migrate deploy deploy-config logs
