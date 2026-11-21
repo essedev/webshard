@@ -359,3 +359,15 @@ select {
 		width: 100vw;
 	}
 }
+
+.badge.team {
+	background: #eef0ff;
+	color: #3538cd;
+}
+.team-only {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-right: auto;
+	color: #6b6b75;
+}

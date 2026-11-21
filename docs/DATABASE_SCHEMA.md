@@ -2,8 +2,56 @@
 
 D1 database `mockbox`, binding `DB`, migrations in `migrations/` (`make db-migrate` applies them
 to the remote database, `make dev` to the local one, the tests to theirs). It holds comments and
-personal links only: what a mock is and whether it is served stays in the R2 manifest, so
-`mock_id` points at `_meta/<id>.json`, not at a table.
+personal links, the team and its activity log: what a mock is and whether it is served stays in
+the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not at a table.
+
+## members
+
+The owner and the members of the team.
+
+| Column       | Type | Notes                                                       |
+| ------------ | ---- | ----------------------------------------------------------- |
+| `id`         | TEXT | primary key                                                 |
+| `name`       | TEXT | unique among active members (case-insensitive, in the code) |
+| `role`       | TEXT | `owner` (one, made by the owner's first invite) or `member` |
+| `created_at` | TEXT |                                                             |
+| `removed_at` | TEXT | soft delete: their keys stop, their comments stay           |
+
+## member_keys
+
+One key per device of a member, handed out by an invite.
+
+| Column       | Type | Notes                                                |
+| ------------ | ---- | ---------------------------------------------------- |
+| `id`         | TEXT | primary key                                          |
+| `member_id`  | TEXT |                                                      |
+| `key_hash`   | TEXT | unique, SHA-256 of the key                           |
+| `device`     | TEXT | `browser` or `cli`                                   |
+| `created_at` | TEXT |                                                      |
+| `revoked_at` | TEXT | set when the member leaves or the device joins again |
+
+## invites
+
+| Column       | Type | Notes                                                   |
+| ------------ | ---- | ------------------------------------------------------- |
+| `id`         | TEXT | primary key                                             |
+| `member_id`  | TEXT | who the key will belong to                              |
+| `code_hash`  | TEXT | unique, SHA-256 of the code in the link                 |
+| `created_at` | TEXT |                                                         |
+| `expires_at` | TEXT | a week after `created_at`                               |
+| `used_at`    | TEXT | set in the same statement that accepts it: one use only |
+
+## activity
+
+| Column      | Type | Notes                                                 |
+| ----------- | ---- | ----------------------------------------------------- |
+| `id`        | TEXT | primary key                                           |
+| `at`        | TEXT | indexed                                               |
+| `actor`     | TEXT | the name at the time; `owner` for the bare token      |
+| `member_id` | TEXT | the member behind it, if any                          |
+| `action`    | TEXT | `mock.push`, `guest.invite`, `team.add`, `team.join`… |
+| `mock_id`   | TEXT | the mock it concerns, if any                          |
+| `detail`    | TEXT | JSON: the version, the name, the fields changed       |
 
 ## reviewers
 
@@ -35,7 +83,9 @@ their name.
 | `body`            | TEXT    | 1 to 4000 characters                                        |
 | `author_key_hash` | TEXT    | SHA-256 of the key that wrote it: only that key edits it    |
 | `author_name`     | TEXT    | the reviewer's name, or the one the browser user typed      |
-| `reviewer_id`     | TEXT    | set when written through a personal link                    |
+| `reviewer_id`     | TEXT    | set when written through a guest's personal link            |
+| `member_id`       | TEXT    | set when written by a member: any of their keys edits it    |
+| `team_only`       | INTEGER | 1: hidden from guests and plain links; replies inherit it   |
 | `parent_id`       | TEXT    | the comment a reply answers; one level, so never a reply    |
 | `resolved_at`     | TEXT    | anyone taking part can resolve or reopen                    |
 | `created_at`      | TEXT    |                                                             |

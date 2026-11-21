@@ -11,10 +11,10 @@
 	/**
 	 * @typedef {{ id: string, parentId: string | null, deleted: boolean, version: number,
 	 *   page: string, anchor: Anchor, body: string,
-	 *   author: Author, mine: boolean, resolvedAt: string | null, createdAt: string,
+	 *   author: Author, mine: boolean, teamOnly: boolean, resolvedAt: string | null, createdAt: string,
 	 *   updatedAt: string }} Comment
 	 */
-	/** @typedef {{ name: string, verified: true, role: string } | { revoked: true } | null} Me */
+	/** @typedef {{ name: string, verified: true, role: string, team?: boolean } | { revoked: true } | null} Me */
 	/**
 	 * @typedef {{ me: Me, latest: number, versions: { n: number, createdAt: string }[],
 	 *   comments: Comment[] }} Data
@@ -34,8 +34,11 @@
 
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
 
-	// Identity. A personal link arrives as `#r=<key>`: the key moves to storage and leaves the
-	// address bar, so it is not shared by copying the URL. Without one, the browser makes its own.
+	// Identity, strongest first: a member's key (valid on every mock, from a one-time invite that
+	// arrives as `#i=<code>`), a guest's personal link for this mock (`#r=<key>`), or a key the
+	// browser makes. Keys move to storage and leave the address bar, so copying the URL does not
+	// share them.
+	const MEMBER_KEY = 'mockbox:member';
 	const REVIEWER_KEY = `mockbox:r:${mockId}`;
 	const BROWSER_KEY = 'mockbox:key';
 	const NAME_KEY = 'mockbox:name';
@@ -59,14 +62,34 @@
 	};
 
 	let focusId = '';
-	const hash = /^#(r|c)=([A-Za-z0-9_-]{1,64})$/.exec(location.hash);
+	/** @type {Promise<void>} */
+	let joined = Promise.resolve();
+	const hash = /^#(r|c|i)=([A-Za-z0-9_-]{1,64})$/.exec(location.hash);
 	if (hash) {
 		if (hash[1] === 'r') save(REVIEWER_KEY, hash[2]);
+		else if (hash[1] === 'i') joined = joinTeam(hash[2]);
 		else focusId = hash[2];
 		history.replaceState(history.state, '', location.pathname + location.search);
 	}
 
-	const reviewerKey = () => load(REVIEWER_KEY);
+	/** @param {string} code */
+	async function joinTeam(code) {
+		try {
+			const res = await fetch('/_c/join', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code, device: 'browser', replace: load(MEMBER_KEY) ?? undefined }),
+			});
+			const body = await res.json();
+			if (!res.ok) throw new Error(body.error ?? String(res.status));
+			save(MEMBER_KEY, body.key);
+		} catch (e) {
+			ui.error = T.joinError(String(/** @type {Error} */ (e).message));
+		}
+	}
+
+	// The key that speaks for a verified name: a member's, or this mock's personal link.
+	const reviewerKey = () => load(MEMBER_KEY) ?? load(REVIEWER_KEY);
 	// The key that writes: the personal one when there is one, otherwise the browser's, created on
 	// the first write so a reader who never writes leaves nothing behind.
 	const writeKey = () => {
@@ -100,6 +123,8 @@
 		fields: {},
 		// The field to focus after the next render.
 		focus: '',
+		// A member's next comment is for the team only.
+		teamOnly: false,
 	};
 
 	// API.
@@ -128,6 +153,7 @@
 	}
 
 	async function refresh() {
+		await joined;
 		try {
 			data = await request('GET', '');
 			ui.error = '';
@@ -384,6 +410,7 @@
 						h('span', { class: 'muted' }, ` v${c.version}`),
 						c.page !== page ? h('span', { class: 'muted' }, ` · ${c.page}`) : null,
 						c.resolvedAt ? h('span', { class: 'muted' }, ` · ${T.resolved}`) : null,
+						c.teamOnly ? h('span', { class: 'badge team' }, T.team) : null,
 						!local && c.page === page ? h('span', { class: 'muted' }, ` · ${T.notFound}`) : null,
 						replies.length > 0
 							? h('span', { class: 'muted' }, ` · ${T.replies(replies.length)}`)
@@ -479,6 +506,8 @@
 	/** @param {string[]} keys */
 	const clear = (...keys) => keys.forEach((k) => delete ui.fields[k]);
 
+	const onTeam = () => Boolean(data.me && 'team' in data.me && data.me.team);
+
 	/** @param {string} iso */
 	const when = (iso) =>
 		new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -507,6 +536,7 @@
 						anchor: p.anchor,
 						body,
 						name: load(NAME_KEY) ?? undefined,
+						teamOnly: onTeam() && ui.teamOnly ? true : undefined,
 					});
 					upsert(c);
 					clear('draft', 'name');
@@ -537,6 +567,21 @@
 				h(
 					'div',
 					{ class: 'actions' },
+					onTeam()
+						? h(
+								'label',
+								{ class: 'team-only' },
+								h('input', {
+									type: 'checkbox',
+									checked: ui.teamOnly,
+									onchange: (/** @type {Event} */ e) => {
+										ui.teamOnly = /** @type {HTMLInputElement} */ (e.target).checked;
+									},
+								}),
+								' ',
+								T.teamOnly,
+							)
+						: null,
 					h(
 						'button',
 						{ class: 'link', onclick: () => (clear('draft'), (ui.popover = null), render()) },
@@ -690,6 +735,8 @@
 					{ class: 'muted grow' },
 					root.version !== version ? T.writtenOn(root.version) : '',
 					root.resolvedAt ? `${root.version !== version ? ' · ' : ''}${T.resolved}` : '',
+					root.teamOnly ? ' ' : '',
+					root.teamOnly ? h('span', { class: 'badge team' }, T.team) : null,
 				),
 				revoked
 					? null
@@ -905,6 +952,10 @@
 			goLatest: "Vai all'ultima",
 			notFound: 'non trovato su questa versione',
 			confirmDelete: 'Eliminare il commento?',
+			teamOnly: 'Solo team',
+			team: 'team',
+			/** @param {string} m */
+			joinError: (m) => `Invito non valido (${m}).`,
 			deleted: 'Commento eliminato',
 			reply: 'Rispondi',
 			/** @param {number} n */
@@ -950,6 +1001,10 @@
 			goLatest: 'Go to the latest',
 			notFound: 'not found on this version',
 			confirmDelete: 'Delete the comment?',
+			teamOnly: 'Team only',
+			team: 'team',
+			/** @param {string} m */
+			joinError: (m) => `Invite not accepted (${m}).`,
 			deleted: 'Deleted comment',
 			reply: 'Reply',
 			/** @param {number} n */

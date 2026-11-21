@@ -1,12 +1,15 @@
 // Comments on mocks and the identities behind them, stored in D1. A comment without a parent
-// opens a thread on a point of a page; replies hang off it, one level deep, and share its place. Two kinds of author: a person
-// invited with a personal link (`#r=<key>`, the name is the one the owner gave, so it is
-// verified) and anyone else with the link, through a key their browser generated and a name
-// they typed. Either way the server keeps only the SHA-256 of the key, and a key can edit and
-// delete only the comments it wrote.
+// opens a thread on a point of a page; replies hang off it, one level deep, and share its place.
+// Three kinds of author: a member of the team (one key per device, valid on every mock), a guest
+// invited to one mock with a personal link (`#r=<key>`, with the name the owner gave), and anyone
+// else with the link, through a key their browser generated and a name they typed. The first two
+// are verified. The server keeps only the SHA-256 of keys; a member's comments belong to the
+// member, anyone else's to the key that wrote them. Team-only threads exist only for members.
 
+import { hashKey } from './crypto';
 import { BadRequest, Forbidden } from './http';
 import { type Manifest, findVersion, newId } from './mocks';
+import { type Member, memberByKey } from './team';
 
 const KEY_PATTERN = /^[0-9A-Za-z_-]{22,64}$/;
 const MAX_BODY = 4000;
@@ -20,7 +23,10 @@ export type Identity =
 	| { kind: 'none' }
 	| { kind: 'browser'; keyHash: string }
 	| { kind: 'reviewer'; keyHash: string; reviewer: Reviewer }
-	| { kind: 'revoked' };
+	| { kind: 'member'; keyHash: string; member: Member }
+	| { kind: 'revoked' }
+	// The owner reading through the API: sees everything, writes nothing here.
+	| { kind: 'all' };
 
 /** A person invited with a personal link, as stored. */
 export interface Reviewer {
@@ -43,6 +49,9 @@ interface CommentRow {
 	author_name: string;
 	reviewer_id: string | null;
 	reviewer_role: 'owner' | 'reviewer' | null;
+	member_id: string | null;
+	member_role: 'owner' | 'member' | null;
+	team_only: number;
 	parent_id: string | null;
 	resolved_at: string | null;
 	created_at: string;
@@ -61,17 +70,12 @@ export interface CommentView {
 	page: string;
 	anchor: unknown;
 	body: string;
-	author: { name: string; verified: boolean; role: 'owner' | 'reviewer' | null };
+	author: { name: string; verified: boolean; role: 'owner' | 'member' | 'reviewer' | null };
 	mine: boolean;
+	teamOnly: boolean;
 	resolvedAt: string | null;
 	createdAt: string;
 	updatedAt: string;
-}
-
-/** The hex SHA-256 of a key: what the tables store in its place. */
-export async function hashKey(key: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
-	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** The identity behind a key: an invited reviewer of this mock, a browser, or nobody. */
@@ -83,6 +87,9 @@ export async function identify(
 	if (!key) return { kind: 'none' };
 	if (!KEY_PATTERN.test(key)) throw new BadRequest('invalid key');
 	const keyHash = await hashKey(key);
+	const member = await memberByKey(db, key);
+	if (member === 'revoked') return { kind: 'revoked' };
+	if (member) return { kind: 'member', keyHash, member };
 	const reviewer = await db
 		.prepare(
 			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE mock_id = ? AND key_hash = ?',
@@ -98,6 +105,23 @@ export async function identify(
 const VISIBLE = `(c.deleted_at IS NULL OR (c.parent_id IS NULL AND EXISTS (
 	SELECT 1 FROM comments x WHERE x.parent_id = c.id AND x.deleted_at IS NULL)))`;
 
+const SELECT = `SELECT c.*, r.role AS reviewer_role, m.role AS member_role FROM comments c
+	LEFT JOIN reviewers r ON r.id = c.reviewer_id LEFT JOIN members m ON m.id = c.member_id`;
+
+/** Whether `identity` sees team-only threads. */
+function seesTeam(identity: Identity): boolean {
+	return identity.kind === 'member' || identity.kind === 'all';
+}
+
+/** Whether `identity` wrote a comment: a member through any of their keys, others by the key. */
+function owns(row: CommentRow, identity: Identity): boolean {
+	if (identity.kind === 'member') return row.member_id === identity.member.id;
+	if (identity.kind === 'browser' || identity.kind === 'reviewer') {
+		return row.member_id === null && row.author_key_hash === identity.keyHash;
+	}
+	return false;
+}
+
 /** The visible comments of a mock, oldest first, as `identity` sees them. */
 export async function listComments(
 	db: D1Database,
@@ -106,14 +130,12 @@ export async function listComments(
 ): Promise<CommentView[]> {
 	const { results } = await db
 		.prepare(
-			`SELECT c.*, r.role AS reviewer_role FROM comments c
-			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
-			 WHERE c.mock_id = ? AND ${VISIBLE} ORDER BY c.created_at, c.id`,
+			`${SELECT} WHERE c.mock_id = ? AND ${VISIBLE} AND (c.team_only = 0 OR ?)
+			 ORDER BY c.created_at, c.id`,
 		)
-		.bind(mockId)
+		.bind(mockId, seesTeam(identity) ? 1 : 0)
 		.all<CommentRow>();
-	const own = 'keyHash' in identity ? identity.keyHash : null;
-	return results.map((row) => toView(row, own));
+	return results.map((row) => toView(row, identity));
 }
 
 // A reply takes version, page and anchor from the comment it answers, so every message of a
@@ -126,25 +148,45 @@ export async function createComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView> {
 	const author = writer(identity);
-	let place: { version: number; page: string; anchor: string; parent: string | null };
+	let place: {
+		version: number;
+		page: string;
+		anchor: string;
+		parent: string | null;
+		teamOnly: boolean;
+	};
 	if (input.parent !== undefined) {
 		if (typeof input.parent !== 'string') throw new BadRequest('parent must be a comment id');
-		const parent = await getRow(db, manifest.id, input.parent, true);
+		const parent = await getRow(db, manifest.id, input.parent, identity, true);
 		if (!parent) throw new BadRequest('unknown parent');
 		if (parent.parent_id !== null) throw new BadRequest('replies go to the first comment');
-		place = { ...parent, parent: parent.id };
+		place = { ...parent, parent: parent.id, teamOnly: parent.team_only === 1 };
 	} else {
+		if (input.teamOnly !== undefined && typeof input.teamOnly !== 'boolean') {
+			throw new BadRequest('teamOnly must be a boolean');
+		}
+		const teamOnly = input.teamOnly === true;
+		if (teamOnly && author.kind !== 'member') {
+			throw new Forbidden('only members write team-only comments');
+		}
 		const version = findVersion(manifest, Number(input.version));
 		if (!version) throw new BadRequest('unknown version');
 		const page = input.page;
 		if (typeof page !== 'string' || !version.files.includes(page) || !/\.html?$/i.test(page)) {
 			throw new BadRequest('unknown page');
 		}
-		place = { version: version.n, page, anchor: parseAnchor(input.anchor), parent: null };
+		place = {
+			version: version.n,
+			page,
+			anchor: parseAnchor(input.anchor),
+			parent: null,
+			teamOnly,
+		};
 	}
 	const body = parseBody(input.body);
 	let name: string;
 	if (author.kind === 'reviewer') name = author.reviewer.name;
+	else if (author.kind === 'member') name = author.member.name;
 	else name = parseName(input.name);
 
 	const count = await db
@@ -165,6 +207,9 @@ export async function createComment(
 		author_name: name,
 		reviewer_id: author.kind === 'reviewer' ? author.reviewer.id : null,
 		reviewer_role: author.kind === 'reviewer' ? author.reviewer.role : null,
+		member_id: author.kind === 'member' ? author.member.id : null,
+		member_role: author.kind === 'member' ? author.member.role : null,
+		team_only: place.teamOnly ? 1 : 0,
 		parent_id: place.parent,
 		resolved_at: null,
 		created_at: now,
@@ -174,8 +219,8 @@ export async function createComment(
 	await db
 		.prepare(
 			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
-			 author_name, reviewer_id, parent_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		.bind(
 			row.id,
@@ -187,12 +232,14 @@ export async function createComment(
 			row.author_key_hash,
 			row.author_name,
 			row.reviewer_id,
+			row.member_id,
+			row.team_only,
 			row.parent_id,
 			row.created_at,
 			row.updated_at,
 		)
 		.run();
-	return toView(row, author.keyHash);
+	return toView(row, author);
 }
 
 // The text belongs to whoever wrote it; marking a thread resolved, or open again, is open to
@@ -206,12 +253,12 @@ export async function updateComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView | null> {
 	const author = writer(identity);
-	const row = await getRow(db, mockId, commentId, true);
+	const row = await getRow(db, mockId, commentId, author, true);
 	if (!row) return null;
 	const now = new Date().toISOString();
 	if ('body' in input) {
 		if (row.deleted_at) throw new BadRequest('the comment was deleted');
-		if (row.author_key_hash !== author.keyHash) throw new Forbidden('not your comment');
+		if (!owns(row, author)) throw new Forbidden('not your comment');
 		row.body = parseBody(input.body);
 		row.updated_at = now;
 	}
@@ -224,7 +271,7 @@ export async function updateComment(
 		.prepare('UPDATE comments SET body = ?, resolved_at = ?, updated_at = ? WHERE id = ?')
 		.bind(row.body, row.resolved_at, row.updated_at, row.id)
 		.run();
-	return toView(row, author.keyHash);
+	return toView(row, author);
 }
 
 /** Soft deletes a comment of `identity`; false when there is no such live comment. */
@@ -234,11 +281,14 @@ export async function deleteComment(
 	commentId: string,
 	identity: Identity | 'owner',
 ): Promise<boolean> {
-	const row = await getRow(db, mockId, commentId);
+	const row = await getRow(
+		db,
+		mockId,
+		commentId,
+		identity === 'owner' ? { kind: 'all' } : identity,
+	);
 	if (!row) return false;
-	if (identity !== 'owner' && row.author_key_hash !== writer(identity).keyHash) {
-		throw new Forbidden('not your comment');
-	}
+	if (identity !== 'owner' && !owns(row, writer(identity))) throw new Forbidden('not your comment');
 	await db
 		.prepare('UPDATE comments SET deleted_at = ? WHERE id = ?')
 		.bind(new Date().toISOString(), row.id)
@@ -326,24 +376,32 @@ export async function purgeComments(db: D1Database, mockId: string): Promise<voi
 }
 
 function writer(identity: Identity) {
-	if (identity.kind === 'none') throw new Forbidden('a key is needed to write');
-	if (identity.kind === 'revoked') throw new Forbidden('this personal link was revoked');
+	if (identity.kind === 'none' || identity.kind === 'all') {
+		throw new Forbidden('a key is needed to write');
+	}
+	if (identity.kind === 'revoked') throw new Forbidden('this key was revoked');
 	return identity;
 }
 
-// `visible` also finds a deleted thread opener that still has live replies.
-async function getRow(db: D1Database, mockId: string, commentId: string, visible = false) {
+// `visible` also finds a deleted thread opener that still has live replies. A team-only comment
+// does not exist for whoever is not on the team.
+async function getRow(
+	db: D1Database,
+	mockId: string,
+	commentId: string,
+	identity: Identity,
+	visible = false,
+) {
 	return db
 		.prepare(
-			`SELECT c.*, r.role AS reviewer_role FROM comments c
-			 LEFT JOIN reviewers r ON r.id = c.reviewer_id
-			 WHERE c.mock_id = ? AND c.id = ? AND ${visible ? VISIBLE : 'c.deleted_at IS NULL'}`,
+			`${SELECT} WHERE c.mock_id = ? AND c.id = ? AND (c.team_only = 0 OR ?)
+			 AND ${visible ? VISIBLE : 'c.deleted_at IS NULL'}`,
 		)
-		.bind(mockId, commentId)
+		.bind(mockId, commentId, seesTeam(identity) ? 1 : 0)
 		.first<CommentRow>();
 }
 
-function toView(row: CommentRow, ownKeyHash: string | null): CommentView {
+function toView(row: CommentRow, identity: Identity): CommentView {
 	const deleted = row.deleted_at !== null;
 	return {
 		id: row.id,
@@ -355,8 +413,13 @@ function toView(row: CommentRow, ownKeyHash: string | null): CommentView {
 		body: deleted ? '' : row.body,
 		author: deleted
 			? { name: '', verified: false, role: null }
-			: { name: row.author_name, verified: row.reviewer_id !== null, role: row.reviewer_role },
-		mine: !deleted && ownKeyHash !== null && row.author_key_hash === ownKeyHash,
+			: {
+					name: row.author_name,
+					verified: row.reviewer_id !== null || row.member_id !== null,
+					role: row.member_role ?? row.reviewer_role,
+				},
+		mine: !deleted && owns(row, identity),
+		teamOnly: row.team_only === 1,
 		resolvedAt: row.resolved_at,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,

@@ -52,8 +52,8 @@ mockbox does not ask which, and serves and comments them the same way.
   given on it keeps pointing at what the reviewer saw.
 - **Write order**: a new version writes its files, then the manifest that lists it. A reader
   never sees a manifest pointing at a missing file, and nothing is deleted on a push.
-- **One token, compared in constant time** (SHA-256 digests with `timingSafeEqual`): a single
-  user, so no account system.
+- **The owner's token, compared in constant time** (SHA-256 digests with `timingSafeEqual`):
+  the root of trust; members' keys are checked by their digest in D1.
 - **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
   a server nobody chose.
 - **Isolated origins**: `/<id>/<path>` on the app origin answers with the review page, which
@@ -74,7 +74,13 @@ mockbox does not ask which, and serves and comments them the same way.
 - **Comments, off by default**: a mock turns them on with `PATCH {comments: true}` or by inviting
   someone. Only then does the review page show the bar and `/_c/<id>/comments` answer; otherwise
   it gives the same 404 as everything else.
-- **Two identities, no accounts**: a personal link (`/<id>/#r=<key>`) carries a key the owner
+- **Team and roles, no accounts**: the owner holds `UPLOAD_TOKEN`; members get keys through
+  one-time invites (`/_app/#i=<code>` or `/<id>/#i=<code>`, a week to use, accepted once in the
+  same statement that marks it used), one key per device, valid on every mock and as the API's
+  bearer. Members do everything on mocks; the owner also manages the team, purges and migrates.
+  A member's comments belong to the member, so any of their devices edits them, and only members
+  see team-only threads. Every change lands in the activity log with its author's name.
+- **Guests and plain links**: a personal link (`/<id>/#r=<key>`) carries a key the owner
   issued for a name, so comments written with it show that name as verified, from any device
   that opens the link, until the owner revokes it. Anyone else with the plain link comments with
   a key the browser generates and a name they type: unverified, and tied to that browser. The key

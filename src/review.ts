@@ -5,6 +5,7 @@
 import { createComment, deleteComment, identify, listComments, updateComment } from './comments';
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
 import { getManifest, isLive, isValidId, latest } from './mocks';
+import { join, log } from './team';
 
 /** The header carrying the caller's key: a personal link key or the browser's own. */
 export const KEY_HEADER = 'X-Mockbox-Key';
@@ -15,6 +16,7 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 	if ((id === 'review.js' || id === 'review.css') && resource === undefined) {
 		return serveAsset(request, env, id);
 	}
+	if (id === 'join' && resource === undefined) return joinTeam(request, env);
 	if (resource !== 'comments' || extra.length > 0 || commentId === '') return notFound();
 	if (!isValidId(id)) return notFound();
 	const manifest = await getManifest(env.MOCKS, id);
@@ -32,11 +34,18 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 			if (request.method === 'GET') {
 				return json({
 					me:
-						identity.kind === 'reviewer'
-							? { name: identity.reviewer.name, verified: true, role: identity.reviewer.role }
-							: identity.kind === 'revoked'
-								? { revoked: true }
-								: null,
+						identity.kind === 'member'
+							? {
+									name: identity.member.name,
+									verified: true,
+									role: identity.member.role,
+									team: true,
+								}
+							: identity.kind === 'reviewer'
+								? { name: identity.reviewer.name, verified: true, role: identity.reviewer.role }
+								: identity.kind === 'revoked'
+									? { revoked: true }
+									: null,
 					latest: latest(manifest).n,
 					versions: manifest.versions.map((v) => ({ n: v.n, createdAt: v.createdAt })),
 					comments: await listComments(env.DB, id, identity),
@@ -59,6 +68,26 @@ export async function handleReview(request: Request, env: Env, url: URL): Promis
 				: notFound();
 		}
 		return methodNotAllowed('PATCH, DELETE');
+	});
+}
+
+// A one-time invite becomes a key for the device that opens it: the review page or the
+// management page in a browser, `mock login` in the CLI. Rate limited like comment writes, per
+// address, so codes cannot be tried in bulk.
+async function joinTeam(request: Request, env: Env): Promise<Response> {
+	if (request.method !== 'POST') return methodNotAllowed('POST');
+	return withErrors(async () => {
+		const address = request.headers.get('CF-Connecting-IP') ?? 'local';
+		const { success } = await env.COMMENT_LIMITER.limit({ key: `join:${address}` });
+		if (!success) return json({ error: 'too many attempts, try again in a minute' }, 429);
+		const body = await readJson(request);
+		const { key, member } = await join(env.DB, body);
+		const actor =
+			member.role === 'owner'
+				? { kind: 'owner' as const, member }
+				: { kind: 'member' as const, member };
+		await log(env.DB, actor, 'team.join', null, { device: body.device });
+		return json({ key, member: { name: member.name, role: member.role } }, 201);
 	});
 }
 

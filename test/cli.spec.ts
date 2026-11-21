@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { type Comment, formatComments, localRefs, parseDuration } from '../cli/lib';
+import {
+	type Comment,
+	formatActivity,
+	formatComments,
+	localRefs,
+	parseDuration,
+	parseInvite,
+} from '../cli/lib';
 
 describe('parseDuration', () => {
 	it('converts units to seconds and none to null', () => {
@@ -124,5 +131,51 @@ describe('formatComments with replies', () => {
 	it('hides the replies of a resolved thread with it', () => {
 		const resolved = { ...root, resolvedAt: '2026-11-20T15:00:00.000Z' };
 		expect(formatComments('u', 1, [resolved, reply])).toBe('no open comments');
+	});
+});
+
+describe('parseInvite', () => {
+	it('takes the code from a link, with its origin, or alone', () => {
+		const code = 'A'.repeat(22);
+		expect(parseInvite(`https://mockbox.example/_app/#i=${code}\n`)).toEqual({
+			code,
+			origin: 'https://mockbox.example',
+		});
+		expect(parseInvite(`http://localhost:4630/abc/#i=${code}`)?.origin).toBe(
+			'http://localhost:4630',
+		);
+		expect(parseInvite(code)).toEqual({ code, origin: null });
+	});
+
+	it('leaves tokens and anything else alone', () => {
+		for (const v of ['a'.repeat(64), 'https://x.dev/#r=' + 'A'.repeat(22), 'A'.repeat(21), '']) {
+			expect(parseInvite(v), v).toBeNull();
+		}
+	});
+});
+
+describe('formatActivity', () => {
+	it('puts when, who, what, where and the detail on one line', () => {
+		expect(
+			formatActivity([
+				{
+					at: '2026-11-21T10:00:00.000Z',
+					actor: 'Anna',
+					action: 'mock.push',
+					mock_id: 'X',
+					detail: { version: 3 },
+				},
+				{
+					at: '2026-11-21T09:00:00.000Z',
+					actor: 'owner',
+					action: 'team.add',
+					mock_id: null,
+					detail: { name: 'Anna' },
+				},
+			]),
+		).toBe(
+			'2026-11-21 10:00  Anna  mock.push  X  version=3\n2026-11-21 09:00  owner  team.add  name=Anna',
+		);
+		expect(formatActivity([])).toBe('no activity');
 	});
 });

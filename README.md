@@ -112,6 +112,20 @@ With the plain link, the browser generates its own key and the reviewer types a 
 type any name. A personal link carries a key you issued for a name, from any device that opens
 it, until you revoke it. Either way a key edits and deletes only its own comments.
 
+### Team
+
+```bash
+mock team add Anna                   # a one-time invite: Anna opens it, or pastes it in mock login
+mock team                            # the team and the devices of each member
+mock team link                       # an invite for another device of your own
+mock team rm Anna                    # her keys stop working, her comments stay
+mock log page.html                   # who did what on this mock
+```
+
+Members comment with their name verified on every mock and can mark a thread "team only", hidden
+from guests and from the plain link. They use the API and the CLI like the owner, except for the
+team, purges and migrations.
+
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
 fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
 work on `/_api/mocks/<id>`. Under it, `comments` (`GET`, and `DELETE` on one) and `reviewers`
@@ -128,8 +142,8 @@ make logs       # live logs of the deployed Worker
 
 ## Status
 
-In daily use by its author to share design concepts with clients and colleagues. Single user by
-design: one token, no accounts.
+In daily use by its author to share design concepts with clients and colleagues. Built for a
+small team: one owner token, a key per member device, no accounts.
 
 A direction is under evaluation: from a sharing tool for one person to a review loop a small team
 uses with its clients, for any HTML an agent writes. It is described, with its open decisions, in

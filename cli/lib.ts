@@ -107,3 +107,38 @@ function byline(c: Comment): string {
 	const who = c.author.verified ? `${c.author.name} (verified)` : c.author.name;
 	return `**${who}**, ${formatDate(c.createdAt)}`;
 }
+
+/** The code of a one-time invite, from the link or the bare code, with the link's origin. */
+export function parseInvite(text: string): { code: string; origin: string | null } | null {
+	const value = text.trim();
+	if (/^[0-9A-Za-z]{22}$/.test(value)) return { code: value, origin: null };
+	const match = /^(https?:\/\/[^/#?]+)\/[^#]*#i=([0-9A-Za-z]{22})$/.exec(value);
+	return match ? { code: match[2], origin: match[1] } : null;
+}
+
+/** One entry of the activity log as the API returns it. */
+export interface Activity {
+	at: string;
+	actor: string;
+	action: string;
+	mock_id: string | null;
+	detail: Record<string, unknown> | null;
+}
+
+// One line per entry, oldest at the bottom like the API's order: when, who, what, on which mock.
+/** The activity log as plain lines. */
+export function formatActivity(entries: Activity[]): string {
+	if (entries.length === 0) return 'no activity';
+	return entries
+		.map((e) => {
+			const detail = e.detail
+				? Object.entries(e.detail)
+						.map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+						.join(' ')
+				: '';
+			return [formatDate(e.at), e.actor, e.action, e.mock_id ?? '', detail]
+				.filter(Boolean)
+				.join('  ');
+		})
+		.join('\n');
+}

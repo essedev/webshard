@@ -115,6 +115,20 @@ scrivere qualunque nome. Un link personale porta una chiave che hai emesso tu pe
 qualunque dispositivo lo apra, finché non la revochi. In entrambi i casi una chiave modifica e
 cancella solo i propri commenti.
 
+### Team
+
+```bash
+mock team add Anna                   # a one-time invite: Anna opens it, or pastes it in mock login
+mock team                            # the team and the devices of each member
+mock team link                       # an invite for another device of your own
+mock team rm Anna                    # her keys stop working, her comments stay
+mock log page.html                   # who did what on this mock
+```
+
+I membri commentano con il nome verificato su ogni mock e possono segnare un thread "solo team",
+nascosto agli ospiti e al link normale. Usano l'API e la CLI come l'owner, tranne per il team,
+le eliminazioni definitive e le migrazioni.
+
 L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
 multipart `file:<path>`, più `entry`, `label` e `ttl` facoltativi; `GET`, `PATCH` e `DELETE`
 lavorano su `/_api/mocks/<id>`. Sotto, `comments` (`GET`, e `DELETE` su uno) e `reviewers`
@@ -132,7 +146,8 @@ make logs       # live logs of the deployed Worker
 ## Stato
 
 Usato ogni giorno dal suo autore per condividere concept di design con clienti e colleghi.
-Pensato per un utente solo: un token, nessun account.
+Pensato per un piccolo team: un token dell'owner, una chiave per ogni dispositivo dei membri,
+nessun account.
 
 C'è una direzione in valutazione: da strumento di condivisione per una persona a giro di review
 che un piccolo team usa con i suoi clienti, per qualunque HTML scritto da un agent. È descritta,

@@ -12,10 +12,12 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
 - `src/index.ts`: dispatch by host (app origin or a mock's subdomain, `src/origins.ts`).
 - `src/serve.ts`: the review page on the app origin, the mock's files with `frame.js` appended on
   its subdomain.
-- `src/api.ts`: `/_api/mocks` behind a bearer token (POST, PUT, PATCH, DELETE).
+- `src/api.ts`: `/_api` behind the owner's token or a member's key: mocks, team, activity.
 - `src/mocks.ts`: the R2 layout (one folder per version), ids, path validation, content types.
 - `src/review.ts` and `src/comments.ts`: the public `/_c/` routes and the D1 side of comments
   and personal links (`migrations/`, `docs/DATABASE_SCHEMA.md`).
+- `src/team.ts`: members, their keys, one-time invites, the activity log; `src/crypto.ts`: key
+  digests.
 - `src/http.ts`: public headers, the one 404, JSON errors.
 - `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);
   `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by

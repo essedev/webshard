@@ -40,7 +40,7 @@ resolves, and a size one person can read in an hour.
    origin; anchoring runs in a script inside the frame, the bar and the keys outside it, under a
    strict Content Security Policy. It comes first because it moves where the keys live, and
    everything after builds on that. Absolute paths stay unsupported: the id has to be in the path.
-2. **Team and roles.** Owner, members and guests. A member has one key for the CLI and the
+2. **Team and roles** (built). Owner, members and guests. A member has one key for the CLI and the
    browser, valid on every mock; a guest keeps today's personal link, tied to one mock.
    `mock team add|rm|ls`, and an activity log of pushes, invites, revocations and removals with
    their author.

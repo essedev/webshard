@@ -1,0 +1,210 @@
+import { SELF, env } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { newId } from '../src/mocks';
+
+const BASE = 'https://mock.esse.dev';
+const OWNER = 'test-token';
+
+type Comment = {
+	id: string;
+	body: string;
+	mine: boolean;
+	teamOnly: boolean;
+	author: { name: string; verified: boolean; role: string | null };
+};
+
+function api(method: string, path: string, token = OWNER, body?: object) {
+	return SELF.fetch(`${BASE}/_api${path}`, {
+		method,
+		headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+}
+
+async function createMock(token = OWNER) {
+	const f = new FormData();
+	f.append('file:index.html', new Blob(['<h1>hi</h1>']), 'index.html');
+	const res = await SELF.fetch(`${BASE}/_api/mocks`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${token}` },
+		body: f,
+	});
+	expect(res.status).toBe(201);
+	return ((await res.json()) as { id: string }).id;
+}
+
+function joinWith(code: string, device = 'browser', replace?: string) {
+	return SELF.fetch(`${BASE}/_c/join`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ code, device, replace }),
+	});
+}
+
+// A new member and the key of one of their devices.
+async function member(name = `M${newId().slice(0, 8)}`) {
+	const res = await api('POST', '/team', OWNER, { name });
+	expect(res.status).toBe(201);
+	const added = (await res.json()) as { member: { id: string }; url: string; code: string };
+	expect(added.url).toBe(`${BASE}/_app/#i=${added.code}`);
+	const joined = (await (await joinWith(added.code)).json()) as { key: string };
+	return { id: added.member.id, name, key: joined.key };
+}
+
+function comments(method: string, id: string, rest: string, key?: string, body?: object) {
+	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+	if (key) headers['X-Mockbox-Key'] = key;
+	return SELF.fetch(`${BASE}/_c/${id}/comments${rest}`, {
+		method,
+		headers,
+		body: body ? JSON.stringify(body) : undefined,
+	});
+}
+
+const draft = (extra: object = {}) => ({
+	version: 1,
+	page: 'index.html',
+	anchor: { selector: 'h1' },
+	body: 'Bigger',
+	name: 'Someone',
+	...extra,
+});
+
+describe('invites', () => {
+	it('hand out a key once, and only within their week', async () => {
+		const res = await api('POST', '/team', OWNER, { name: 'Anna' + newId().slice(0, 4) });
+		const { code } = (await res.json()) as { code: string };
+		const first = await joinWith(code);
+		expect(first.status).toBe(201);
+		expect((await joinWith(code)).status).toBe(403);
+
+		const m = await member();
+		const again = (await (await api('POST', `/team/${m.id}/invites`)).json()) as { code: string };
+		await env.DB.prepare(
+			"UPDATE invites SET expires_at = '2000-01-01T00:00:00.000Z' WHERE used_at IS NULL",
+		).run();
+		expect((await joinWith(again.code)).status).toBe(403);
+		expect((await joinWith('short')).status).toBe(400);
+	});
+
+	it('revoke the key a browser held when it joins again', async () => {
+		const m = await member();
+		const invite = (await (await api('POST', `/team/${m.id}/invites`)).json()) as { code: string };
+		const second = (await (await joinWith(invite.code, 'browser', m.key)).json()) as {
+			key: string;
+		};
+		expect((await api('GET', '/mocks', m.key)).status).toBe(401);
+		expect((await api('GET', '/mocks', second.key)).status).toBe(200);
+	});
+});
+
+describe('roles', () => {
+	it('let members work on mocks and keep the team and purges to the owner', async () => {
+		const m = await member();
+		const id = await createMock(m.key);
+		expect((await api('PATCH', `/mocks/${id}`, m.key, { label: 'x' })).status).toBe(200);
+		expect((await api('POST', `/mocks/${id}/reviewers`, m.key, { name: 'Guest' })).status).toBe(
+			201,
+		);
+		expect((await api('DELETE', `/mocks/${id}?purge=1`, m.key)).status).toBe(403);
+		expect((await api('POST', '/team', m.key, { name: 'Nope' })).status).toBe(403);
+		expect((await api('DELETE', `/team/${m.id}`, m.key)).status).toBe(403);
+		expect((await api('POST', '/migrate-versions', m.key)).status).toBe(403);
+		expect((await api('GET', '/team', m.key)).status).toBe(200);
+		expect((await api('GET', '/mocks', 'x'.repeat(44))).status).toBe(401);
+	});
+
+	it('give the owner a name of their own through an invite for themselves', async () => {
+		const res = await api('POST', '/team/me/invites', OWNER, { name: 'Simone' });
+		expect(res.status).toBe(201);
+		const { code } = (await res.json()) as { code: string };
+		const { key, member: who } = (await (await joinWith(code, 'cli')).json()) as {
+			key: string;
+			member: { name: string; role: string };
+		};
+		expect(who).toEqual({ name: 'Simone', role: 'owner' });
+		const id = await createMock(key);
+		expect((await api('DELETE', `/mocks/${id}?purge=1`, key)).status).toBe(204);
+		const again = await api('POST', '/team/me/invites', OWNER, { name: 'Other' });
+		expect(again.status).toBe(201);
+		const team = (await (await api('GET', '/team')).json()) as { members: { role: string }[] };
+		expect(team.members.filter((x) => x.role === 'owner')).toHaveLength(1);
+	});
+
+	it('stop a removed member at once and keep their comments', async () => {
+		const m = await member();
+		const id = await createMock();
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		expect((await comments('POST', id, '', m.key, draft())).status).toBe(201);
+		expect((await api('DELETE', `/team/${m.id}`)).status).toBe(200);
+		expect((await api('GET', '/mocks', m.key)).status).toBe(401);
+		expect((await comments('POST', id, '', m.key, draft())).status).toBe(403);
+		const list = (await (await comments('GET', id, '')).json()) as { comments: Comment[] };
+		expect(list.comments).toHaveLength(1);
+	});
+});
+
+describe('member comments', () => {
+	it('are verified and editable from any device of the member', async () => {
+		const m = await member('Carla' + newId().slice(0, 4));
+		const id = await createMock();
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		const c = (await (await comments('POST', id, '', m.key, draft())).json()) as Comment;
+		expect(c.author).toEqual({ name: m.name, verified: true, role: 'member' });
+
+		const invite = (await (await api('POST', `/team/${m.id}/invites`)).json()) as { code: string };
+		const other = ((await (await joinWith(invite.code, 'cli')).json()) as { key: string }).key;
+		const edited = await comments('PATCH', id, `/${c.id}`, other, { body: 'From the laptop' });
+		expect(((await edited.json()) as Comment).body).toBe('From the laptop');
+		const me = (await (await comments('GET', id, '', other)).json()) as { me: unknown };
+		expect(me.me).toEqual({ name: m.name, verified: true, role: 'member', team: true });
+	});
+
+	it('keep team-only threads away from guests and plain links', async () => {
+		const m = await member();
+		const id = await createMock();
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		const browser = newId();
+		const hidden = (await (
+			await comments('POST', id, '', m.key, draft({ teamOnly: true }))
+		).json()) as Comment;
+		expect(hidden.teamOnly).toBe(true);
+		const reply = (await (
+			await comments('POST', id, '', m.key, { parent: hidden.id, body: 'Agreed' })
+		).json()) as Comment;
+		expect(reply.teamOnly).toBe(true);
+
+		const seen = (await (await comments('GET', id, '', browser)).json()) as { comments: Comment[] };
+		expect(seen.comments).toEqual([]);
+		expect(
+			(await comments('POST', id, '', browser, { parent: hidden.id, body: 'x', name: 'B' })).status,
+		).toBe(400);
+		expect((await comments('PATCH', id, `/${hidden.id}`, browser, { resolved: true })).status).toBe(
+			404,
+		);
+		expect((await comments('POST', id, '', browser, draft({ teamOnly: true }))).status).toBe(403);
+
+		const owner = (await (await api('GET', `/mocks/${id}/comments`)).json()) as {
+			comments: Comment[];
+		};
+		expect(owner.comments.map((c) => c.id)).toEqual([hidden.id, reply.id]);
+	});
+});
+
+describe('activity', () => {
+	it('logs who did what, newest first, per mock', async () => {
+		const m = await member('Dario' + newId().slice(0, 4));
+		const id = await createMock(m.key);
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		await api('DELETE', `/mocks/${id}`, m.key);
+		const res = await api('GET', `/activity?mock=${id}`, m.key);
+		const { activity } = (await res.json()) as {
+			activity: { actor: string; action: string; detail: Record<string, unknown> | null }[];
+		};
+		expect(activity.map((a) => a.action)).toEqual(['mock.remove', 'mock.update', 'mock.create']);
+		expect(activity[0].actor).toBe(m.name);
+		expect(activity[1].actor).not.toBe(m.name);
+		expect(activity[2].actor).toBe(m.name);
+		expect(activity[1].detail).toEqual({ comments: true });
+	});
+});

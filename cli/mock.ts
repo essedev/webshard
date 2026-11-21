@@ -7,15 +7,22 @@ import { chmod, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { type Comment, formatComments, formatDate, localRefs, parseDuration } from './lib.ts';
+import {
+	type Activity,
+	type Comment,
+	formatActivity,
+	formatComments,
+	formatDate,
+	localRefs,
+	parseDuration,
+	parseInvite,
+} from './lib.ts';
 
 const CONFIG_DIR = join(homedir(), '.config', 'mockbox');
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
 // The --with paths of each pushed file, so the next push of the same file brings them again.
 const WITH_FILE = join(CONFIG_DIR, 'with.json');
-// The key of the owner's personal link for each mock, so `mock open` reuses the same identity.
-const KEYS_FILE = join(CONFIG_DIR, 'keys.json');
 const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 
 const HELP = `mock - HTML mocks on mockbox
@@ -34,11 +41,16 @@ const HELP = `mock - HTML mocks on mockbox
   mock restore <id|path>          Serves a removed mock again
   mock comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
   mock comments <id|path> on|off  Turns the comments overlay on or off
-  mock invite <id|path> <name>    A personal link: comments under that name, verified
+  mock invite <id|path> <name>    A guest's personal link: comments under that name, verified
   mock reviewers <id|path>        Who has a personal link, revoked ones included
   mock revoke <id|path> <name>    Stops the personal link of that name from writing
-  mock open <id|path>             Opens the mock in the browser with your own personal link
-  mock login [--url https://host]  Saves the server and its token (token read from stdin)
+  mock open <id|path>             Opens the mock in the browser as yourself, a member of the team
+  mock team [ls]                  The team, with the devices of each member
+  mock team add <name>            Adds a member and prints their one-time invite (owner)
+  mock team link [<name>]         Another one-time invite, for a member or for yourself
+  mock team rm <name>             Removes a member: their keys stop, their comments stay (owner)
+  mock log [<id|path>] [--limit n] Who did what, newest first
+  mock login [--url https://host]  Saves the server and the token, or a team invite (from stdin)
 
 Config: MOCKBOX_URL and MOCKBOX_TOKEN, or ${CONFIG_FILE}.`;
 
@@ -348,22 +360,72 @@ async function revoke(target: string, name: string) {
 	console.log(`the link of "${name}" can no longer write; its comments stay`);
 }
 
-// The owner's link is issued once per mock and kept in KEYS_FILE: the server has only its
-// digest, so losing the file means a new owner identity, not a lost mock.
+// The browser gets its member key through a one-time invite in the link: the review page uses it
+// and swaps out the key that browser held before, so opening again leaves nothing behind. The
+// owner's first invite also gives them a member record, named after git's user.name.
 async function open(target: string) {
 	const id = await resolveId(target);
-	const keys = await readJsonFile<Record<string, string>>(KEYS_FILE, {});
 	const mock = (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
-	let key = keys[id];
-	if (!key) {
-		const res = await api('POST', `/mocks/${id}/reviewers`, { name: ownerName(), role: 'owner' });
-		key = new URL(((await res.json()) as { url: string }).url).hash.replace(/^#r=/, '');
-		keys[id] = key;
-		await writePrivate(KEYS_FILE, keys);
-	}
-	const url = `${mock.url}#r=${key}`;
+	const res = await api('POST', '/team/me/invites', { name: ownerName() });
+	const { code } = (await res.json()) as { code: string };
+	const url = `${mock.url}#i=${code}`;
 	if (process.platform === 'darwin') execFileSync('open', [url]);
 	else console.log(url);
+}
+
+interface Member {
+	id: string;
+	name: string;
+	role: 'owner' | 'member';
+	created_at: string;
+	devices: number;
+}
+
+async function team(sub: string | undefined, name: string | undefined, noCopy: boolean) {
+	const members = async () =>
+		((await (await api('GET', '/team')).json()) as { members: Member[] }).members;
+	const byName = async (n: string) => {
+		const found = (await members()).find((m) => m.name.toLowerCase() === n.toLowerCase());
+		if (!found) throw new Error(`no member named "${n}"`);
+		return found;
+	};
+	const printInvite = (who: string, invite: { url: string; expiresAt: string }) => {
+		console.log(
+			`${invite.url}\n  one-time invite for ${who}, valid until ${formatDate(invite.expiresAt)}:` +
+				` open it in a browser, or paste it into "mock login"`,
+		);
+		if (!noCopy && copy(invite.url)) console.log('  link copied');
+	};
+
+	if (sub === undefined || sub === 'ls') {
+		const list = await members();
+		if (list.length === 0) return console.log('no members yet: "mock team add <name>"');
+		return console.log(
+			list
+				.map(
+					(m) =>
+						`${m.name}${m.role === 'owner' ? ' (owner)' : ''}  ${m.devices} device` +
+						`${m.devices === 1 ? '' : 's'}, since ${formatDate(m.created_at)}`,
+				)
+				.join('\n'),
+		);
+	}
+	if (sub === 'add') {
+		if (!name) throw new Error('usage: mock team add <name>');
+		const res = await api('POST', '/team', { name });
+		return printInvite(name, (await res.json()) as { url: string; expiresAt: string });
+	}
+	if (sub === 'link') {
+		const target = name ? (await byName(name)).id : 'me';
+		const res = await api('POST', `/team/${target}/invites`, { name: ownerName() });
+		return printInvite(name ?? 'you', (await res.json()) as { url: string; expiresAt: string });
+	}
+	if (sub === 'rm') {
+		if (!name) throw new Error('usage: mock team rm <name>');
+		await api('DELETE', `/team/${(await byName(name)).id}`);
+		return console.log(`${name} is out of the team: their keys stop, their comments stay`);
+	}
+	throw new Error('usage: mock team [ls | add <name> | link [<name>] | rm <name>]');
 }
 
 function ownerName(): string {
@@ -383,17 +445,34 @@ function ownerName(): string {
 // has no default host, so a token is never sent to a server nobody chose.
 async function login(given: string | undefined) {
 	const saved = await readJsonFile<{ url?: string }>(CONFIG_FILE, {});
-	const url = (given ?? process.env.MOCKBOX_URL ?? saved.url)?.replace(/\/$/, '');
-	if (!url) throw new Error('no server: run "mock login --url https://your-host"');
-	if (!/^https?:\/\//.test(url)) throw new Error(`not a URL: ${url}`);
-	if (process.stdin.isTTY) process.stderr.write('token, then Ctrl-D: ');
+	const url = (given ?? process.env.MOCKBOX_URL ?? saved.url)?.replace(/\/$/, '') ?? '';
+	if (url && !/^https?:\/\//.test(url)) throw new Error(`not a URL: ${url}`);
+	if (process.stdin.isTTY) process.stderr.write('token or invite link, then Ctrl-D: ');
 	const chunks: Buffer[] = [];
 	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-	const token = Buffer.concat(chunks).toString('utf8').trim();
+	let token = Buffer.concat(chunks).toString('utf8').trim();
 	if (!token) throw new Error('empty token');
-	await writePrivate(CONFIG_FILE, { url, token });
+
+	// An invite is exchanged for a key of this machine's own; the invite is then spent.
+	const invite = parseInvite(token);
+	let server = url;
+	if (!invite && !server) throw new Error('no server: run "mock login --url https://your-host"');
+	if (invite) {
+		if (invite.origin && given === undefined) server = invite.origin;
+		const res = await fetch(`${server}/_c/join`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ code: invite.code, device: 'cli' }),
+		});
+		const body = (await res.json()) as { key?: string; error?: string; member?: { name: string } };
+		if (!res.ok || !body.key) throw new Error(`invite not accepted: ${body.error ?? res.status}`);
+		token = body.key;
+		console.log(`joined as ${body.member?.name}`);
+	}
+	if (!server) throw new Error('no server: paste the whole invite link, or pass --url');
+	await writePrivate(CONFIG_FILE, { url: server, token });
 	await api('GET', '/mocks');
-	console.log(`saved in ${CONFIG_FILE}, ${url} accepts the token`);
+	console.log(`saved in ${CONFIG_FILE}, ${server} accepts the key`);
 }
 
 async function main() {
@@ -409,6 +488,7 @@ async function main() {
 			all: { type: 'boolean' },
 			purge: { type: 'boolean' },
 			comments: { type: 'boolean' },
+			limit: { type: 'string' },
 			help: { type: 'boolean', short: 'h' },
 		},
 	});
@@ -466,11 +546,6 @@ async function main() {
 				for (const [path, known] of Object.entries(registry))
 					if (known === id) delete registry[path];
 				await writePrivate(REGISTRY_FILE, registry);
-				const keys = await readJsonFile<Record<string, string>>(KEYS_FILE, {});
-				if (id in keys) {
-					delete keys[id];
-					await writePrivate(KEYS_FILE, keys);
-				}
 				return console.log(`${id} deleted for good`);
 			}
 			return console.log(describe((await (await api('DELETE', `/mocks/${id}`)).json()) as Mock));
@@ -506,6 +581,18 @@ async function main() {
 		case 'open':
 			need(1);
 			return open(args[0]);
+		case 'team':
+			if (args.length > 2) throw new Error('usage: see "mock --help"');
+			return team(args[0], args[1], Boolean(values['no-copy']));
+		case 'log': {
+			if (args.length > 1) throw new Error('usage: see "mock --help"');
+			const query = new URLSearchParams({ limit: String(values.limit ?? 30) });
+			if (args[0]) query.set('mock', await resolveId(args[0]));
+			const { activity } = (await (await api('GET', `/activity?${query}`)).json()) as {
+				activity: Activity[];
+			};
+			return console.log(formatActivity(activity));
+		}
 		case 'login':
 			need(0);
 			return login(values.url as string | undefined);
