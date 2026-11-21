@@ -10,6 +10,8 @@ export interface Version {
 	entry: string;
 	files: string[];
 	createdAt: string;
+	// What the push changed, in the words of whoever pushed it (`mock push -m`).
+	message?: string;
 }
 
 /** The record of a mock: its versions, the last one being the one `/<id>/` serves. */

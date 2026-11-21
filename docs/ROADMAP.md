@@ -3,18 +3,21 @@
 ## Current state
 
 Deployed and in daily use: uploads of files and folders, a stable link across pushes, expiry,
-soft delete and purge, extra files with `--with`. Built, not yet deployed: versions, comments
-with personal links and one-level threads, isolated origins.
+soft delete and purge, extra files with `--with`. Built, not yet deployed: everything below,
+from versions and comments to the five milestones of the review loop.
 
 ## Next
 
-- [ ] Deploy versions and comments: create the D1 database, `make deploy`, then
+- [ ] Choose the product's name and domain, a zone that hosts nothing else.
+- [ ] Deploy: set the domain and the D1 id in `wrangler.jsonc` (`make deploy` refuses the
+      examples), add the proxied wildcard DNS record, `make deploy`, then
       `POST /_api/migrate-versions` once and drop the endpoint in the next commit.
+- [ ] After the first real round with a client, decide what comes next from
+      [BACKLOG.md](BACKLOG.md).
 
-## Direction under evaluation: a review loop for any HTML
+## The review loop for any HTML
 
-Chosen on 2026-11-21: the milestones below are built in order and deployed together at the end,
-after the deploy of versions and comments above. It is the shape mockbox takes as it grows from a
+Chosen and built on 2026-11-21, all five milestones, to be deployed together. It is the shape mockbox takes as it grows from a
 single-user sharing tool into something a small team uses with its clients.
 
 The loop: an agent writes an HTML page (a prototype, a document, a demo without a backend), one
@@ -51,7 +54,7 @@ resolves, and a size one person can read in an hour.
 4. **Live updates** (built). One Durable Object per mock that only signals "something changed" over a
    hibernating WebSocket; browsers read the comments again. Data stays in D1 and permissions
    stay in the read. Reading again when the tab comes back to the foreground is the fallback.
-5. **Closing the loop with the agent.** Short stable comment numbers,
+5. **Closing the loop with the agent** (built). Short stable comment numbers,
    `mock push --resolves 1,2 -m "..."` that gives the version a message and resolves those
    comments with the version and a note, the Markdown export shaped around them, an agent skill
    with the whole cycle (it replaces the earlier idea of suggesting `mock push` from the skill

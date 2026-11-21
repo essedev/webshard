@@ -133,16 +133,29 @@ versions, link and guests, manages the team and reads the activity log. Dropping
 folder on it publishes a new mock, or a new version of the mock on screen. It signs in with a
 one-time invite: `mock team link` makes one for a device of yours.
 
+### With an agent
+
+`mock comments` prints the open threads as Markdown, numbered. The agent applies them, answers
+the ones it leaves out with `mock reply page.html 2 -m "..."`, and publishes the fix with
+`mock push page.html --resolves 1,3 -m "Bigger title, button CTA"`: those threads close with
+that version and that note, which their reviewers read on the page. The cycle is written for
+the agent in [skills/mockbox/SKILL.md](skills/mockbox/SKILL.md); for Claude Code, link it with
+`ln -s "$PWD/skills/mockbox" ~/.claude/skills/mockbox`.
+
+To hear about new comments elsewhere, set `WEBHOOK_URL` (and `WEBHOOK_SECRET` to sign the body,
+`X-Mockbox-Signature: sha256=<hmac>`) with `wrangler secret put`.
+
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
-fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
-work on `/_api/mocks/<id>`. Under it, `comments` (`GET`, and `DELETE` on one) and `reviewers`
-(`GET`, `POST {name}`, and `DELETE` on one to revoke). All of them want
-`Authorization: Bearer <token>`.
+fields `file:<path>`, plus optional `entry`, `label`, `ttl`, `message` and `resolves`
+(`1,3`); `GET`, `PATCH` and `DELETE` work on `/_api/mocks/<id>`. Under it, `comments` (`GET`,
+`DELETE` on one, `POST comments/<n>/replies`) and `reviewers` (`GET`, `POST {name}`, and
+`DELETE` on one to revoke). Next to them `team`, `activity` and `me`. All of them want
+`Authorization: Bearer <token>`, the owner's token or a member's key.
 
 ## Development
 
 ```bash
-make dev        # the Worker on :4630 with a local R2, token in .dev.vars
+make dev        # the Worker on :4630, mocks on <label>.localhost:4630, local R2 and D1
 make check      # format, prose language, typecheck, tests
 make logs       # live logs of the deployed Worker
 ```

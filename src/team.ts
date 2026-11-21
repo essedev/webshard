@@ -52,6 +52,19 @@ export async function ownerMember(db: D1Database): Promise<Member | null> {
 		.first<Member>();
 }
 
+// The owner holding only the token has no name: the first time they need one (an invite for a
+// device of theirs, a reply from the CLI) they get a member record named as they say.
+/** The owner's member record, made now if the owner has none. */
+export async function ensureOwnerMember(
+	db: D1Database,
+	actor: Actor,
+	name: unknown,
+): Promise<Member> {
+	if (actor.member) return actor.member;
+	if (actor.kind !== 'owner') throw new Forbidden('only the owner can do this');
+	return (await ownerMember(db)) ?? addMember(db, name ?? 'owner', 'owner');
+}
+
 /** The active members, oldest first, with how many devices each has. */
 export async function listMembers(db: D1Database) {
 	const { results } = await db

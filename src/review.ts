@@ -6,6 +6,8 @@ import { createComment, deleteComment, identify, listComments, updateComment } f
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
 import { getManifest, isLive, isValidId, latest } from './mocks';
 import { joinRoom, signal } from './live';
+import { origins } from './origins';
+import { notifyComment } from './webhook';
 import { join, log } from './team';
 
 /** The header carrying the caller's key: a personal link key or the browser's own. */
@@ -66,6 +68,12 @@ export async function handleReview(
 			if (request.method === 'POST') {
 				const comment = await createComment(env.DB, manifest, identity, await readJson(request));
 				signal(env, ctx, id);
+				notifyComment(
+					env,
+					ctx,
+					{ id, label: manifest.label, url: `${origins(env).app}/${id}/` },
+					comment,
+				);
 				return json(comment, 201);
 			}
 			return methodNotAllowed('GET, POST');

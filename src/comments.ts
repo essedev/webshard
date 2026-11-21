@@ -53,7 +53,11 @@ interface CommentRow {
 	member_role: 'owner' | 'member' | null;
 	team_only: number;
 	parent_id: string | null;
+	number: number | null;
 	resolved_at: string | null;
+	resolved_by: string | null;
+	resolved_version: number | null;
+	resolved_note: string | null;
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
@@ -64,6 +68,8 @@ interface CommentRow {
 /** A comment as callers see it: never the key hash, only whether the caller wrote it. */
 export interface CommentView {
 	id: string;
+	// The thread's number in its mock, stable for good: null on replies.
+	number: number | null;
 	parentId: string | null;
 	deleted: boolean;
 	version: number;
@@ -74,6 +80,8 @@ export interface CommentView {
 	mine: boolean;
 	teamOnly: boolean;
 	resolvedAt: string | null;
+	// Who resolved the thread and, when a pushed version did it, which one and with what note.
+	resolution: { by: string | null; version: number | null; note: string | null } | null;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -211,16 +219,25 @@ export async function createComment(
 		member_role: author.kind === 'member' ? author.member.role : null,
 		team_only: place.teamOnly ? 1 : 0,
 		parent_id: place.parent,
+		number: null,
 		resolved_at: null,
+		resolved_by: null,
+		resolved_version: null,
+		resolved_note: null,
 		created_at: now,
 		updated_at: now,
 		deleted_at: null,
 	};
-	await db
+	// A thread takes the next number of its mock in the same statement that inserts it: D1 runs
+	// one statement at a time, so two threads cannot get the same number.
+	const inserted = await db
 		.prepare(
 			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
-			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at, number)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+			   CASE WHEN ?12 IS NULL THEN
+			     (SELECT COALESCE(MAX(number), 0) + 1 FROM comments WHERE mock_id = ?2) END)
+			 RETURNING number`,
 		)
 		.bind(
 			row.id,
@@ -238,7 +255,8 @@ export async function createComment(
 			row.created_at,
 			row.updated_at,
 		)
-		.run();
+		.first<{ number: number | null }>();
+	row.number = inserted?.number ?? null;
 	return toView(row, author);
 }
 
@@ -265,11 +283,30 @@ export async function updateComment(
 	if ('resolved' in input) {
 		if (typeof input.resolved !== 'boolean') throw new BadRequest('resolved must be a boolean');
 		if (row.parent_id) throw new BadRequest('only the first comment of a thread is resolved');
-		row.resolved_at = input.resolved ? (row.resolved_at ?? now) : null;
+		if (input.resolved && !row.resolved_at) {
+			row.resolved_at = now;
+			row.resolved_by = nameOf(author, input.name);
+		} else if (!input.resolved) {
+			row.resolved_at = null;
+			row.resolved_by = null;
+			row.resolved_version = null;
+			row.resolved_note = null;
+		}
 	}
 	await db
-		.prepare('UPDATE comments SET body = ?, resolved_at = ?, updated_at = ? WHERE id = ?')
-		.bind(row.body, row.resolved_at, row.updated_at, row.id)
+		.prepare(
+			`UPDATE comments SET body = ?, resolved_at = ?, resolved_by = ?, resolved_version = ?,
+			 resolved_note = ?, updated_at = ? WHERE id = ?`,
+		)
+		.bind(
+			row.body,
+			row.resolved_at,
+			row.resolved_by,
+			row.resolved_version,
+			row.resolved_note,
+			row.updated_at,
+			row.id,
+		)
 		.run();
 	return toView(row, author);
 }
@@ -375,6 +412,66 @@ export async function purgeComments(db: D1Database, mockId: string): Promise<voi
 	]);
 }
 
+// The name a resolution is recorded under: the verified one, or the one a browser user gave.
+function nameOf(identity: Identity, given: unknown): string | null {
+	if (identity.kind === 'member') return identity.member.name;
+	if (identity.kind === 'reviewer') return identity.reviewer.name;
+	return typeof given === 'string' && given.trim() ? given.trim().slice(0, MAX_NAME) : null;
+}
+
+/** The thread numbers among `numbers` that the mock does not have, open or resolved. */
+export async function missingThreads(
+	db: D1Database,
+	mockId: string,
+	numbers: number[],
+): Promise<number[]> {
+	if (numbers.length === 0) return [];
+	const { results } = await db
+		.prepare(
+			`SELECT number FROM comments WHERE mock_id = ? AND parent_id IS NULL
+			 AND number IN (${numbers.map(() => '?').join(', ')})`,
+		)
+		.bind(mockId, ...numbers)
+		.all<{ number: number }>();
+	const found = new Set(results.map((r) => r.number));
+	return numbers.filter((n) => !found.has(n));
+}
+
+/** Resolves the threads with these numbers as done in a pushed version, with its note. */
+export async function resolveInVersion(
+	db: D1Database,
+	mockId: string,
+	numbers: number[],
+	resolution: { by: string; version: number; note: string | null },
+): Promise<void> {
+	if (numbers.length === 0) return;
+	const now = new Date().toISOString();
+	await db
+		.prepare(
+			`UPDATE comments SET resolved_at = ?, resolved_by = ?, resolved_version = ?,
+			 resolved_note = ? WHERE mock_id = ? AND parent_id IS NULL
+			 AND number IN (${numbers.map(() => '?').join(', ')})`,
+		)
+		.bind(now, resolution.by, resolution.version, resolution.note, mockId, ...numbers)
+		.run();
+}
+
+/** The id of the thread with this number, whoever may see it; null when the mock has none. */
+export async function threadByNumber(
+	db: D1Database,
+	mockId: string,
+	number: number,
+): Promise<string | null> {
+	const row = await db
+		.prepare(
+			`SELECT c.id FROM comments c WHERE c.mock_id = ? AND c.parent_id IS NULL AND c.number = ?
+			 AND ${VISIBLE}`,
+		)
+		.bind(mockId, number)
+		.first<{ id: string }>();
+	return row?.id ?? null;
+}
+
 function writer(identity: Identity) {
 	if (identity.kind === 'none' || identity.kind === 'all') {
 		throw new Forbidden('a key is needed to write');
@@ -420,6 +517,10 @@ function toView(row: CommentRow, identity: Identity): CommentView {
 				},
 		mine: !deleted && owns(row, identity),
 		teamOnly: row.team_only === 1,
+		number: row.number,
+		resolution: row.resolved_at
+			? { by: row.resolved_by, version: row.resolved_version, note: row.resolved_note }
+			: null,
 		resolvedAt: row.resolved_at,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,

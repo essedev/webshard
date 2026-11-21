@@ -40,6 +40,7 @@ describe('localRefs', () => {
 describe('formatComments', () => {
 	const base: Comment = {
 		id: 'a',
+		number: 2,
 		parentId: null,
 		deleted: false,
 		version: 2,
@@ -58,31 +59,47 @@ describe('formatComments', () => {
 	];
 
 	it('groups by page, newest version first, and hides resolved ones', () => {
-		expect(formatComments('https://h/x/', 2, comments)).toBe(
-			[
-				'# Comments on https://h/x/',
-				'',
-				'The link serves version 2.',
-				'',
-				'## about.html, version 2, the one the link serves',
-				'',
-				'- **Mario (verified)**, 2026-11-20 14:03',
-				'  > Typo',
-				'',
-				'## index.html, version 2, the one the link serves',
-				'',
-				'- **Mario (verified)**, 2026-11-20 14:03',
-				'  On: `main > h1` "Pricing"',
-				'  > Bigger',
-				'  > title',
-				'',
-				'## index.html, version 1',
-				'',
-				'- **Anna**, 2026-11-20 14:03',
-				'  On: `main > h1` "Pricing"',
-				'  > Bigger',
-				'  > title',
-			].join('\n'),
+		const text = formatComments('https://h/x/', 2, comments);
+		const lines = text.split('\n');
+		expect(lines.slice(0, 2)).toEqual(['# Comments on https://h/x/', '']);
+		expect(lines[2]).toContain('mock push <file> --resolves <n>');
+		expect(lines.slice(3)).toEqual([
+			'',
+			'## about.html, version 2, the one the link serves',
+			'',
+			'- **#2 Mario (verified)**, 2026-11-20 14:03',
+			'  > Typo',
+			'',
+			'## index.html, version 2, the one the link serves',
+			'',
+			'- **#2 Mario (verified)**, 2026-11-20 14:03',
+			'  On: `main > h1` "Pricing"',
+			'  > Bigger',
+			'  > title',
+			'',
+			'## index.html, version 1',
+			'',
+			'- **#2 Anna**, 2026-11-20 14:03',
+			'  On: `main > h1` "Pricing"',
+			'  > Bigger',
+			'  > title',
+		]);
+	});
+
+	it('marks team-only threads', () => {
+		expect(formatComments('u', 2, [{ ...base, teamOnly: true }])).toContain(
+			'- **#2 Mario (verified)**, 2026-11-20 14:03, team only',
+		);
+	});
+
+	it('says how a thread was resolved', () => {
+		const done: Comment = {
+			...base,
+			resolvedAt: '2026-11-20T15:00:00.000Z',
+			resolution: { by: 'Simone', version: 3, note: 'Bigger title' },
+		};
+		expect(formatComments('u', 3, [done], true)).toContain(
+			'- **#2 Mario (verified)**, 2026-11-20 14:03, resolved in version 3 by Simone: "Bigger title"',
 		);
 	});
 
@@ -96,6 +113,7 @@ describe('formatComments', () => {
 describe('formatComments with replies', () => {
 	const root: Comment = {
 		id: 'r',
+		number: 1,
 		parentId: null,
 		deleted: false,
 		version: 1,
@@ -109,6 +127,7 @@ describe('formatComments with replies', () => {
 	const reply: Comment = {
 		...root,
 		id: 'x',
+		number: null,
 		parentId: 'r',
 		body: 'Brand color',
 		author: { name: 'Mario', verified: true, role: 'reviewer' },
@@ -118,14 +137,14 @@ describe('formatComments with replies', () => {
 		const text = formatComments('u', 1, [root, reply]);
 		expect(text).toContain(
 			[
-				'- **Anna**, 2026-11-20 14:03',
+				'- **#1 Anna**, 2026-11-20 14:03',
 				'  > Why blue?',
 				'  - **Mario (verified)**, 2026-11-20 14:03',
 				'    > Brand color',
 			].join('\n'),
 		);
 		const gone = formatComments('u', 1, [{ ...root, deleted: true, body: '' }, reply]);
-		expect(gone).toContain('- *deleted comment*\n  - **Mario (verified)**');
+		expect(gone).toContain('- **#1** *deleted comment*\n  - **Mario (verified)**');
 	});
 
 	it('hides the replies of a resolved thread with it', () => {

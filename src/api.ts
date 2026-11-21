@@ -25,18 +25,25 @@ import { migrateToVersions } from './migrate';
 import { signal } from './live';
 import { origins } from './origins';
 import {
+	createComment,
 	createReviewer,
 	deleteComment,
 	listComments,
 	listReviewers,
+	missingThreads,
 	purgeComments,
+	resolveInVersion,
 	revokeReviewer,
+	threadByNumber,
 } from './comments';
+import { hashKey } from './crypto';
+import { notifyComment } from './webhook';
 import { BadRequest, Forbidden, json, methodNotAllowed, readJson, withErrors } from './http';
 import {
 	type Actor,
 	addMember,
 	createInvite,
+	ensureOwnerMember,
 	listActivity,
 	listMembers,
 	actorName,
@@ -49,6 +56,7 @@ import {
 const MIN_TTL = 60;
 const MAX_TTL = 5 * 365 * 24 * 3600;
 const MAX_LABEL = 200;
+const MAX_MESSAGE = 500;
 
 export async function isAuthorized(request: Request, token: string | undefined): Promise<boolean> {
 	if (!token) return false;
@@ -123,7 +131,7 @@ async function route(
 			}),
 		});
 	}
-	if (parts[1] !== 'mocks' || parts.length > 5) return json({ error: 'not found' }, 404);
+	if (parts[1] !== 'mocks' || parts.length > 6) return json({ error: 'not found' }, 404);
 	const bucket = env.MOCKS;
 
 	if (parts.length === 2) {
@@ -137,12 +145,21 @@ async function route(
 			});
 		}
 		if (request.method === 'POST') {
-			const { files, entry, label, ttl } = await readUpload(request);
+			const { files, entry, label, ttl, message, resolves } = await readUpload(request);
+			if (resolves.length > 0) throw new BadRequest('a new mock has no threads to resolve');
 			const now = new Date();
 			const m: Manifest = {
 				id: newId(),
 				label: label ?? '',
-				versions: [{ n: 1, entry, files: files.map((f) => f.path), createdAt: now.toISOString() }],
+				versions: [
+					{
+						n: 1,
+						entry,
+						files: files.map((f) => f.path),
+						createdAt: now.toISOString(),
+						...(message ? { message } : {}),
+					},
+				],
 				createdAt: now.toISOString(),
 				updatedAt: now.toISOString(),
 				expiresAt: ttl === undefined || ttl === null ? null : expiry(now, ttl),
@@ -159,7 +176,7 @@ async function route(
 	const current = isValidId(id) ? await getManifest(bucket, id) : null;
 	if (!current) return json({ error: 'not found' }, 404);
 	if (parts.length > 3) {
-		return routeReview(request, env, ctx, actor, current, parts[3], parts[4]);
+		return routeReview(request, env, ctx, actor, current, parts[3], parts[4], parts[5]);
 	}
 	const now = new Date();
 
@@ -170,12 +187,18 @@ async function route(
 		}
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
-			const { files, entry, label, ttl } = await readUpload(request);
+			const { files, entry, label, ttl, message, resolves } = await readUpload(request);
+			// Checked before anything is written: a typo in --resolves must not leave a version out.
+			const missing = await missingThreads(env.DB, current.id, resolves);
+			if (missing.length > 0) {
+				throw new BadRequest(`no thread numbered ${missing.join(', ')} on this mock`);
+			}
 			const version = {
 				n: latest(current).n + 1,
 				entry,
 				files: files.map((f) => f.path),
 				createdAt: now.toISOString(),
+				...(message ? { message } : {}),
 			};
 			const next: Manifest = {
 				...current,
@@ -185,7 +208,15 @@ async function route(
 				expiresAt: ttl === undefined ? current.expiresAt : ttl === null ? null : expiry(now, ttl),
 			};
 			await writeVersion(bucket, next, files);
-			await log(env.DB, actor, 'mock.push', current.id, { version: version.n });
+			await resolveInVersion(env.DB, current.id, resolves, {
+				by: actorName(actor),
+				version: version.n,
+				note: message ?? null,
+			});
+			await log(env.DB, actor, 'mock.push', current.id, {
+				version: version.n,
+				...(resolves.length > 0 ? { resolves } : {}),
+			});
 			// Pages open on the mock learn there is a newer version.
 			signal(env, ctx, current.id);
 			return json(view(next, app, now));
@@ -259,9 +290,15 @@ async function readUpload(request: Request) {
 		throw new BadRequest(`entry page is missing: ${String(entry)}`);
 	}
 	const ttlField = form.get('ttl');
+	const message = form.get('message');
+	if (message !== null && (typeof message !== 'string' || message.length > MAX_MESSAGE)) {
+		throw new BadRequest(`message must be text of at most ${MAX_MESSAGE} characters`);
+	}
 	return {
 		files,
 		entry,
+		message: message ? message.trim() : undefined,
+		resolves: parseNumbers(form.get('resolves')),
 		label: parseLabel(form.get('label') ?? undefined),
 		ttl: ttlField === null ? undefined : parseTtl(ttlField === 'none' ? null : Number(ttlField)),
 	};
@@ -278,7 +315,13 @@ async function routeReview(
 	m: Manifest,
 	resource: string,
 	item: string | undefined,
+	sub: string | undefined,
 ): Promise<Response> {
+	if (resource === 'comments' && sub === 'replies') {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		return replyByNumber(request, env, ctx, actor, m, item ?? '');
+	}
+	if (sub !== undefined) return json({ error: 'not found' }, 404);
 	if (resource === 'comments') {
 		if (item === undefined) {
 			if (request.method !== 'GET') return methodNotAllowed('GET');
@@ -314,6 +357,38 @@ async function routeReview(
 	return json({ error: 'not found' }, 404);
 }
 
+// The CLI answers a thread by its number, as the person behind the token or the key: the agent
+// that applies the feedback says why a comment was left out instead of leaving it unanswered.
+async function replyByNumber(
+	request: Request,
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	m: Manifest,
+	number: string,
+): Promise<Response> {
+	if (!/^[1-9]\d{0,8}$/.test(number)) return json({ error: 'not found' }, 404);
+	const thread = await threadByNumber(env.DB, m.id, Number(number));
+	if (!thread) return json({ error: `no thread numbered ${number}` }, 404);
+	const body = await readJson(request);
+	const member = await ensureOwnerMember(env.DB, actor, body.name);
+	const comment = await createComment(
+		env.DB,
+		m,
+		{ kind: 'member', keyHash: await hashKey(`member:${member.id}`), member },
+		{ parent: thread, body: body.body },
+	);
+	await log(env.DB, actor, 'comment.reply', m.id, { thread: Number(number) });
+	signal(env, ctx, m.id);
+	notifyComment(
+		env,
+		ctx,
+		{ id: m.id, label: m.label, url: `${origins(env).app}/${m.id}/` },
+		comment,
+	);
+	return json(comment, 201);
+}
+
 // The team: anyone on it reads the list; the owner adds, removes and invites. `me` is the caller:
 // a member asks for an invite for another device of their own, and the owner, the first time,
 // gets the member record that gives them a name in the browser.
@@ -339,12 +414,8 @@ async function routeTeam(
 		if (request.method !== 'POST') return methodNotAllowed('POST');
 		let memberId = item;
 		if (item === 'me') {
-			let me = actor.member;
-			if (!me) {
-				ownerOnly(actor);
-				const body = await readJson(request);
-				me = await addMember(env.DB, body.name ?? 'owner', 'owner');
-			}
+			const me =
+				actor.member ?? (await ensureOwnerMember(env.DB, actor, (await readJson(request)).name));
 			memberId = me.id;
 		} else ownerOnly(actor);
 		const target = (await listMembers(env.DB)).find((x) => x.id === memberId);
@@ -374,6 +445,15 @@ async function openThreads(db: D1Database, mockId?: string): Promise<Map<string,
 		.bind(...(mockId ? [mockId] : []))
 		.all<{ mock_id: string; n: number }>();
 	return new Map(results.map((r) => [r.mock_id, r.n]));
+}
+
+// `resolves` is a list of thread numbers, "1,2, 3".
+function parseNumbers(value: unknown): number[] {
+	if (value === null || value === undefined || value === '') return [];
+	if (typeof value !== 'string' || !/^\s*\d+(\s*,\s*\d+)*\s*$/.test(value)) {
+		throw new BadRequest('resolves must be thread numbers separated by commas');
+	}
+	return [...new Set(value.split(',').map((n) => Number(n.trim())))];
 }
 
 function parseLabel(value: unknown): string | undefined {

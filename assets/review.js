@@ -11,7 +11,9 @@
 	/**
 	 * @typedef {{ id: string, parentId: string | null, deleted: boolean, version: number,
 	 *   page: string, anchor: Anchor, body: string,
-	 *   author: Author, mine: boolean, teamOnly: boolean, resolvedAt: string | null, createdAt: string,
+	 *   author: Author, mine: boolean, teamOnly: boolean, number: number | null,
+	 *   resolution: { by: string | null, version: number | null, note: string | null } | null,
+	 *   resolvedAt: string | null, createdAt: string,
 	 *   updatedAt: string }} Comment
 	 */
 	/** @typedef {{ name: string, verified: true, role: string, team?: boolean } | { revoked: true } | null} Me */
@@ -260,10 +262,11 @@
 		position();
 	}
 
+	// The numbers the server gives threads: the same for everyone, and the ones the CLI uses.
 	function numbering() {
 		/** @type {Map<string, number>} */
 		const n = new Map();
-		data.comments.filter((c) => !c.parentId).forEach((c, i) => n.set(c.id, i + 1));
+		for (const c of data.comments) if (c.number) n.set(c.id, c.number);
 		return n;
 	}
 
@@ -747,7 +750,10 @@
 								onclick: () =>
 									run(async () => {
 										upsert(
-											await request('PATCH', `/${root.id}`, { resolved: root.resolvedAt === null }),
+											await request('PATCH', `/${root.id}`, {
+												resolved: root.resolvedAt === null,
+												name: load(NAME_KEY) ?? undefined,
+											}),
 										);
 									}),
 							},
@@ -763,6 +769,9 @@
 					'×',
 				),
 			),
+			root.resolution && (root.resolution.version || root.resolution.by)
+				? h('p', { class: 'resolution' }, T.resolvedHow(root.resolution))
+				: null,
 			h('div', { class: 'thread' }, ...messages.map(message)),
 			!revoked && replyNeedsName && !p.editing
 				? bind(
@@ -972,6 +981,10 @@
 			notFound: 'non trovato su questa versione',
 			confirmDelete: 'Eliminare il commento?',
 			teamOnly: 'Solo team',
+			/** @param {{ by: string | null, version: number | null, note: string | null }} r */
+			resolvedHow: (r) =>
+				`Risolto${r.version ? ` nella versione ${r.version}` : ''}${r.by ? ` da ${r.by}` : ''}` +
+				(r.note ? `: ${r.note}` : ''),
 			team: 'team',
 			/** @param {string} m */
 			joinError: (m) => `Invito non valido (${m}).`,
@@ -1021,6 +1034,10 @@
 			notFound: 'not found on this version',
 			confirmDelete: 'Delete the comment?',
 			teamOnly: 'Team only',
+			/** @param {{ by: string | null, version: number | null, note: string | null }} r */
+			resolvedHow: (r) =>
+				`Resolved${r.version ? ` in version ${r.version}` : ''}${r.by ? ` by ${r.by}` : ''}` +
+				(r.note ? `: ${r.note}` : ''),
 			team: 'team',
 			/** @param {string} m */
 			joinError: (m) => `Invite not accepted (${m}).`,

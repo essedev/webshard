@@ -28,11 +28,12 @@ const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 const HELP = `mock - HTML mocks on mockbox
 
   mock push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
-            [--comments]
+            [--comments] [-m "what changed"] [--resolves 1,2]
       Uploads a mock as a new version and prints its link. A file already pushed goes back to
       the same link; --new gives it a fresh one. A single HTML file brings along the relative
       files it uses. --with adds files or folders the page loads from JavaScript; they are
-      remembered. --comments turns comments on.
+      remembered. --comments turns comments on. -m gives the version a message; --resolves
+      resolves those threads with the new version and that message.
   mock ls [--all]                 Live mocks (--all: also deleted and expired)
   mock info <id|path>             Details of one mock
   mock versions <id|path>         Every version pushed, each with its own link
@@ -41,6 +42,7 @@ const HELP = `mock - HTML mocks on mockbox
   mock restore <id|path>          Serves a removed mock again
   mock comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
   mock comments <id|path> on|off  Turns the comments overlay on or off
+  mock reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
   mock invite <id|path> <name>    A guest's personal link: comments under that name, verified
   mock reviewers <id|path>        Who has a personal link, revoked ones included
   mock revoke <id|path> <name>    Stops the personal link of that name from writing
@@ -60,7 +62,7 @@ interface Mock {
 	label: string;
 	comments: boolean;
 	version: number;
-	versions: { n: number; entry: string; files: string[]; createdAt: string }[];
+	versions: { n: number; entry: string; files: string[]; createdAt: string; message?: string }[];
 	files: string[];
 	createdAt: string;
 	updatedAt: string;
@@ -220,13 +222,18 @@ function commonDir(a: string, b: string): string {
 
 const toPosix = (p: string) => p.split(sep).join('/');
 
-async function upload(bundle: Bundle, opts: { ttl?: string; label?: string }) {
+async function upload(
+	bundle: Bundle,
+	opts: { ttl?: string; label?: string; message?: string; resolves?: string },
+) {
 	const form = new FormData();
 	for (const [path, full] of bundle.files) {
 		form.append(`file:${path}`, new Blob([await readFile(full)]), path);
 	}
 	form.append('entry', bundle.entry);
 	if (opts.label !== undefined) form.append('label', opts.label);
+	if (opts.message !== undefined) form.append('message', opts.message);
+	if (opts.resolves !== undefined) form.append('resolves', opts.resolves);
 	if (opts.ttl !== undefined) {
 		const seconds = parseDuration(opts.ttl);
 		form.append('ttl', seconds === null ? 'none' : String(seconds));
@@ -278,7 +285,12 @@ async function push(target: string, values: Record<string, unknown>) {
 		withs[key] = extra;
 		await writePrivate(WITH_FILE, withs);
 	}
-	const opts = { ttl: values.ttl as string | undefined, label: values.label as string | undefined };
+	const opts = {
+		ttl: values.ttl as string | undefined,
+		label: values.label as string | undefined,
+		message: values.message as string | undefined,
+		resolves: values.resolves as string | undefined,
+	};
 	const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
 	const known = values.new ? undefined : registry[key];
 
@@ -296,6 +308,7 @@ async function push(target: string, values: Record<string, unknown>) {
 	if (!mock) {
 		const home = homedir();
 		const label = opts.label ?? (isInside(home, key) ? `~/${relative(home, key)}` : key);
+		if (opts.resolves) throw new Error('--resolves needs a mock that already has threads');
 		mock = (await (
 			await api('POST', '/mocks', await upload(bundle, { ...opts, label }))
 		).json()) as Mock;
@@ -489,6 +502,8 @@ async function main() {
 			purge: { type: 'boolean' },
 			comments: { type: 'boolean' },
 			limit: { type: 'string' },
+			message: { type: 'string', short: 'm' },
+			resolves: { type: 'string' },
 			help: { type: 'boolean', short: 'h' },
 		},
 	});
@@ -526,7 +541,8 @@ async function main() {
 					.map(
 						(v) =>
 							`${m.url}@${v.n}/  ${formatDate(v.createdAt)}, ${v.files.length} files` +
-							(v.n === m.version ? ' (served at the link)' : ''),
+							(v.n === m.version ? ' (served at the link)' : '') +
+							(v.message ? `\n    ${v.message}` : ''),
 					)
 					.join('\n'),
 			);
@@ -581,6 +597,16 @@ async function main() {
 		case 'open':
 			need(1);
 			return open(args[0]);
+		case 'reply': {
+			need(2);
+			if (!values.message) throw new Error('usage: mock reply <id|path> <n> -m "..."');
+			const id = await resolveId(args[0]);
+			await api('POST', `/mocks/${id}/comments/${args[1]}/replies`, {
+				body: values.message,
+				name: ownerName(),
+			});
+			return console.log(`replied to #${args[1]}`);
+		}
 		case 'team':
 			if (args.length > 2) throw new Error('usage: see "mock --help"');
 			return team(args[0], args[1], Boolean(values['no-copy']));

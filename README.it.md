@@ -136,16 +136,29 @@ ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra 
 cartella pubblica un mock nuovo, o una nuova versione del mock aperto. Si entra con un invito
 monouso: `mock team link` ne crea uno per un tuo dispositivo.
 
+### Con un agent
+
+`mock comments` stampa i thread aperti in Markdown, numerati. L'agent li applica, risponde a
+quelli che lascia fuori con `mock reply page.html 2 -m "..."` e pubblica la correzione con
+`mock push page.html --resolves 1,3 -m "Titolo più grande, CTA a bottone"`: quei thread si
+chiudono con quella versione e quella nota, che chi li ha scritti legge sulla pagina. Il ciclo è
+scritto per l'agent in [skills/mockbox/SKILL.md](skills/mockbox/SKILL.md); per Claude Code
+collegalo con `ln -s "$PWD/skills/mockbox" ~/.claude/skills/mockbox`.
+
+Per sapere dei commenti nuovi altrove, imposta `WEBHOOK_URL` (e `WEBHOOK_SECRET` per firmare il
+corpo, `X-Mockbox-Signature: sha256=<hmac>`) con `wrangler secret put`.
+
 L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
-multipart `file:<path>`, più `entry`, `label` e `ttl` facoltativi; `GET`, `PATCH` e `DELETE`
-lavorano su `/_api/mocks/<id>`. Sotto, `comments` (`GET`, e `DELETE` su uno) e `reviewers`
-(`GET`, `POST {name}`, e `DELETE` su uno per revocarlo). Tutte vogliono
-`Authorization: Bearer <token>`.
+multipart `file:<path>`, più `entry`, `label`, `ttl`, `message` e `resolves` (`1,3`)
+facoltativi; `GET`, `PATCH` e `DELETE` lavorano su `/_api/mocks/<id>`. Sotto, `comments`
+(`GET`, `DELETE` su uno, `POST comments/<n>/replies`) e `reviewers` (`GET`, `POST {name}`, e
+`DELETE` su uno per revocarlo). Accanto, `team`, `activity` e `me`. Tutte vogliono
+`Authorization: Bearer <token>`, il token dell'owner o la chiave di un membro.
 
 ## Sviluppo
 
 ```bash
-make dev        # the Worker on :4630 with a local R2, token in .dev.vars
+make dev        # the Worker on :4630, mocks on <label>.localhost:4630, local R2 and D1
 make check      # format, prose language, typecheck, tests
 make logs       # live logs of the deployed Worker
 ```

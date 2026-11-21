@@ -41,6 +41,7 @@ export function formatDate(iso: string | null): string {
 /** A comment as `/_api/mocks/<id>/comments` returns it. */
 export interface Comment {
 	id: string;
+	number: number | null;
 	parentId: string | null;
 	deleted: boolean;
 	version: number;
@@ -49,6 +50,8 @@ export interface Comment {
 	body: string;
 	author: { name: string; verified: boolean; role: 'owner' | 'reviewer' | null };
 	resolvedAt: string | null;
+	teamOnly?: boolean;
+	resolution?: { by: string | null; version: number | null; note: string | null } | null;
 	createdAt: string;
 }
 
@@ -78,14 +81,25 @@ export function formatComments(
 		const [pb, vb] = b.split('\u0000');
 		return pa.localeCompare(pb) || Number(vb) - Number(va);
 	});
-	const out = [`# Comments on ${url}`, '', `The link serves version ${latest}.`];
+	const out = [
+		`# Comments on ${url}`,
+		'',
+		`The link serves version ${latest}. Threads are numbered: push the fix with` +
+			' `mock push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out with' +
+			' `mock reply <file> <n> -m "<why>"`.',
+	];
 	for (const key of keys) {
 		const [page, version] = key.split('\u0000');
 		const live = Number(version) === latest ? ', the one the link serves' : '';
 		out.push('', `## ${page}, version ${version}${live}`, '');
 		for (const c of groups.get(key)!) {
-			const state = c.resolvedAt ? ', resolved' : '';
-			out.push(c.deleted ? `- *deleted comment*${state}` : `- ${byline(c)}${state}`);
+			const state = (c.teamOnly ? ', team only' : '') + (c.resolvedAt ? `, ${resolved(c)}` : '');
+			const number = c.number ? `#${c.number} ` : '';
+			out.push(
+				c.deleted
+					? `- ${number ? `**${number.trim()}** ` : ''}*deleted comment*${state}`
+					: `- ${byline(c, number)}${state}`,
+			);
 			const target = [
 				c.anchor?.selector ? `\`${c.anchor.selector}\`` : '',
 				c.anchor?.text ? `"${c.anchor.text}"` : '',
@@ -103,9 +117,18 @@ export function formatComments(
 	return out.join('\n');
 }
 
-function byline(c: Comment): string {
+function byline(c: Comment, number = ''): string {
 	const who = c.author.verified ? `${c.author.name} (verified)` : c.author.name;
-	return `**${who}**, ${formatDate(c.createdAt)}`;
+	return `**${number}${who}**, ${formatDate(c.createdAt)}`;
+}
+
+function resolved(c: Comment): string {
+	const r = c.resolution;
+	if (!r) return 'resolved';
+	const parts = ['resolved'];
+	if (r.version) parts.push(`in version ${r.version}`);
+	if (r.by) parts.push(`by ${r.by}`);
+	return parts.join(' ') + (r.note ? `: "${r.note}"` : '');
 }
 
 /** The code of a one-time invite, from the link or the bare code, with the link's origin. */

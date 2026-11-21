@@ -73,26 +73,32 @@ their name.
 
 ## comments
 
-| Column            | Type    | Notes                                                       |
-| ----------------- | ------- | ----------------------------------------------------------- |
-| `id`              | TEXT    | primary key                                                 |
-| `mock_id`         | TEXT    | indexed with `created_at`                                   |
-| `version`         | INTEGER | the version of the mock the comment was written on          |
-| `page`            | TEXT    | a page of that version, `index.html` for example            |
-| `anchor`          | TEXT    | JSON from the overlay: selector, offset, text of the target |
-| `body`            | TEXT    | 1 to 4000 characters                                        |
-| `author_key_hash` | TEXT    | SHA-256 of the key that wrote it: only that key edits it    |
-| `author_name`     | TEXT    | the reviewer's name, or the one the browser user typed      |
-| `reviewer_id`     | TEXT    | set when written through a guest's personal link            |
-| `member_id`       | TEXT    | set when written by a member: any of their keys edits it    |
-| `team_only`       | INTEGER | 1: hidden from guests and plain links; replies inherit it   |
-| `parent_id`       | TEXT    | the comment a reply answers; one level, so never a reply    |
-| `resolved_at`     | TEXT    | anyone taking part can resolve or reopen                    |
-| `created_at`      | TEXT    |                                                             |
-| `updated_at`      | TEXT    | changes when the body does                                  |
-| `deleted_at`      | TEXT    | soft delete, by the author or by the owner                  |
+| Column             | Type    | Notes                                                                  |
+| ------------------ | ------- | ---------------------------------------------------------------------- |
+| `id`               | TEXT    | primary key                                                            |
+| `mock_id`          | TEXT    | indexed with `created_at`                                              |
+| `version`          | INTEGER | the version of the mock the comment was written on                     |
+| `page`             | TEXT    | a page of that version, `index.html` for example                       |
+| `anchor`           | TEXT    | JSON from the overlay: selector, offset, text of the target            |
+| `body`             | TEXT    | 1 to 4000 characters                                                   |
+| `author_key_hash`  | TEXT    | SHA-256 of the key that wrote it: only that key edits it               |
+| `author_name`      | TEXT    | the reviewer's name, or the one the browser user typed                 |
+| `reviewer_id`      | TEXT    | set when written through a guest's personal link                       |
+| `member_id`        | TEXT    | set when written by a member: any of their keys edits it               |
+| `team_only`        | INTEGER | 1: hidden from guests and plain links; replies inherit it              |
+| `parent_id`        | TEXT    | the comment a reply answers; one level, so never a reply               |
+| `number`           | INTEGER | the thread's number in its mock, from 1, never reused; null on replies |
+| `resolved_at`      | TEXT    | anyone taking part can resolve or reopen                               |
+| `resolved_by`      | TEXT    | the name of whoever resolved it                                        |
+| `resolved_version` | INTEGER | the version that resolved it (`mock push --resolves`)                  |
+| `resolved_note`    | TEXT    | that version's message; reopening clears the three                     |
+| `created_at`       | TEXT    |                                                                        |
+| `updated_at`       | TEXT    | changes when the body does                                             |
+| `deleted_at`       | TEXT    | soft delete, by the author or by the owner                             |
 
-A reply copies `version`, `page` and `anchor` from the comment it answers, and only the comment
+A thread takes `MAX(number) + 1` of its mock in the statement that inserts it, so two threads
+never share a number; a unique partial index on `(mock_id, number)` holds it. A reply copies
+`version`, `page` and `anchor` from the comment it answers, and only the comment
 that opens a thread is resolved. A deleted thread opener with live replies is still listed, as a
 placeholder without body or author.
 

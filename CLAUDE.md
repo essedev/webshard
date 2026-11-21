@@ -25,6 +25,8 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
   `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by
   `tsconfig.assets.json`; they talk only through `postMessage`.
 - `cli/mock.ts` and `cli/lib.ts`: the CLI; `lib.ts` stays free of filesystem access so it is testable.
+- `skills/mockbox/SKILL.md`: the review loop for an agent (push, read, apply, reply, resolve).
+- `src/webhook.ts`: new comments to `WEBHOOK_URL`; optional secrets are typed in `src/env.d.ts`.
 
 ## Commands
 

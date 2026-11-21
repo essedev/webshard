@@ -115,6 +115,13 @@ mockbox does not ask which, and serves and comments them the same way.
   that something moved, team-only threads included. Hibernation keeps the sockets open without
   keeping the object awake; a page whose socket drops retries, and reads again when its tab comes
   back to the foreground.
+- **The loop with the agent**: threads have numbers from the database, the same for everyone
+  and never reused, so "#3" means one thing in the review page, the export and the CLI.
+  `mock push --resolves 1,3 -m "..."` checks every number before writing anything, then writes
+  the version with its message and resolves those threads with it, so each one tells its
+  reviewers how it was closed. `mock reply <n>` answers a thread left out. The export is the
+  agent's input; the skill in `skills/mockbox/` is the cycle for it to follow. A webhook
+  (`WEBHOOK_URL`, signed with `WEBHOOK_SECRET`) gets every new comment.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
   2000 comments, bodies at most 4000 characters, anchors at most 2 KB.

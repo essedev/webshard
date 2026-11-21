@@ -41,8 +41,6 @@ A mock is any static HTML, and the three common kinds ask different things of co
   authenticate; if they need OAuth it costs a full authorization flow in front of the keys.
 - **Agents as labelled members**: a key of their own, shown as "agent of" a person in the review
   page and the activity log, revocable without touching the person's key.
-- **No comment without an outcome**: `mock reply <n> -m "..."`, so a comment the agent does not
-  apply gets the reason instead of silence.
 
 ## Housekeeping
 

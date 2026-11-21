@@ -45,5 +45,6 @@
 		"CONTENT_ORIGIN": "https://{label}.mockbox.example",
 	},
 	// Secret `UPLOAD_TOKEN` (wrangler secret put): the bearer token of the `/_api` routes.
+	// Optional secrets WEBHOOK_URL and WEBHOOK_SECRET: new comments are posted there (webhook.ts).
 	"dev": { "port": 4630 },
 }

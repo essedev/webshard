@@ -371,3 +371,11 @@ select {
 	margin-right: auto;
 	color: #6b6b75;
 }
+
+.resolution {
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: #e7f6ec;
+	color: #146c2e;
+}
