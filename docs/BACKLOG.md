@@ -15,6 +15,10 @@ A mock is any static HTML, and the three common kinds ask different things of co
   State that is not in the address, like an open dialog, is not restored.
 - **Fallback to the entry page**, as an option per mock: a demo that changes the address without
   reloading gives a 404 when reloaded on an inner screen.
+- **Absolute paths.** A build that loads `/assets/...` finds nothing, since the id must stay in
+  the path (milestone 1). A Service Worker on the mock's subdomain could add the prefix; whether
+  one registers inside a cross-site frame in every browser is to be checked first.
+- **Comments only from personal links**, as a switch per mock and off by default.
 - **Clean link**: the same mock without the bar and the comments, to present a demo or send a
   finished document.
 

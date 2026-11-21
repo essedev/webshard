@@ -13,9 +13,9 @@ with personal links and one-level threads.
 
 ## Direction under evaluation: a review loop for any HTML
 
-Not committed. It is the shape mockbox takes if it grows from a single-user sharing tool into
-something a small team uses with its clients. The milestones below start once the open decisions
-are settled.
+Chosen on 2026-11-21: the milestones below are built in order and deployed together at the end,
+after the deploy of versions and comments above. It is the shape mockbox takes as it grows from a
+single-user sharing tool into something a small team uses with its clients.
 
 The loop: an agent writes an HTML page (a prototype, a document, a demo without a backend), one
 command publishes it, colleagues and clients comment on the exact spot without creating an
@@ -34,11 +34,12 @@ resolves, and a size one person can read in an hour.
 ### Milestones, in order
 
 1. **Isolated origins.** The page with the bar and the comments stays on the main host; the mock
-   runs in an iframe on its own subdomain of a dedicated content domain, served from the root of
-   that subdomain. The two talk through `postMessage`, each checking the other's origin. Keys
-   move to the origin of the bar, which gets a strict Content Security Policy. It comes first
-   because it moves where the keys live, and everything after builds on that. It also lets a
-   build with absolute paths work unchanged.
+   runs in an iframe at `<label>.<domain>/<id>/`, one subdomain per mock. The label is random but
+   not secret: hostnames often travel in clear in DNS queries even where ECH hides them in TLS, so
+   the id stays in the path. The two sides talk through `postMessage`, each checking the other's
+   origin; anchoring runs in a script inside the frame, the bar and the keys outside it, under a
+   strict Content Security Policy. It comes first because it moves where the keys live, and
+   everything after builds on that. Absolute paths stay unsupported: the id has to be in the path.
 2. **Team and roles.** Owner, members and guests. A member has one key for the CLI and the
    browser, valid on every mock; a guest keeps today's personal link, tied to one mock.
    `mock team add|rm|ls`, and an activity log of pushes, invites, revocations and removals with
@@ -58,20 +59,23 @@ resolves, and a size one person can read in an hour.
 
 What comes after is in [BACKLOG.md](BACKLOG.md).
 
-### Open decisions
+### Decisions
 
-- **The content domain.** A domain of its own on Cloudflare, not a subdomain of one that hosts
-  other services: their cookies would reach every mock. Milestone 1 cannot start without it.
-- **The plain link becomes read-only.** Commenting would take a name someone assigned. It
-  removes the identity the browser generates, which is already built, and simplifies the app.
-- **Threads only the team sees.** Without them the team cannot review a mock before the client
-  does on the same link.
-- **One-time invites for members.** The key in the link is exchanged for one bound to that
+- **The domain.** One domain for the product, hosting nothing else and setting no cookies: the
+  bar at its apex, mocks one level below (`<label>.<domain>`), the only depth Universal SSL
+  covers for free; deeper names need the paid Advanced Certificate Manager. A Worker route
+  `*.<domain>/*` with a proxied wildcard DNS record; Custom Domains take no wildcards. The name
+  of the product, and so the domain, is open and needed only for the deploy: in code it is
+  configuration, and `<label>.localhost` in development.
+- **The plain link keeps commenting.** A personal link is an option for a verified name, never
+  the only way in; the identity the browser generates stays.
+- **Threads only the team sees**, so the team reviews a mock before the client does on the same
+  link.
+- **One-time invites for members**: the key in the link is exchanged for one bound to that
   browser. Not for guests, who must be able to reopen the same link from another device.
 
 ### To check in the Cloudflare docs first
 
-- Wildcard routes on Workers and the certificate that covers `*.<content-domain>`.
 - Durable Objects and WebSocket hibernation on the free plan.
 
 ### Out on purpose
