@@ -129,6 +129,13 @@ I membri commentano con il nome verificato su ogni mock e possono segnare un thr
 nascosto agli ospiti e al link normale. Usano l'API e la CLI come l'owner, tranne per il team,
 le eliminazioni definitive e le migrazioni.
 
+### Pagina di gestione
+
+`/_app/` sul tuo dominio elenca i mock con i thread aperti, mostra ognuno con versioni, link e
+ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra un file o una
+cartella pubblica un mock nuovo, o una nuova versione del mock aperto. Si entra con un invito
+monouso: `mock team link` ne crea uno per un tuo dispositivo.
+
 L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
 multipart `file:<path>`, più `entry`, `label` e `ttl` facoltativi; `GET`, `PATCH` e `DELETE`
 lavorano su `/_api/mocks/<id>`. Sotto, `comments` (`GET`, e `DELETE` su uno) e `reviewers`

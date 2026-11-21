@@ -126,6 +126,13 @@ Members comment with their name verified on every mock and can mark a thread "te
 from guests and from the plain link. They use the API and the CLI like the owner, except for the
 team, purges and migrations.
 
+### Management page
+
+`/_app/` on your domain lists the mocks with their open threads, shows each one with its
+versions, link and guests, manages the team and reads the activity log. Dropping a file or a
+folder on it publishes a new mock, or a new version of the mock on screen. It signs in with a
+one-time invite: `mock team link` makes one for a device of yours.
+
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
 fields `file:<path>`, plus optional `entry`, `label` and `ttl`; `GET`, `PATCH` and `DELETE`
 work on `/_api/mocks/<id>`. Under it, `comments` (`GET`, and `DELETE` on one) and `reviewers`

@@ -208,3 +208,35 @@ describe('activity', () => {
 		expect(activity[1].detail).toEqual({ comments: true });
 	});
 });
+
+describe('management page', () => {
+	it('is a page without data, under a strict policy, at /_app/ only', async () => {
+		const page = await SELF.fetch(`${BASE}/_app/`);
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain('<script src="/_c/app.js" defer></script>');
+		expect(page.headers.get('Content-Security-Policy')).toContain("script-src 'self'");
+		const bare = await SELF.fetch(`${BASE}/_app`, { redirect: 'manual' });
+		expect(bare.headers.get('Location')).toBe('/_app/');
+		expect((await SELF.fetch(`${BASE}/_app/x`)).status).toBe(404);
+		for (const name of ['app.js', 'app.css']) {
+			expect((await SELF.fetch(`${BASE}/_c/${name}`)).status, name).toBe(200);
+		}
+	});
+
+	it('gets who is signed in and the open threads of each mock', async () => {
+		const m = await member('Eva' + newId().slice(0, 4));
+		expect(await (await api('GET', '/me', m.key)).json()).toEqual({ name: m.name, role: 'member' });
+		const id = await createMock();
+		await api('PATCH', `/mocks/${id}`, OWNER, { comments: true });
+		const first = (await (await comments('POST', id, '', m.key, draft())).json()) as Comment;
+		await comments('POST', id, '', m.key, draft());
+		await comments('POST', id, '', m.key, { parent: first.id, body: 'reply' });
+		await comments('PATCH', id, `/${first.id}`, m.key, { resolved: true });
+		const one = (await (await api('GET', `/mocks/${id}`)).json()) as { open: number };
+		expect(one.open).toBe(1);
+		const all = (await (await api('GET', '/mocks')).json()) as {
+			mocks: { id: string; open: number }[];
+		};
+		expect(all.mocks.find((x) => x.id === id)?.open).toBe(1);
+	});
+});

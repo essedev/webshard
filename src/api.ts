@@ -38,6 +38,7 @@ import {
 	createInvite,
 	listActivity,
 	listMembers,
+	actorName,
 	log,
 	memberByKey,
 	ownerMember,
@@ -95,6 +96,10 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 		return json(await migrateToVersions(env.MOCKS));
 	}
 	if (parts[1] === 'team') return routeTeam(request, env, actor, parts[2], parts[3]);
+	if (parts[1] === 'me' && parts.length === 2) {
+		if (request.method !== 'GET') return methodNotAllowed('GET');
+		return json({ name: actorName(actor), role: actor.kind });
+	}
 	if (parts[1] === 'activity' && parts.length === 2) {
 		if (request.method !== 'GET') return methodNotAllowed('GET');
 		const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 500);
@@ -114,7 +119,10 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 			const all = url.searchParams.get('all') === '1';
 			const now = new Date();
 			const mocks = (await listManifests(bucket)).filter((m) => all || isLive(m, now));
-			return json({ mocks: mocks.map((m) => view(m, app, now)) });
+			const open = await openThreads(env.DB);
+			return json({
+				mocks: mocks.map((m) => ({ ...view(m, app, now), open: open.get(m.id) ?? 0 })),
+			});
 		}
 		if (request.method === 'POST') {
 			const { files, entry, label, ttl } = await readUpload(request);
@@ -142,8 +150,10 @@ async function route(request: Request, env: Env, url: URL, actor: Actor): Promis
 	const now = new Date();
 
 	switch (request.method) {
-		case 'GET':
-			return json(view(current, app, now));
+		case 'GET': {
+			const open = await openThreads(env.DB, current.id);
+			return json({ ...view(current, app, now), open: open.get(current.id) ?? 0 });
+		}
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
 			const { files, entry, label, ttl } = await readUpload(request);
@@ -331,6 +341,20 @@ async function routeTeam(
 	if (!removed) return json({ error: 'not found' }, 404);
 	await log(env.DB, actor, 'team.remove', null, { name: removed.name });
 	return json(removed);
+}
+
+// Threads still open, per mock: what the owner looks at first in the list. Team-only ones count:
+// only the team reads the API.
+async function openThreads(db: D1Database, mockId?: string): Promise<Map<string, number>> {
+	const { results } = await db
+		.prepare(
+			`SELECT mock_id, COUNT(*) AS n FROM comments WHERE parent_id IS NULL
+			 AND resolved_at IS NULL AND deleted_at IS NULL ${mockId ? 'AND mock_id = ?' : ''}
+			 GROUP BY mock_id`,
+		)
+		.bind(...(mockId ? [mockId] : []))
+		.all<{ mock_id: string; n: number }>();
+	return new Map(results.map((r) => [r.mock_id, r.n]));
 }
 
 function parseLabel(value: unknown): string | undefined {

@@ -19,6 +19,7 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
 - `src/team.ts`: members, their keys, one-time invites, the activity log; `src/crypto.ts`: key
   digests.
 - `src/http.ts`: public headers, the one 404, JSON errors.
+- `assets/app.js` and `app.css`: the management page at `/_app/`, on the same `/_api` as the CLI.
 - `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);
   `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by
   `tsconfig.assets.json`; they talk only through `postMessage`.

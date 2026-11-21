@@ -13,8 +13,8 @@ export const KEY_HEADER = 'X-Mockbox-Key';
 /** Handles every request under `/_c/`. */
 export async function handleReview(request: Request, env: Env, url: URL): Promise<Response> {
 	const [, , id = '', resource, commentId, ...extra] = url.pathname.split('/');
-	if ((id === 'review.js' || id === 'review.css') && resource === undefined) {
-		return serveAsset(request, env, id);
+	if (ASSETS.includes(id as Asset) && id !== 'frame.js' && resource === undefined) {
+		return serveAsset(request, env, id as Asset);
 	}
 	if (id === 'join' && resource === undefined) return joinTeam(request, env);
 	if (resource !== 'comments' || extra.length > 0 || commentId === '') return notFound();
@@ -91,12 +91,11 @@ async function joinTeam(request: Request, env: Env): Promise<Response> {
 	});
 }
 
+const ASSETS = ['review.js', 'review.css', 'app.js', 'app.css', 'frame.js'] as const;
+type Asset = (typeof ASSETS)[number];
+
 /** One of the files in `assets/`, with the public headers and revalidated on every load. */
-export async function serveAsset(
-	request: Request,
-	env: Env,
-	name: 'review.js' | 'review.css' | 'frame.js',
-): Promise<Response> {
+export async function serveAsset(request: Request, env: Env, name: Asset): Promise<Response> {
 	if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed('GET, HEAD');
 	const asset = await env.ASSETS.fetch(new Request(`https://assets.local/${name}`, request));
 	if (!asset.ok && asset.status !== 304) return notFound();

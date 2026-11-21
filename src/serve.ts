@@ -153,6 +153,42 @@ export async function serveMockFile(
 		.transform(new Response(obj.body, { headers }));
 }
 
+// The page holds no data: everything it shows comes from /_api with the member key the browser
+// got from an invite, so without one it has nothing to show but how to get in.
+/** The management page at `/_app/`. */
+export function serveAppPage(): Response {
+	const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mockbox</title>
+<link rel="stylesheet" href="/_c/app.css">
+<script src="/_c/app.js" defer></script>
+</head>
+<body>
+<main id="app"></main>
+</body>
+</html>`;
+	return new Response(html, {
+		headers: {
+			...PUBLIC_HEADERS,
+			'Content-Type': 'text/html; charset=utf-8',
+			'Cache-Control': 'private, no-cache',
+			'Content-Security-Policy': [
+				"default-src 'none'",
+				"script-src 'self'",
+				"style-src 'self'",
+				"connect-src 'self'",
+				"img-src 'self' data:",
+				"base-uri 'none'",
+				"form-action 'none'",
+				"frame-ancestors 'none'",
+			].join('; '),
+		},
+	});
+}
+
 function isHtml(path: string): boolean {
 	return contentType(path).startsWith('text/html');
 }

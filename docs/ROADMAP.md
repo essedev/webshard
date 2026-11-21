@@ -44,7 +44,7 @@ resolves, and a size one person can read in an hour.
    browser, valid on every mock; a guest keeps today's personal link, tied to one mock.
    `mock team add|rm|ls`, and an activity log of pushes, invites, revocations and removals with
    their author.
-3. **Management page** at `/_app/`, for whoever does not use a terminal: the list of mocks with
+3. **Management page** (built) at `/_app/`, for whoever does not use a terminal: the list of mocks with
    open comments and expiry, one mock with its versions, links and guests, the team, the
    activity log, and publishing by dropping a file or a folder. Plain JavaScript on the same
    `/_api` routes as the CLI; without a key it answers the usual 404.

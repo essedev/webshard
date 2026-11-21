@@ -22,8 +22,9 @@ mockbox does not ask which, and serves and comments them the same way.
 - **D1**, database `mockbox`: comments and personal links, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
-  serves them with the public headers: `review.js` and `review.css` for the review page at
-  `/_c/`, `frame.js` for the mock's pages at `/_mockbox/frame.js` on the mock's origin.
+  serves them with the public headers: `review.js` and `review.css` for the review page and
+  `app.js` and `app.css` for the management page at `/_c/`, `frame.js` for the mock's pages at
+  `/_mockbox/frame.js` on the mock's origin.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it.
@@ -80,6 +81,12 @@ mockbox does not ask which, and serves and comments them the same way.
   bearer. Members do everything on mocks; the owner also manages the team, purges and migrates.
   A member's comments belong to the member, so any of their devices edits them, and only members
   see team-only threads. Every change lands in the activity log with its author's name.
+- **Management page** (`/_app/`): a static page under the same strict policy as the review page,
+  holding no data. It signs in with a member key from a one-time invite and calls the same
+  `/_api` routes as the CLI: mocks with their open threads, one mock with versions, settings,
+  guests and its log, the team, the activity log, and publishing a dropped file or folder (a
+  folder needs an `index.html`; a page that loads files from elsewhere is for the CLI, which
+  finds them). Without a key it shows only how to get in.
 - **Guests and plain links**: a personal link (`/<id>/#r=<key>`) carries a key the owner
   issued for a name, so comments written with it show that name as verified, from any device
   that opens the link, until the owner revokes it. Anyone else with the plain link comments with

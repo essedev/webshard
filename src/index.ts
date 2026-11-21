@@ -8,7 +8,7 @@ import { handleApi } from './api';
 import { PUBLIC_HEADERS, notFound } from './http';
 import { origins } from './origins';
 import { handleReview, serveAsset } from './review';
-import { serveMockFile, serveReviewPage } from './serve';
+import { serveAppPage, serveMockFile, serveReviewPage } from './serve';
 
 export default {
 	async fetch(request, env): Promise<Response> {
@@ -22,6 +22,16 @@ export default {
 			return handleApi(request, env, url);
 		}
 		if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url);
+		if (onApp && (url.pathname === '/_app' || url.pathname.startsWith('/_app/'))) {
+			if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
+			if (url.pathname === '/_app') {
+				return new Response(null, {
+					status: 301,
+					headers: { ...PUBLIC_HEADERS, Location: '/_app/' },
+				});
+			}
+			return url.pathname === '/_app/' ? serveAppPage() : notFound();
+		}
 		if (request.method !== 'GET' && request.method !== 'HEAD') {
 			return new Response('Method not allowed', {
 				status: 405,
