@@ -11,7 +11,7 @@ import { notifyComment } from './webhook';
 import { join, log } from './team';
 
 /** The header carrying the caller's key: a personal link key or the browser's own. */
-export const KEY_HEADER = 'X-Mockbox-Key';
+export const KEY_HEADER = 'X-Webshard-Key';
 
 /** Handles every request under `/_c/`. */
 export async function handleReview(
@@ -95,7 +95,7 @@ export async function handleReview(
 }
 
 // A one-time invite becomes a key for the device that opens it: the review page or the
-// management page in a browser, `mock login` in the CLI. Rate limited like comment writes, per
+// management page in a browser, `shard login` in the CLI. Rate limited like comment writes, per
 // address, so codes cannot be tried in bulk.
 async function joinTeam(request: Request, env: Env): Promise<Response> {
 	if (request.method !== 'POST') return methodNotAllowed('POST');

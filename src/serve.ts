@@ -86,12 +86,12 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mockbox</title>
+<title>webshard</title>
 <link rel="stylesheet" href="/_c/review.css">
 <script src="/_c/review.js" defer></script>
 </head>
 <body>
-<iframe id="mockbox-frame" title="mock" src="${escapeAttr(target)}"
+<iframe id="webshard-frame" title="mock" src="${escapeAttr(target)}"
  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation"
  allow="fullscreen; clipboard-write"
  data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(frameOrigin)}"></iframe>
@@ -162,9 +162,9 @@ export async function serveMockFile(
 		return new Response(null, { status: request.method === 'HEAD' ? 200 : 304, headers });
 	}
 	const script =
-		`<script src="/_mockbox/frame.js" defer data-mockbox-id="${r.id}" ` +
-		`data-mockbox-version="${r.version.n}" data-mockbox-page="${escapeAttr(r.path)}" ` +
-		`data-mockbox-comments="${r.comments ? '1' : ''}" data-mockbox-app="${escapeAttr(o.app)}"></script>`;
+		`<script src="/_webshard/frame.js" defer data-webshard-id="${r.id}" ` +
+		`data-webshard-version="${r.version.n}" data-webshard-page="${escapeAttr(r.path)}" ` +
+		`data-webshard-comments="${r.comments ? '1' : ''}" data-webshard-app="${escapeAttr(o.app)}"></script>`;
 	return new HTMLRewriter()
 		.onDocument({ end: (end) => void end.append(script, { html: true }) })
 		.transform(new Response(obj.body, { headers }));
@@ -179,7 +179,7 @@ export function serveAppPage(): Response {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mockbox</title>
+<title>webshard</title>
 <link rel="stylesheet" href="/_c/app.css">
 <script src="/_c/app.js" defer></script>
 </head>

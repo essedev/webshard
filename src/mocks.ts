@@ -10,7 +10,7 @@ export interface Version {
 	entry: string;
 	files: string[];
 	createdAt: string;
-	// What the push changed, in the words of whoever pushed it (`mock push -m`).
+	// What the push changed, in the words of whoever pushed it (`shard push -m`).
 	message?: string;
 }
 

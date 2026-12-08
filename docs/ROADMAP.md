@@ -18,7 +18,7 @@ from versions and comments to the five milestones of the review loop.
 
 ## The review loop for any HTML
 
-Chosen and built on 2026-11-21, all five milestones, to be deployed together. It is the shape mockbox takes as it grows from a
+Chosen and built on 2026-11-21, all five milestones, to be deployed together. It is the shape webshard takes as it grows from a
 single-user sharing tool into something a small team uses with its clients.
 
 The loop: an agent writes an HTML page (a prototype, a document, a demo without a backend), one
@@ -31,7 +31,7 @@ Similar open source projects exist, as their READMEs described them in November 
 [sharehtml](https://github.com/jonesphillip/sharehtml) (comments and live presence, no
 versions), [artifact-server](https://github.com/plannotator/artifact-server) (versions, comments,
 team login, many deploy targets) and [open-artifacts](https://github.com/coda0HQ/open-artifacts)
-(versions, no comments). mockbox does not aim to do more than they do. What it keeps for itself:
+(versions, no comments). webshard does not aim to do more than they do. What it keeps for itself:
 a verified name without an account (the personal link), a version that says which comments it
 resolves, and a size one person can read in an hour.
 
@@ -46,7 +46,7 @@ resolves, and a size one person can read in an hour.
    everything after builds on that. Absolute paths stay unsupported: the id has to be in the path.
 2. **Team and roles** (built). Owner, members and guests. A member has one key for the CLI and the
    browser, valid on every mock; a guest keeps today's personal link, tied to one mock.
-   `mock team add|rm|ls`, and an activity log of pushes, invites, revocations and removals with
+   `shard team add|rm|ls`, and an activity log of pushes, invites, revocations and removals with
    their author.
 3. **Management page** (built) at `/_app/`, for whoever does not use a terminal: the list of mocks with
    open comments and expiry, one mock with its versions, links and guests, the team, the
@@ -57,19 +57,25 @@ resolves, and a size one person can read in an hour.
    hibernating WebSocket; browsers read the comments again. Data stays in D1 and permissions
    stay in the read. Reading again when the tab comes back to the foreground is the fallback.
 5. **Closing the loop with the agent** (built). Short stable comment numbers,
-   `mock push --resolves 1,2 -m "..."` that gives the version a message and resolves those
+   `shard push --resolves 1,2 -m "..."` that gives the version a message and resolves those
    comments with the version and a note, the Markdown export shaped around them, an agent skill
-   with the whole cycle (it replaces the earlier idea of suggesting `mock push` from the skill
+   with the whole cycle (it replaces the earlier idea of suggesting `shard push` from the skill
    that writes mocks), and a webhook on new comments.
 
 What comes after is in [BACKLOG.md](BACKLOG.md).
 
 ### Decisions
 
+- **The name.** webshard, from 2026-12-08, with the `shard` command; it was mockbox with `mock`.
+  A published page is any HTML, not only a mock, and the name says what it is: a piece of the web
+  that stands on its own, the meaning of "artifact". The description is "self-hosted artifacts
+  for any HTML": "artifact" explains, it is not a name, since open-artifacts is a similar
+  project and Artifacts a feature of Claude. In code and in the API a published page is still a
+  mock (`/_api/mocks`, `mock_id`). The R2 bucket of this install keeps the name `mockbox`.
 - **The host names.** Mocks one level below a domain, the only depth Universal SSL covers for
   free; deeper names need the paid Advanced Certificate Manager. Two shapes, chosen in
   `CONTENT_ORIGIN`: `<label>.<domain>` on a domain of its own, `<label>-mock.<domain>` beside
-  other services. On 2026-12-08 mockbox stays on `mock.esse.dev` with the second: no domain to
+  other services. On 2026-12-08 webshard stays on `mock.esse.dev` with the second: no domain to
   buy and nothing lost in the mocks, against being same-site with the other esse.dev services
   (ARCHITECTURE, "Deliberate limits"). A domain of its own is a change of configuration away.
   Serving mocks on the path with a CSP sandbox was weighed and kept for later (BACKLOG): no

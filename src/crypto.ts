@@ -1,4 +1,4 @@
-// Key digests: every key mockbox hands out is stored only as its SHA-256.
+// Key digests: every key webshard hands out is stored only as its SHA-256.
 
 /** The hex SHA-256 of a key: what the tables store in its place. */
 export async function hashKey(key: string): Promise<string> {

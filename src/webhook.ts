@@ -1,6 +1,6 @@
 // The webhook on new comments: when WEBHOOK_URL is set, every comment and reply is posted to it as
 // JSON after the response, signed with WEBHOOK_SECRET when there is one (HMAC-SHA256 of the body in
-// `X-Mockbox-Signature: sha256=<hex>`). Team-only comments go too: the webhook belongs to the team.
+// `X-Webshard-Signature: sha256=<hex>`). Team-only comments go too: the webhook belongs to the team.
 
 import type { CommentView } from './comments';
 
@@ -20,7 +20,7 @@ export function notifyComment(
 	);
 }
 
-/** The value of `X-Mockbox-Signature` for a body: `sha256=` and the hex HMAC-SHA256. */
+/** The value of `X-Webshard-Signature` for a body: `sha256=` and the hex HMAC-SHA256. */
 export async function signature(secret: string, body: string): Promise<string> {
 	const key = await crypto.subtle.importKey(
 		'raw',
@@ -35,7 +35,7 @@ export async function signature(secret: string, body: string): Promise<string> {
 
 async function post(url: string, secret: string | undefined, body: string): Promise<void> {
 	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-	if (secret) headers['X-Mockbox-Signature'] = await signature(secret, body);
+	if (secret) headers['X-Webshard-Signature'] = await signature(secret, body);
 	const res = await fetch(url, { method: 'POST', headers, body });
 	if (!res.ok) throw new Error(`webhook answered ${res.status}`);
 }

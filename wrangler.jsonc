@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "mockbox",
+	"name": "webshard",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-10-23",
 	"observability": {
@@ -18,14 +18,15 @@
 		{ "pattern": "mock.esse.dev", "custom_domain": true },
 		{ "pattern": "*-mock.esse.dev/*", "zone_name": "esse.dev" },
 	],
-	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`.
+	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`. This install's
+	// bucket predates the rename to webshard and keeps its name; a new install names its own.
 	"r2_buckets": [{ "binding": "MOCKS", "bucket_name": "mockbox" }],
-	// Comments and personal links. Create it with `wrangler d1 create mockbox` and put its id
+	// Comments and personal links. Create it with `wrangler d1 create webshard` and put its id
 	// here; `make db-migrate` applies `migrations/` to the remote database.
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "mockbox",
+			"database_name": "webshard",
 			"database_id": "00000000-0000-0000-0000-000000000000",
 			"migrations_dir": "migrations",
 		},

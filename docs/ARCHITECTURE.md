@@ -3,11 +3,11 @@
 ## Overview
 
 An HTML mock has to reach a client or a colleague as a link, without a deploy per mock and
-without an account to create. mockbox does it with an unguessable id in the path: whoever has the
+without an account to create. webshard does it with an unguessable id in the path: whoever has the
 link sees the mock, whoever does not has no way to find it.
 
 A mock is any static HTML with its files: a prototype, a document, a demo without a backend.
-mockbox does not ask which, and serves and comments them the same way.
+webshard does not ask which, and serves and comments them the same way.
 
 ## Components
 
@@ -15,7 +15,7 @@ mockbox does not ask which, and serves and comments them the same way.
   serves the review page, the API and the comments, each mock's own host (`CONTENT_ORIGIN`) its
   files. `workers.dev` and preview URLs are off, so there is no second
   way into the same links.
-- **R2**, bucket `mockbox`:
+- **R2**, the bucket named in `wrangler.jsonc`:
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
   - `_meta/<id>.json`: the manifest, with `label`, `subdomain`, `versions` (each with `n`,
     `entry`, `files`, `createdAt`, `message`), `comments`, `createdAt`, `updatedAt`,
@@ -23,13 +23,13 @@ mockbox does not ask which, and serves and comments them the same way.
 - **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
   offers): the review pages open on it, as hibernating WebSockets, to tell when something
   changed.
-- **D1**, database `mockbox`: comments and personal links, see
+- **D1**, database `webshard`: comments and personal links, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
   serves them with the public headers: `review.js` and `review.css` for the review page and
   `app.js` and `app.css` for the management page at `/_c/`, `frame.js` for the mock's pages at
-  `/_mockbox/frame.js` on the mock's origin.
-- **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/mockbox/registry.json` which
+  `/_webshard/frame.js` on the mock's origin.
+- **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/webshard/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it.
 
@@ -59,7 +59,7 @@ mockbox does not ask which, and serves and comments them the same way.
   never sees a manifest pointing at a missing file, and nothing is deleted on a push.
 - **The owner's token, compared in constant time** (SHA-256 digests with `timingSafeEqual`):
   the root of trust; members' keys are checked by their digest in D1.
-- **No default host in the CLI**: the host comes from `mock login --url`, so a token never goes to
+- **No default host in the CLI**: the host comes from `shard login --url`, so a token never goes to
   a server nobody chose.
 - **Isolated origins**: `/<id>/<path>` on the app origin answers with the review page, which
   frames the same path on the mock's own origin, `CONTENT_ORIGIN` with its label filled in:
@@ -123,10 +123,10 @@ mockbox does not ask which, and serves and comments them the same way.
   back to the foreground.
 - **The loop with the agent**: threads have numbers from the database, the same for everyone
   and never reused, so "#3" means one thing in the review page, the export and the CLI.
-  `mock push --resolves 1,3 -m "..."` checks every number before writing anything, then writes
+  `shard push --resolves 1,3 -m "..."` checks every number before writing anything, then writes
   the version with its message and resolves those threads with it, so each one tells its
-  reviewers how it was closed. `mock reply <n>` answers a thread left out. The export is the
-  agent's input; the skill in `skills/mockbox/` is the cycle for it to follow. A webhook
+  reviewers how it was closed. `shard reply <n>` answers a thread left out. The export is the
+  agent's input; the skill in `skills/webshard/` is the cycle for it to follow. A webhook
   (`WEBHOOK_URL`, signed with `WEBHOOK_SECRET`) gets every new comment.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
@@ -142,7 +142,7 @@ mockbox does not ask which, and serves and comments them the same way.
   and a phishing flag on a mock would fall on the domain. A domain of its own avoids both; the
   app origin sets no cookies either way. `mock.esse.dev` accepts this, since only the team
   publishes.
-- Whoever forwards a personal link forwards the identity with it; `mock revoke` is the remedy.
+- Whoever forwards a personal link forwards the identity with it; `shard revoke` is the remedy.
 - Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access
   on a dedicated path, not a longer id.
 - Uploads are limited to 200 files and 50 MB per mock, within the request body limit of a Worker.

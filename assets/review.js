@@ -1,5 +1,5 @@
 // @ts-check
-// The review page of mockbox, on the app origin: the bar, the list, the threads, the keys and the
+// The review page of webshard, on the app origin: the bar, the list, the threads, the keys and the
 // calls to the API. The mock runs in the frame on an origin of its own, where frame.js resolves
 // anchors and draws pins; the two talk only through postMessage, each checking the other's origin,
 // so the mock's JavaScript never sees a key or a comment it was not shown as a pin number.
@@ -23,7 +23,7 @@
 	 */
 
 	const frameEl = /** @type {HTMLIFrameElement | null} */ (
-		document.getElementById('mockbox-frame')
+		document.getElementById('webshard-frame')
 	);
 	if (!frameEl) return;
 	const iframe = frameEl;
@@ -40,10 +40,10 @@
 	// arrives as `#i=<code>`), a guest's personal link for this mock (`#r=<key>`), or a key the
 	// browser makes. Keys move to storage and leave the address bar, so copying the URL does not
 	// share them.
-	const MEMBER_KEY = 'mockbox:member';
-	const REVIEWER_KEY = `mockbox:r:${mockId}`;
-	const BROWSER_KEY = 'mockbox:key';
-	const NAME_KEY = 'mockbox:name';
+	const MEMBER_KEY = 'webshard:member';
+	const REVIEWER_KEY = `webshard:r:${mockId}`;
+	const BROWSER_KEY = 'webshard:key';
+	const NAME_KEY = 'webshard:name';
 	const memory = new Map();
 	/** @param {string} k */
 	const load = (k) => {
@@ -135,7 +135,7 @@
 		/** @type {Record<string, string>} */
 		const headers = {};
 		const key = method === 'GET' ? readKey() : writeKey();
-		if (key) headers['X-Mockbox-Key'] = key;
+		if (key) headers['X-Webshard-Key'] = key;
 		if (body) headers['Content-Type'] = 'application/json';
 		const res = await fetch(`/_c/${mockId}/comments${path}`, {
 			method,
@@ -212,7 +212,7 @@
 	// Messages to and from the frame. Only the frame of this page, from the mock's origin, is heard.
 	/** @param {string} type @param {Record<string, unknown>} [msg] */
 	const tell = (type, msg = {}) =>
-		iframe.contentWindow?.postMessage({ mockbox: 1, type, ...msg }, frameOrigin);
+		iframe.contentWindow?.postMessage({ webshard: 1, type, ...msg }, frameOrigin);
 
 	// Rendering. The page's part is rebuilt from `data` and `ui` on every change, and the frame is
 	// told which pins to draw: a mock holds at most a few hundred comments.
@@ -848,7 +848,7 @@
 	addEventListener('message', (e) => {
 		if (e.source !== iframe.contentWindow || e.origin !== frameOrigin) return;
 		const m = e.data;
-		if (!m || m.mockbox !== 1) return;
+		if (!m || m.webshard !== 1) return;
 		switch (m.type) {
 			case 'ready': {
 				version = Number(m.version);

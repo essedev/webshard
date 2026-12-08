@@ -1,5 +1,5 @@
 // @ts-check
-// The management page of mockbox, at /_app/ on the app origin: the mocks with their open threads
+// The management page of webshard, at /_app/ on the app origin: the mocks with their open threads
 // and expiry, one mock with its versions, link and guests, the team, the activity log, and
 // publishing by dropping a file or a folder. It calls the same /_api routes as the CLI, with the
 // member key this browser got from a one-time invite (`#i=<code>`). Text from the API is always
@@ -17,7 +17,7 @@
 
 	const root = /** @type {HTMLElement} */ (document.getElementById('app'));
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
-	const KEY = 'mockbox:member';
+	const KEY = 'webshard:member';
 
 	/** @param {string} k */
 	const load = (k) => {
@@ -172,7 +172,7 @@
 				h(
 					'section',
 					{ class: 'gate' },
-					h('h1', {}, 'mockbox'),
+					h('h1', {}, 'webshard'),
 					h('p', {}, T.needInvite),
 					state.error ? h('p', { class: 'error' }, state.error) : null,
 				),
@@ -195,7 +195,7 @@
 				h(
 					'header',
 					{},
-					h('a', { class: 'brand', href: '#/' }, 'mockbox'),
+					h('a', { class: 'brand', href: '#/' }, 'webshard'),
 					h(
 						'nav',
 						{},
@@ -755,7 +755,7 @@
 			live: 'pubblico',
 			noMocks: 'Nessun mock. Trascina qui un file HTML o una cartella per pubblicarlo.',
 			needInvite:
-				"Per entrare serve un invito: chiedi all'owner un link (mock team add) e aprilo qui.",
+				"Per entrare serve un invito: chiedi all'owner un link (shard team add) e aprilo qui.",
 			inviteError: (/** @type {string} */ m) => `Invito non accettato (${m}).`,
 			signedOut: 'La chiave di questo browser non vale più: serve un nuovo invito.',
 			copy: 'Copia',
@@ -832,7 +832,7 @@
 			live: 'live',
 			noMocks: 'No mocks. Drop an HTML file or a folder here to publish it.',
 			needInvite:
-				'You need an invite to get in: ask the owner for a link (mock team add) and open it here.',
+				'You need an invite to get in: ask the owner for a link (shard team add) and open it here.',
 			inviteError: (/** @type {string} */ m) => `Invite not accepted (${m}).`,
 			signedOut: 'The key of this browser is no longer valid: you need a new invite.',
 			copy: 'Copy',

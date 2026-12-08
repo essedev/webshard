@@ -18,7 +18,7 @@ const MAX_ANCHOR_BYTES = 2048;
 // A ceiling on what a link can be made to store, whatever the rate limiter lets through.
 export const MAX_COMMENTS_PER_MOCK = 2000;
 
-/** Who is calling, as far as the key in `X-Mockbox-Key` tells. */
+/** Who is calling, as far as the key in `X-Webshard-Key` tells. */
 export type Identity =
 	| { kind: 'none' }
 	| { kind: 'browser'; keyHash: string }

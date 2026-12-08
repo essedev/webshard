@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// mock: uploads HTML mocks to mockbox and manages them. Runs on Node's type stripping, no build.
+// shard: publishes HTML pages to webshard and manages them. Runs on Node's type stripping, no build.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { chmod, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -18,43 +18,50 @@ import {
 	parseInvite,
 } from './lib.ts';
 
-const CONFIG_DIR = join(homedir(), '.config', 'mockbox');
+const CONFIG_DIR = join(homedir(), '.config', 'webshard');
+// Before the rename the CLI was `mock` and kept its files here: the first run moves them over,
+// so the token and which local file is which link survive the rename.
+const OLD_CONFIG_DIR = join(homedir(), '.config', 'mockbox');
+if (!existsSync(CONFIG_DIR) && existsSync(OLD_CONFIG_DIR)) {
+	renameSync(OLD_CONFIG_DIR, CONFIG_DIR);
+	console.error(`shard: moved ${OLD_CONFIG_DIR} to ${CONFIG_DIR}`);
+}
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
 // The --with paths of each pushed file, so the next push of the same file brings them again.
 const WITH_FILE = join(CONFIG_DIR, 'with.json');
 const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 
-const HELP = `mock - HTML mocks on mockbox
+const HELP = `shard - self-hosted artifacts for any HTML, on webshard
 
-  mock push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
+  shard push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
             [--comments] [-m "what changed"] [--resolves 1,2]
       Uploads a mock as a new version and prints its link. A file already pushed goes back to
       the same link; --new gives it a fresh one. A single HTML file brings along the relative
       files it uses. --with adds files or folders the page loads from JavaScript; they are
       remembered. --comments turns comments on. -m gives the version a message; --resolves
       resolves those threads with the new version and that message.
-  mock ls [--all]                 Live mocks (--all: also deleted and expired)
-  mock info <id|path>             Details of one mock
-  mock versions <id|path>         Every version pushed, each with its own link
-  mock ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
-  mock rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
-  mock restore <id|path>          Serves a removed mock again
-  mock comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
-  mock comments <id|path> on|off  Turns the comments overlay on or off
-  mock reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
-  mock invite <id|path> <name>    A guest's personal link: comments under that name, verified
-  mock reviewers <id|path>        Who has a personal link, revoked ones included
-  mock revoke <id|path> <name>    Stops the personal link of that name from writing
-  mock open <id|path>             Opens the mock in the browser as yourself, a member of the team
-  mock team [ls]                  The team, with the devices of each member
-  mock team add <name>            Adds a member and prints their one-time invite (owner)
-  mock team link [<name>]         Another one-time invite, for a member or for yourself
-  mock team rm <name>             Removes a member: their keys stop, their comments stay (owner)
-  mock log [<id|path>] [--limit n] Who did what, newest first
-  mock login [--url https://host]  Saves the server and the token, or a team invite (from stdin)
+  shard ls [--all]                 Live mocks (--all: also deleted and expired)
+  shard info <id|path>             Details of one mock
+  shard versions <id|path>         Every version pushed, each with its own link
+  shard ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
+  shard rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
+  shard restore <id|path>          Serves a removed mock again
+  shard comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
+  shard comments <id|path> on|off  Turns the comments overlay on or off
+  shard reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
+  shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
+  shard reviewers <id|path>        Who has a personal link, revoked ones included
+  shard revoke <id|path> <name>    Stops the personal link of that name from writing
+  shard open <id|path>             Opens the mock in the browser as yourself, a member of the team
+  shard team [ls]                  The team, with the devices of each member
+  shard team add <name>            Adds a member and prints their one-time invite (owner)
+  shard team link [<name>]         Another one-time invite, for a member or for yourself
+  shard team rm <name>             Removes a member: their keys stop, their comments stay (owner)
+  shard log [<id|path>] [--limit n] Who did what, newest first
+  shard login [--url https://host]  Saves the server and the token, or a team invite (from stdin)
 
-Config: MOCKBOX_URL and MOCKBOX_TOKEN, or ${CONFIG_FILE}.`;
+Config: WEBSHARD_URL and WEBSHARD_TOKEN, or ${CONFIG_FILE}.`;
 
 interface Mock {
 	id: string;
@@ -92,11 +99,11 @@ async function writePrivate(path: string, data: unknown): Promise<void> {
 
 async function config(): Promise<{ url: string; token: string }> {
 	const file = await readJsonFile<{ url?: string; token?: string }>(CONFIG_FILE, {});
-	const url = (process.env.MOCKBOX_URL ?? file.url)?.replace(/\/$/, '');
+	const url = (process.env.WEBSHARD_URL ?? file.url)?.replace(/\/$/, '');
 	if (!url)
-		throw new Error('no server: run "mock login --url https://your-host" or set MOCKBOX_URL');
-	const token = process.env.MOCKBOX_TOKEN ?? file.token;
-	if (!token) throw new Error('no token: run "mock login" or set MOCKBOX_TOKEN');
+		throw new Error('no server: run "shard login --url https://your-host" or set WEBSHARD_URL');
+	const token = process.env.WEBSHARD_TOKEN ?? file.token;
+	if (!token) throw new Error('no token: run "shard login" or set WEBSHARD_TOKEN');
 	return { url, token };
 }
 
@@ -321,7 +328,7 @@ async function push(target: string, values: Record<string, unknown>) {
 
 	console.log(describe(mock));
 	if (!mock.live)
-		console.warn('  not served: it has expired, set a new expiry with --ttl or "mock ttl"');
+		console.warn('  not served: it has expired, set a new expiry with --ttl or "shard ttl"');
 	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
 }
 
@@ -339,13 +346,13 @@ async function comments(target: string, arg: string | undefined, all: boolean) {
 		const res = await api('PATCH', `/mocks/${id}`, { comments: arg === 'on' });
 		return console.log(describe((await res.json()) as Mock));
 	}
-	if (arg !== undefined) throw new Error('usage: mock comments <id|path> [on|off] [--all]');
+	if (arg !== undefined) throw new Error('usage: shard comments <id|path> [on|off] [--all]');
 	const mock = (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
 	const { comments: list } = (await (await api('GET', `/mocks/${id}/comments`)).json()) as {
 		comments: Comment[];
 	};
 	if (!mock.comments && list.length === 0) {
-		return console.log('comments are off: "mock comments <id|path> on" or "mock invite"');
+		return console.log('comments are off: "shard comments <id|path> on" or "shard invite"');
 	}
 	console.log(formatComments(mock.url, mock.version, list, all));
 }
@@ -405,14 +412,14 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 	const printInvite = (who: string, invite: { url: string; expiresAt: string }) => {
 		console.log(
 			`${invite.url}\n  one-time invite for ${who}, valid until ${formatDate(invite.expiresAt)}:` +
-				` open it in a browser, or paste it into "mock login"`,
+				` open it in a browser, or paste it into "shard login"`,
 		);
 		if (!noCopy && copy(invite.url)) console.log('  link copied');
 	};
 
 	if (sub === undefined || sub === 'ls') {
 		const list = await members();
-		if (list.length === 0) return console.log('no members yet: "mock team add <name>"');
+		if (list.length === 0) return console.log('no members yet: "shard team add <name>"');
 		return console.log(
 			list
 				.map(
@@ -424,7 +431,7 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 		);
 	}
 	if (sub === 'add') {
-		if (!name) throw new Error('usage: mock team add <name>');
+		if (!name) throw new Error('usage: shard team add <name>');
 		const res = await api('POST', '/team', { name });
 		return printInvite(name, (await res.json()) as { url: string; expiresAt: string });
 	}
@@ -434,11 +441,11 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 		return printInvite(name ?? 'you', (await res.json()) as { url: string; expiresAt: string });
 	}
 	if (sub === 'rm') {
-		if (!name) throw new Error('usage: mock team rm <name>');
+		if (!name) throw new Error('usage: shard team rm <name>');
 		await api('DELETE', `/team/${(await byName(name)).id}`);
 		return console.log(`${name} is out of the team: their keys stop, their comments stay`);
 	}
-	throw new Error('usage: mock team [ls | add <name> | link [<name>] | rm <name>]');
+	throw new Error('usage: shard team [ls | add <name> | link [<name>] | rm <name>]');
 }
 
 function ownerName(): string {
@@ -454,11 +461,11 @@ function ownerName(): string {
 	}
 }
 
-// The server comes from --url, then MOCKBOX_URL, then the one already saved: a fresh install
+// The server comes from --url, then WEBSHARD_URL, then the one already saved: a fresh install
 // has no default host, so a token is never sent to a server nobody chose.
 async function login(given: string | undefined) {
 	const saved = await readJsonFile<{ url?: string }>(CONFIG_FILE, {});
-	const url = (given ?? process.env.MOCKBOX_URL ?? saved.url)?.replace(/\/$/, '') ?? '';
+	const url = (given ?? process.env.WEBSHARD_URL ?? saved.url)?.replace(/\/$/, '') ?? '';
 	if (url && !/^https?:\/\//.test(url)) throw new Error(`not a URL: ${url}`);
 	if (process.stdin.isTTY) process.stderr.write('token or invite link, then Ctrl-D: ');
 	const chunks: Buffer[] = [];
@@ -469,7 +476,7 @@ async function login(given: string | undefined) {
 	// An invite is exchanged for a key of this machine's own; the invite is then spent.
 	const invite = parseInvite(token);
 	let server = url;
-	if (!invite && !server) throw new Error('no server: run "mock login --url https://your-host"');
+	if (!invite && !server) throw new Error('no server: run "shard login --url https://your-host"');
 	if (invite) {
 		if (invite.origin && given === undefined) server = invite.origin;
 		const res = await fetch(`${server}/_c/join`, {
@@ -509,7 +516,7 @@ async function main() {
 	});
 	const [command, ...args] = positionals;
 	const need = (n: number) => {
-		if (args.length !== n) throw new Error(`usage: see "mock --help"`);
+		if (args.length !== n) throw new Error(`usage: see "shard --help"`);
 	};
 
 	if (!command || values.help) return console.log(HELP);
@@ -572,7 +579,7 @@ async function main() {
 			return console.log(describe((await res.json()) as Mock));
 		}
 		case 'comments':
-			if (args.length < 1 || args.length > 2) throw new Error('usage: see "mock --help"');
+			if (args.length < 1 || args.length > 2) throw new Error('usage: see "shard --help"');
 			return comments(args[0], args[1], Boolean(values.all));
 		case 'invite':
 			need(2);
@@ -599,7 +606,7 @@ async function main() {
 			return open(args[0]);
 		case 'reply': {
 			need(2);
-			if (!values.message) throw new Error('usage: mock reply <id|path> <n> -m "..."');
+			if (!values.message) throw new Error('usage: shard reply <id|path> <n> -m "..."');
 			const id = await resolveId(args[0]);
 			await api('POST', `/mocks/${id}/comments/${args[1]}/replies`, {
 				body: values.message,
@@ -608,10 +615,10 @@ async function main() {
 			return console.log(`replied to #${args[1]}`);
 		}
 		case 'team':
-			if (args.length > 2) throw new Error('usage: see "mock --help"');
+			if (args.length > 2) throw new Error('usage: see "shard --help"');
 			return team(args[0], args[1], Boolean(values['no-copy']));
 		case 'log': {
-			if (args.length > 1) throw new Error('usage: see "mock --help"');
+			if (args.length > 1) throw new Error('usage: see "shard --help"');
 			const query = new URLSearchParams({ limit: String(values.limit ?? 30) });
 			if (args[0]) query.set('mock', await resolveId(args[0]));
 			const { activity } = (await (await api('GET', `/activity?${query}`)).json()) as {
@@ -623,11 +630,11 @@ async function main() {
 			need(0);
 			return login(values.url as string | undefined);
 		default:
-			throw new Error(`unknown command "${command}": see "mock --help"`);
+			throw new Error(`unknown command "${command}": see "shard --help"`);
 	}
 }
 
 main().catch((e: unknown) => {
-	console.error(`mock: ${e instanceof Error ? e.message : String(e)}`);
+	console.error(`shard: ${e instanceof Error ? e.message : String(e)}`);
 	process.exit(1);
 });

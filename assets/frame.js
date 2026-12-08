@@ -1,5 +1,5 @@
 // @ts-check
-// The frame script of mockbox: appended by the Worker to every HTML page of a mock, on the mock's
+// The frame script of webshard: appended by the Worker to every HTML page of a mock, on the mock's
 // own origin. It tells the review page around it which page and version are showing and, when
 // comments are on, does the part that needs the mock's DOM: resolving anchors, drawing the pins,
 // and picking the element a new comment points at. It never sees a key or the text of a comment:
@@ -10,17 +10,17 @@
 	/** @typedef {{ id: string, n: number, anchor: Anchor, version: number, done: boolean }} Thread */
 
 	const script = /** @type {HTMLScriptElement | null} */ (
-		document.currentScript ?? document.querySelector('script[data-mockbox-id]')
+		document.currentScript ?? document.querySelector('script[data-webshard-id]')
 	);
 	// Opened on its own, outside the review page, a mock is just a page.
 	if (!script || window.parent === window) return;
-	const version = Number(script.dataset.mockboxVersion);
-	const page = script.dataset.mockboxPage ?? 'index.html';
-	const app = script.dataset.mockboxApp ?? '';
-	const comments = script.dataset.mockboxComments === '1';
+	const version = Number(script.dataset.webshardVersion);
+	const page = script.dataset.webshardPage ?? 'index.html';
+	const app = script.dataset.webshardApp ?? '';
+	const comments = script.dataset.webshardComments === '1';
 
 	/** @param {string} type @param {Record<string, unknown>} [data] */
-	const send = (type, data = {}) => window.parent.postMessage({ mockbox: 1, type, ...data }, app);
+	const send = (type, data = {}) => window.parent.postMessage({ webshard: 1, type, ...data }, app);
 
 	send('ready', {
 		version,
@@ -41,7 +41,7 @@
 	addEventListener('message', (e) => {
 		if (e.source !== window.parent || e.origin !== app) return;
 		const m = e.data;
-		if (!m || m.mockbox !== 1) return;
+		if (!m || m.webshard !== 1) return;
 		if (m.type === 'threads') {
 			threads = m.threads;
 			active = m.active ?? '';
@@ -130,7 +130,7 @@
 
 	// The pins live in a Shadow DOM, so the mock's CSS does not reach them and theirs does not
 	// reach the mock.
-	const host = document.createElement('mockbox-pins');
+	const host = document.createElement('webshard-pins');
 	host.style.cssText =
 		'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block';
 	const shadow = host.attachShadow({ mode: 'open' });

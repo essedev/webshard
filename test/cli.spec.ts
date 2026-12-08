@@ -62,7 +62,7 @@ describe('formatComments', () => {
 		const text = formatComments('https://h/x/', 2, comments);
 		const lines = text.split('\n');
 		expect(lines.slice(0, 2)).toEqual(['# Comments on https://h/x/', '']);
-		expect(lines[2]).toContain('mock push <file> --resolves <n>');
+		expect(lines[2]).toContain('shard push <file> --resolves <n>');
 		expect(lines.slice(3)).toEqual([
 			'',
 			'## about.html, version 2, the one the link serves',
@@ -156,9 +156,9 @@ describe('formatComments with replies', () => {
 describe('parseInvite', () => {
 	it('takes the code from a link, with its origin, or alone', () => {
 		const code = 'A'.repeat(22);
-		expect(parseInvite(`https://mockbox.example/_app/#i=${code}\n`)).toEqual({
+		expect(parseInvite(`https://webshard.example/_app/#i=${code}\n`)).toEqual({
 			code,
-			origin: 'https://mockbox.example',
+			origin: 'https://webshard.example',
 		});
 		expect(parseInvite(`http://localhost:4630/abc/#i=${code}`)?.origin).toBe(
 			'http://localhost:4630',

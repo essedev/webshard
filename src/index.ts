@@ -1,4 +1,4 @@
-// mockbox: serves HTML mocks at `/<id>/`, where the id is 128 random bits, and manages them
+// webshard: serves HTML mocks at `/<id>/`, where the id is 128 random bits, and manages them
 // through the token-protected `/_api`; comments live under `/_c/`. On the app origin a mock opens
 // in the review page, which frames it from a subdomain of its own (see origins.ts). Anything that
 // is not a live mock gets the same 404, so from outside an unknown id, a deleted mock and an
@@ -46,7 +46,7 @@ export default {
 			});
 		}
 		if (label) {
-			if (url.pathname === '/_mockbox/frame.js') return serveAsset(request, env, 'frame.js');
+			if (url.pathname === '/_webshard/frame.js') return serveAsset(request, env, 'frame.js');
 			return serveMockFile(request, env, url, o, label);
 		}
 		return serveReviewPage(env, url, o);

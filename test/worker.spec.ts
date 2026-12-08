@@ -38,7 +38,7 @@ async function file(m: { id: string }, path = '', init?: RequestInit) {
 
 // The text of a page without the frame script the Worker appends to it.
 async function page(res: Response) {
-	return (await res.text()).replace(/<script src="\/_mockbox\/frame\.js"[^>]*><\/script>$/, '');
+	return (await res.text()).replace(/<script src="\/_webshard\/frame\.js"[^>]*><\/script>$/, '');
 }
 
 async function update(id: string, files: Record<string, string>, extra?: Record<string, string>) {
@@ -167,9 +167,9 @@ describe('serving', () => {
 		const m = await create({ 'index.html': '<p>x</p>' });
 		const html = await (await file(m)).text();
 		expect(html).toContain(
-			`<script src="/_mockbox/frame.js" defer data-mockbox-id="${m.id}" data-mockbox-version="1" data-mockbox-page="index.html" data-mockbox-comments="" data-mockbox-app="${BASE}"></script>`,
+			`<script src="/_webshard/frame.js" defer data-webshard-id="${m.id}" data-webshard-version="1" data-webshard-page="index.html" data-webshard-comments="" data-webshard-app="${BASE}"></script>`,
 		);
-		const script = await SELF.fetch(`${await origin(m.id)}/_mockbox/frame.js`);
+		const script = await SELF.fetch(`${await origin(m.id)}/_webshard/frame.js`);
 		expect(script.status).toBe(200);
 		expect(script.headers.get('Content-Type')).toContain('javascript');
 	});
@@ -378,10 +378,10 @@ describe('origins', () => {
 		origins({ ...env, APP_ORIGIN: app, CONTENT_ORIGIN: content });
 
 	it('read the label from a host on a domain of its own or beside other services', () => {
-		const own = of('https://mockbox.example', 'https://{label}.mockbox.example');
-		expect(own.content('abcdefgh')).toBe('https://abcdefgh.mockbox.example');
-		expect(own.labelOf('abcdefgh.mockbox.example')).toBe('abcdefgh');
-		expect(own.labelOf('mockbox.example')).toBeNull();
+		const own = of('https://webshard.example', 'https://{label}.webshard.example');
+		expect(own.content('abcdefgh')).toBe('https://abcdefgh.webshard.example');
+		expect(own.labelOf('abcdefgh.webshard.example')).toBe('abcdefgh');
+		expect(own.labelOf('webshard.example')).toBeNull();
 
 		const shared = of('https://mock.esse.dev', 'https://{label}-mock.esse.dev');
 		expect(shared.content('abcdefgh')).toBe('https://abcdefgh-mock.esse.dev');
@@ -397,19 +397,19 @@ describe('origins', () => {
 
 	it('refuse a template without {label} in the first part of the host name', () => {
 		for (const content of [
-			'https://mockbox.example',
+			'https://webshard.example',
 			'https://mock.{label}.example',
 			'https://{label}',
-			'ftp://{label}.mockbox.example',
+			'ftp://{label}.webshard.example',
 		]) {
-			expect(() => of('https://mockbox.example', content), content).toThrow('CONTENT_ORIGIN');
+			expect(() => of('https://webshard.example', content), content).toThrow('CONTENT_ORIGIN');
 		}
 	});
 
 	it('refuse an app origin that would be read as a mock host', () => {
-		expect(() => of('https://abcdefgh.mockbox.example', 'https://{label}.mockbox.example')).toThrow(
-			'APP_ORIGIN',
-		);
+		expect(() =>
+			of('https://abcdefgh.webshard.example', 'https://{label}.webshard.example'),
+		).toThrow('APP_ORIGIN');
 	});
 });
 

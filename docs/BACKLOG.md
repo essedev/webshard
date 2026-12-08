@@ -30,7 +30,7 @@ A mock is any static HTML, and the three common kinds ask different things of co
 - One line of welcome the first time a guest opens a personal link, with who invited them and
   the one gesture to learn.
 - "New since your last visit" for guests, remembered by the browser: the substitute for the
-  email mockbox does not send.
+  email webshard does not send.
 - The author of a comment can reopen it after it was resolved.
 - Keyboard: comment, cancel, previous and next version, send.
 

@@ -42,7 +42,7 @@ async function api(method: string, path: string, body?: object) {
 
 function call(method: string, id: string, rest: string, key?: string, body?: object) {
 	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-	if (key) headers['X-Mockbox-Key'] = key;
+	if (key) headers['X-Webshard-Key'] = key;
 	return SELF.fetch(`${BASE}/_c/${id}/comments${rest}`, {
 		method,
 		headers,
@@ -74,14 +74,14 @@ describe('comments switch', () => {
 		expect(res.status).toBe(404);
 		expect(await res.text()).toBe('Not found');
 		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toContain('data-comments=""');
-		expect(await (await mockFile(id)).text()).toContain('data-mockbox-comments=""');
+		expect(await (await mockFile(id)).text()).toContain('data-webshard-comments=""');
 
 		await api('PATCH', `/${id}`, { comments: true });
 		expect((await call('GET', id, '')).status).toBe(200);
 		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toContain('data-comments="1"');
 		const page = await (await mockFile(id)).text();
 		expect(page).toContain('<h1>hi</h1>');
-		expect(page).toContain('data-mockbox-comments="1"');
+		expect(page).toContain('data-webshard-comments="1"');
 	});
 
 	it('changes the ETag of pages, not of other files, when comments are turned on', async () => {
@@ -191,7 +191,7 @@ describe('browser identity', () => {
 		expect(list.latest).toBe(2);
 		expect(list.comments.map((c) => c.version)).toEqual([1, 2]);
 		const pinned = await (await mockFile(id, '@1/')).text();
-		expect(pinned).toContain('data-mockbox-version="1"');
+		expect(pinned).toContain('data-webshard-version="1"');
 	});
 });
 

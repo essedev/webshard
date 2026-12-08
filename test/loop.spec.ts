@@ -38,7 +38,7 @@ async function mockWithThreads(n: number) {
 	for (let i = 0; i < n; i++) {
 		const res = await SELF.fetch(`${BASE}/_c/${id}/comments`, {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json', 'X-Mockbox-Key': key },
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': key },
 			body: JSON.stringify({
 				version: 1,
 				page: 'index.html',
@@ -62,19 +62,19 @@ describe('thread numbers', () => {
 		expect(threads.map((t) => t.number)).toEqual([1, 2, 3]);
 		const reply = await SELF.fetch(`${BASE}/_c/${id}/comments`, {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json', 'X-Mockbox-Key': key },
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': key },
 			body: JSON.stringify({ parent: threads[0].id, body: 'Me too', name: 'Anna' }),
 		});
 		expect(((await reply.json()) as Comment).number).toBeNull();
 		await SELF.fetch(`${BASE}/_c/${id}/comments/${threads[1].id}`, {
 			method: 'DELETE',
-			headers: { 'X-Mockbox-Key': key },
+			headers: { 'X-Webshard-Key': key },
 		});
 		const { threads: more } = await mockWithThreads(1);
 		expect(more[0].number).toBe(1);
 		const after = await SELF.fetch(`${BASE}/_c/${id}/comments`, {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json', 'X-Mockbox-Key': key },
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': key },
 			body: JSON.stringify({ version: 1, page: 'index.html', anchor: {}, body: 'x', name: 'A' }),
 		});
 		expect(((await after.json()) as Comment).number).toBe(4);
@@ -115,13 +115,13 @@ describe('push --resolves', () => {
 		await upload('PUT', `/${id}`, { resolves: '1' });
 		const reopened = await SELF.fetch(`${BASE}/_c/${id}/comments/${threads[0].id}`, {
 			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json', 'X-Mockbox-Key': key },
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': key },
 			body: JSON.stringify({ resolved: false }),
 		});
 		expect(((await reopened.json()) as Comment).resolution).toBeNull();
 		const again = await SELF.fetch(`${BASE}/_c/${id}/comments/${threads[0].id}`, {
 			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json', 'X-Mockbox-Key': key },
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': key },
 			body: JSON.stringify({ resolved: true, name: 'Anna' }),
 		});
 		expect(((await again.json()) as Comment).resolution).toEqual({

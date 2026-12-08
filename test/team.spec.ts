@@ -53,7 +53,7 @@ async function member(name = `M${newId().slice(0, 8)}`) {
 
 function comments(method: string, id: string, rest: string, key?: string, body?: object) {
 	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-	if (key) headers['X-Mockbox-Key'] = key;
+	if (key) headers['X-Webshard-Key'] = key;
 	return SELF.fetch(`${BASE}/_c/${id}/comments${rest}`, {
 		method,
 		headers,

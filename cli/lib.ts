@@ -85,8 +85,8 @@ export function formatComments(
 		`# Comments on ${url}`,
 		'',
 		`The link serves version ${latest}. Threads are numbered: push the fix with` +
-			' `mock push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out with' +
-			' `mock reply <file> <n> -m "<why>"`.',
+			' `shard push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out with' +
+			' `shard reply <file> <n> -m "<why>"`.',
 	];
 	for (const key of keys) {
 		const [page, version] = key.split('\u0000');

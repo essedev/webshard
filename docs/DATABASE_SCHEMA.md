@@ -1,6 +1,6 @@
 # Database schema
 
-D1 database `mockbox`, binding `DB`, migrations in `migrations/` (`make db-migrate` applies them
+D1 database `webshard`, binding `DB`, migrations in `migrations/` (`make db-migrate` applies them
 to the remote database, `make dev` to the local one, the tests to theirs). It holds comments and
 personal links, the team and its activity log: what a mock is and whether it is served stays in
 the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not at a table.
@@ -75,10 +75,10 @@ A person invited to comment with a personal link (`/<id>/#r=<key>`).
 | `id`         | TEXT | primary key, base62 like mock ids                                |
 | `mock_id`    | TEXT | the mock the link opens                                          |
 | `name`       | TEXT | given by the owner; shown as verified on the comments            |
-| `role`       | TEXT | `owner` (the CLI's own link, `mock open`) or `reviewer`          |
+| `role`       | TEXT | `owner` (the CLI's own link, `shard open`) or `reviewer`         |
 | `key_hash`   | TEXT | unique, SHA-256 of the key; the key is returned once and dropped |
 | `created_at` | TEXT | ISO 8601                                                         |
-| `revoked_at` | TEXT | set by `mock revoke`: the key can no longer write                |
+| `revoked_at` | TEXT | set by `shard revoke`: the key can no longer write               |
 
 Two active reviewers of a mock cannot share a name (case-insensitive), so their comments can be
 told apart; owners are exempt. The check is in the code, not an index, because revoked rows keep
@@ -103,7 +103,7 @@ their name.
 | `number`           | INTEGER | the thread's number in its mock, from 1, never reused; null on replies |
 | `resolved_at`      | TEXT    | anyone taking part can resolve or reopen                               |
 | `resolved_by`      | TEXT    | the name of whoever resolved it                                        |
-| `resolved_version` | INTEGER | the version that resolved it (`mock push --resolves`)                  |
+| `resolved_version` | INTEGER | the version that resolved it (`shard push --resolves`)                 |
 | `resolved_note`    | TEXT    | that version's message; reopening clears the three                     |
 | `created_at`       | TEXT    |                                                                        |
 | `updated_at`       | TEXT    | changes when the body does                                             |

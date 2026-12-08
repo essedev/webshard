@@ -1,5 +1,5 @@
 {
-	"name": "mockbox",
+	"name": "webshard",
 	"version": "0.0.0",
 	"private": true,
 	"scripts": {
@@ -20,7 +20,7 @@
 		"wrangler": "^4.156.0"
 	},
 	"bin": {
-		"mock": "./cli/mock.ts"
+		"shard": "./cli/shard.ts"
 	},
 	"type": "module",
 	"license": "MIT"

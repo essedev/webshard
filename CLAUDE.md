@@ -1,11 +1,13 @@
-# mockbox - Instructions for Claude
+# webshard - Instructions for Claude
 
 Public repository: code, comments, docs and commits in English; README.md is mirrored in README.it.md in the same commit.
 
 ## What it is
 
 A Cloudflare Worker that serves HTML mocks at `<host>/<id>/` (a 128-bit random id, the link is the
-only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `main`.
+only secret) and the `shard` CLI that uploads and manages them. Trunk-based on `main`. It was called
+mockbox with a `mock` CLI until 2026-12-08: in code and in the API a published page is still a
+"mock", and the R2 bucket of the live install is still `mockbox`.
 
 ## Map
 
@@ -24,8 +26,8 @@ only secret) and the `mock` CLI that uploads and manages them. Trunk-based on `m
 - `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);
   `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by
   `tsconfig.assets.json`; they talk only through `postMessage`.
-- `cli/mock.ts` and `cli/lib.ts`: the CLI; `lib.ts` stays free of filesystem access so it is testable.
-- `skills/mockbox/SKILL.md`: the review loop for an agent (push, read, apply, reply, resolve).
+- `cli/shard.ts` and `cli/lib.ts`: the CLI; `lib.ts` stays free of filesystem access so it is testable.
+- `skills/webshard/SKILL.md`: the review loop for an agent (push, read, apply, reply, resolve).
 - `src/webhook.ts`: new comments to `WEBHOOK_URL`; optional secrets are typed in `src/env.d.ts`.
 
 ## Commands
@@ -49,5 +51,5 @@ typecheck, tests), `make deploy` (runs `check` first), `make logs`.
 - The manifest decides what is served: a file in R2 without a live manifest, or outside the
   versions it lists, never goes out. That is why `writeVersion` writes the files first, then the
   manifest; a push never deletes files, only `rm --purge` does.
-- The token is never printed: it reaches `wrangler secret put` and `mock login` through stdin.
+- The token is never printed: it reaches `wrangler secret put` and `shard login` through stdin.
 - The CLI has no default host on purpose: a token must never go to a server nobody chose.

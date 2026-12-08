@@ -29,12 +29,12 @@ goes in `.prose-allow` (one glob per line); a single line opts out with the mark
 
 ## Glossary
 
-| Italian              | English    | Notes                                               |
-| -------------------- | ---------- | --------------------------------------------------- |
-| mock                 | mock       | any uploaded static HTML with its files             |
-| link                 | link       | `https://<host>/<id>/`, the only secret             |
-| pagina d'ingresso    | entry page | the page `/<id>/` opens, `entry` in the manifest    |
-| scadenza             | expiry     | `expiresAt`, set with `--ttl`                       |
-| rimosso              | removed    | soft deleted: `deletedAt` set, files kept           |
-| eliminato per sempre | purged     | files and manifest deleted with `--purge`           |
-| registro             | registry   | `~/.config/mockbox/registry.json`, local file to id |
+| Italian              | English    | Notes                                                |
+| -------------------- | ---------- | ---------------------------------------------------- |
+| mock                 | mock       | any uploaded static HTML with its files              |
+| link                 | link       | `https://<host>/<id>/`, the only secret              |
+| pagina d'ingresso    | entry page | the page `/<id>/` opens, `entry` in the manifest     |
+| scadenza             | expiry     | `expiresAt`, set with `--ttl`                        |
+| rimosso              | removed    | soft deleted: `deletedAt` set, files kept            |
+| eliminato per sempre | purged     | files and manifest deleted with `--purge`            |
+| registro             | registry   | `~/.config/webshard/registry.json`, local file to id |
