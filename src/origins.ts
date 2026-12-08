@@ -12,33 +12,42 @@ export interface Origins {
 	content(label: string): string;
 	/** The label of a content host, or null when the host is not one. */
 	labelOf(host: string): string | null;
-	/** The CSP source that matches every content origin, for `frame-src`. */
-	contentSource: string;
 }
 
 const LABEL_PATTERN = /^[a-z2-7]{8}$/;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
-// `CONTENT_ORIGIN` is a template like `https://{label}.example.dev`: one level below the domain,
-// the only depth the free certificate covers.
+// `CONTENT_ORIGIN` is a template with `{label}` in the first part of the host name, so every
+// mock gets one name one level below a domain, the only depth the free certificate covers:
+// `https://{label}.example.dev` on a domain of its own, or `https://{label}-mock.example.com`
+// beside other services on a domain already in use. README "Install" weighs the two.
 /** The origins configured for this Worker. */
 export function origins(env: Env): Origins {
 	const app = new URL(env.APP_ORIGIN).origin;
-	if (!env.CONTENT_ORIGIN.includes('{label}.')) {
-		throw new Error('CONTENT_ORIGIN must look like https://{label}.example.dev');
+	const template = /^(https?:\/\/)([a-z0-9-]*)\{label\}([a-z0-9-]*\.[a-z0-9.-]+(?::\d+)?)$/.exec(
+		env.CONTENT_ORIGIN,
+	);
+	if (!template) {
+		throw new Error(
+			'CONTENT_ORIGIN must have {label} in the first part of the host name, like ' +
+				'https://{label}.example.dev or https://{label}-mock.example.com',
+		);
 	}
-	const sample = new URL(env.CONTENT_ORIGIN.replace('{label}', 'x'));
-	const suffix = sample.host.slice(1); // ".example.dev" plus the port, if any
-	return {
+	const [, scheme, before, after] = template;
+	const o: Origins = {
 		app,
-		content: (label) => `${sample.protocol}//${label}${suffix}`,
+		content: (label) => `${scheme}${before}${label}${after}`,
 		labelOf(host) {
-			if (!host.endsWith(suffix)) return null;
-			const label = host.slice(0, -suffix.length);
+			if (!host.startsWith(before) || !host.endsWith(after)) return null;
+			const label = host.slice(before.length, host.length - after.length);
 			return LABEL_PATTERN.test(label) ? label : null;
 		},
-		contentSource: `${sample.protocol}//*${suffix}`,
 	};
+	// A request to the app would otherwise be served as a mock's files.
+	if (o.labelOf(new URL(app).host)) {
+		throw new Error('APP_ORIGIN must not look like a CONTENT_ORIGIN host');
+	}
+	return o;
 }
 
 // Eight characters of base32 are 2^40 labels: drawing one already taken is rare, and the primary

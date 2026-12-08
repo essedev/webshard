@@ -42,6 +42,18 @@ A mock is any static HTML, and the three common kinds ask different things of co
 - **Agents as labelled members**: a key of their own, shown as "agent of" a person in the review
   page and the activity log, revocable without touching the person's key.
 
+## Install
+
+- **Mocks on the path, for installs without subdomains**, like a Worker on `workers.dev`, which
+  takes no wildcard names. The mock's files would be served under the app host with
+  `Content-Security-Policy: sandbox` without `allow-same-origin`, which gives them an opaque
+  origin even when opened outside the frame. What it costs: localStorage, sessionStorage,
+  IndexedDB and cookies throw in the mock (an in-memory stand-in injected before the page's
+  scripts keeps simple pages working, but forgets on reload, and whether it can be installed in
+  time in every browser is to be checked), files fetched by the mock need
+  `Access-Control-Allow-Origin`, and the review page must check frame messages by window, since
+  the origin is `null`. A second way of serving to keep tested; worth it once someone needs it.
+
 ## Housekeeping
 
 - Periodic cleanup (Cron Trigger) of the files of mocks removed or expired more than N days ago,

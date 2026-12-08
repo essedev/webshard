@@ -45,15 +45,15 @@ Il link è l'unico segreto. È un compromesso voluto, e ha dei limiti:
   Le risposte sono `private, no-cache`.
 - Chi riceve un link lo può inoltrare. Per un mock che non deve circolare, metti Cloudflare
   Access davanti a un percorso dedicato invece di affidarti al link.
-- Ogni mock gira in un frame su un sottodominio tutto suo, quindi il suo JavaScript non può
+- Ogni mock gira in un frame su un nome host tutto suo, quindi il suo JavaScript non può
   leggere i dati di un altro mock, le chiavi dei commenti né la pagina di revisione intorno.
 - Il token di upload si confronta in tempo costante. Gli upload hanno un limite di 200 file e
   50 MB.
 
 ## Installazione
 
-Serve: un account Cloudflare con una zona usata solo per mockbox, Workers, R2 e D1; Node 24 o
-successivo; pnpm.
+Serve: un account Cloudflare con una zona (un dominio dedicato isola meglio, vedi sotto),
+Workers, R2 e D1; Node 24 o successivo; pnpm.
 
 ```bash
 git clone https://github.com/essedev/mockbox && cd mockbox
@@ -63,10 +63,25 @@ pnpm exec wrangler r2 bucket create mockbox
 pnpm exec wrangler d1 create mockbox    # put its id in wrangler.jsonc
 ```
 
-Imposta il tuo dominio in `wrangler.jsonc`: le due `routes` (l'apex come dominio personalizzato,
-i sottodomini come route), `APP_ORIGIN` e `CONTENT_ORIGIN`, e aggiungi un record DNS wildcard
-(`*`) proxato per i sottodomini. I mock girano un livello sotto il dominio, la profondità che il
-certificato gratuito copre. Poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
+Imposta i tuoi nomi host in `wrangler.jsonc`: le due `routes` (l'app come dominio
+personalizzato, gli host dei mock come route), `APP_ORIGIN` e `CONTENT_ORIGIN`, e aggiungi alla
+zona un record DNS wildcard (`*`) proxato. Ogni mock riceve un nome host un livello sotto il
+dominio, la profondità che il certificato gratuito copre, in una di due forme:
+
+| Assetto                  | `APP_ORIGIN`               | `CONTENT_ORIGIN`                   | Route dei mock         |
+| ------------------------ | -------------------------- | ---------------------------------- | ---------------------- |
+| Un dominio dedicato      | `https://mockbox.example`  | `https://{label}.mockbox.example`  | `*.mockbox.example/*`  |
+| Accanto ad altri servizi | `https://mock.example.com` | `https://{label}-mock.example.com` | `*-mock.example.com/*` |
+
+Un dominio dedicato isola meglio. Accanto ad altri servizi un mock è same-site con loro: il suo
+JavaScript potrebbe impostare cookie per tutto il dominio, o leggere i loro se ne impostano uno
+per tutto il dominio senza `HttpOnly`, e se un mock venisse segnalato come phishing la
+segnalazione ricadrebbe sul dominio. Va bene quando pubblicate solo tu e il tuo team. Il record
+wildcard fa anche rispondere da Cloudflare ogni nome inutilizzato della zona, invece di farlo
+risultare inesistente. Nomi più profondi, come `{label}.mock.example.com`, richiedono l'Advanced
+Certificate Manager di Cloudflare, a pagamento.
+
+Poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
 a schermo:
 
 ```bash

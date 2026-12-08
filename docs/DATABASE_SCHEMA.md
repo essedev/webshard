@@ -7,7 +7,7 @@ the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not at a table.
 
 ## labels
 
-The subdomain of each mock, `<label>.<domain>`.
+The host of each mock: `CONTENT_ORIGIN` with the label filled in.
 
 | Column       | Type | Notes                                                           |
 | ------------ | ---- | --------------------------------------------------------------- |

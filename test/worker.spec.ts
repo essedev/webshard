@@ -1,7 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { getManifest, newId, putManifest } from '../src/mocks';
-import { claimLabel } from '../src/origins';
+import { claimLabel, origins } from '../src/origins';
 
 const BASE = 'https://mock.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
@@ -29,7 +29,7 @@ function form(files: Record<string, string>, extra: Record<string, string> = {})
 // A file of a mock on its own origin, where the files are served.
 // The origin of a mock: its subdomain label is in the manifest.
 async function origin(id: string) {
-	return `https://${(await getManifest(env.MOCKS, id))!.subdomain}.mock.esse.dev`;
+	return `https://${(await getManifest(env.MOCKS, id))!.subdomain}-mock.esse.dev`;
 }
 
 async function file(m: { id: string }, path = '', init?: RequestInit) {
@@ -134,7 +134,7 @@ describe('serving', () => {
 			`${own}/${m.id}/nope.html`,
 			`${other}/${m.id}/`,
 			`${own}/_c/review.js`,
-			`https://abc.mock.esse.dev/${m.id}/`,
+			`https://abc-mock.esse.dev/${m.id}/`,
 			`https://elsewhere.dev/${m.id}/`,
 		]) {
 			const res = await SELF.fetch(url);
@@ -150,17 +150,17 @@ describe('serving', () => {
 		expect(label).toMatch(/^[a-z2-7]{8}$/);
 		const res = await SELF.fetch(`${m.url}?x=1`);
 		const html = await res.text();
-		expect(html).toContain(`src="https://${label}.mock.esse.dev/${m.id}/?x=1"`);
+		expect(html).toContain(`src="https://${label}-mock.esse.dev/${m.id}/?x=1"`);
 		expect(html).toContain('sandbox="allow-scripts allow-same-origin');
 		expect(html).not.toContain('<h1>hi</h1>');
 		const csp = res.headers.get('Content-Security-Policy')!;
 		expect(csp).toContain("script-src 'self'");
-		expect(csp).toContain('frame-src https://*.mock.esse.dev');
+		expect(csp).toContain(`frame-src https://${label}-mock.esse.dev`);
 		expect(csp).toContain("frame-ancestors 'none'");
 
 		const asset = await SELF.fetch(`${m.url}a.css`, { redirect: 'manual' });
 		expect(asset.status).toBe(302);
-		expect(asset.headers.get('Location')).toBe(`https://${label}.mock.esse.dev/${m.id}/a.css`);
+		expect(asset.headers.get('Location')).toBe(`https://${label}-mock.esse.dev/${m.id}/a.css`);
 	});
 
 	it('appends the frame script to the pages of the mock and serves it', async () => {
@@ -370,6 +370,46 @@ describe('migration to versions', () => {
 		});
 		const report = (await res.json()) as { skipped: { id: string }[] };
 		expect(report.skipped.map((s) => s.id)).toContain(id);
+	});
+});
+
+describe('origins', () => {
+	const of = (app: string, content: string) =>
+		origins({ ...env, APP_ORIGIN: app, CONTENT_ORIGIN: content });
+
+	it('read the label from a host on a domain of its own or beside other services', () => {
+		const own = of('https://mockbox.example', 'https://{label}.mockbox.example');
+		expect(own.content('abcdefgh')).toBe('https://abcdefgh.mockbox.example');
+		expect(own.labelOf('abcdefgh.mockbox.example')).toBe('abcdefgh');
+		expect(own.labelOf('mockbox.example')).toBeNull();
+
+		const shared = of('https://mock.esse.dev', 'https://{label}-mock.esse.dev');
+		expect(shared.content('abcdefgh')).toBe('https://abcdefgh-mock.esse.dev');
+		expect(shared.labelOf('abcdefgh-mock.esse.dev')).toBe('abcdefgh');
+		for (const host of ['mock.esse.dev', 'status.esse.dev', 'x.abcdefgh-mock.esse.dev']) {
+			expect(shared.labelOf(host), host).toBeNull();
+		}
+
+		const local = of('http://localhost:4630', 'http://{label}.localhost:4630');
+		expect(local.labelOf('abcdefgh.localhost:4630')).toBe('abcdefgh');
+		expect(local.labelOf('abcdefgh.localhost:9999')).toBeNull();
+	});
+
+	it('refuse a template without {label} in the first part of the host name', () => {
+		for (const content of [
+			'https://mockbox.example',
+			'https://mock.{label}.example',
+			'https://{label}',
+			'ftp://{label}.mockbox.example',
+		]) {
+			expect(() => of('https://mockbox.example', content), content).toThrow('CONTENT_ORIGIN');
+		}
+	});
+
+	it('refuse an app origin that would be read as a mock host', () => {
+		expect(() => of('https://abcdefgh.mockbox.example', 'https://{label}.mockbox.example')).toThrow(
+			'APP_ORIGIN',
+		);
 	});
 });
 

@@ -77,7 +77,8 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 	const r = await resolve(env, url);
 	if (!r) return notFound();
 	if (r.kind === 'redirect') return redirect(r.status, r.location);
-	const target = `${o.content(r.subdomain)}${url.pathname}${url.search}`;
+	const frameOrigin = o.content(r.subdomain);
+	const target = `${frameOrigin}${url.pathname}${url.search}`;
 	if (!isHtml(r.path)) return redirect(302, target);
 
 	const html = `<!doctype html>
@@ -93,7 +94,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 <iframe id="mockbox-frame" title="mock" src="${escapeAttr(target)}"
  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation"
  allow="fullscreen; clipboard-write"
- data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(new URL(target).origin)}"></iframe>
+ data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(frameOrigin)}"></iframe>
 </body>
 </html>`;
 	return new Response(html, {
@@ -102,7 +103,8 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 			'Content-Type': 'text/html; charset=utf-8',
 			'Cache-Control': 'private, no-cache',
 			// The page that holds the keys runs only its own script, talks only to its own API and
-			// frames only mock origins; nothing may frame it.
+			// frames only this mock's origin; nothing may frame it. The origin is spelled out:
+			// a CSP wildcard covers whole labels only, so `https://*-mock.example.com` is not one.
 			'Content-Security-Policy': [
 				"default-src 'none'",
 				"script-src 'self'",
@@ -110,7 +112,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 				// The WebSocket of live updates, spelled out: not every browser counts it as 'self'.
 				`connect-src 'self' ${o.app.replace(/^http/, 'ws')}`,
 				"img-src 'self' data:",
-				`frame-src ${o.contentSource}`,
+				`frame-src ${frameOrigin}`,
 				"base-uri 'none'",
 				"form-action 'none'",
 				"frame-ancestors 'none'",

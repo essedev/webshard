@@ -8,13 +8,11 @@ from versions and comments to the five milestones of the review loop.
 
 ## Next
 
-- [ ] Register the domain: the name stays mockbox; on 2026-11-21 RDAP found no registration for
-      `mockbox.dev` or `mockbox.page` (`mockbox.app` is taken). A zone that hosts nothing else.
-- [ ] Deploy: set the domain and the D1 id in `wrangler.jsonc` (`make deploy` refuses the
-      examples), add the proxied wildcard DNS record, `make deploy`, then
-      `POST /_api/migrate-versions` once (versions and subdomain labels for the mocks stored
-      before) and drop the endpoint in the next commit. Keep `mock.esse.dev` as a permanent
-      redirect to the new domain, so the links already sent keep working.
+- [ ] Deploy on `mock.esse.dev`, mocks on `<label>-mock.esse.dev` (`wrangler.jsonc` has both):
+      create the D1 database and put its id in `wrangler.jsonc` (`make deploy` refuses the
+      example), add a proxied `*` record to the esse.dev zone if it has none, `make deploy`, then
+      `POST /_api/migrate-versions` once (versions and labels for the mocks stored before) and
+      drop the endpoint in the next commit. The links already sent keep their host.
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 
@@ -40,7 +38,7 @@ resolves, and a size one person can read in an hour.
 ### Milestones, in order
 
 1. **Isolated origins** (built). The page with the bar and the comments stays on the main host; the mock
-   runs in an iframe at `<label>.<domain>/<id>/`, one subdomain per mock. The label is random but
+   runs in an iframe on a host of its own, `<label>.<domain>/<id>/` or `<label>-mock.<domain>/<id>/`. The label is random but
    not secret: hostnames often travel in clear in DNS queries even where ECH hides them in TLS, so
    the id stays in the path. The two sides talk through `postMessage`, each checking the other's
    origin; anchoring runs in a script inside the frame, the bar and the keys outside it, under a
@@ -68,12 +66,14 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
 
 ### Decisions
 
-- **The domain.** One domain for the product, hosting nothing else and setting no cookies: the
-  bar at its apex, mocks one level below (`<label>.<domain>`), the only depth Universal SSL
-  covers for free; deeper names need the paid Advanced Certificate Manager. A Worker route
-  `*.<domain>/*` with a proxied wildcard DNS record; Custom Domains take no wildcards. The name
-  of the product, and so the domain, is open and needed only for the deploy: in code it is
-  configuration, and `<label>.localhost` in development.
+- **The host names.** Mocks one level below a domain, the only depth Universal SSL covers for
+  free; deeper names need the paid Advanced Certificate Manager. Two shapes, chosen in
+  `CONTENT_ORIGIN`: `<label>.<domain>` on a domain of its own, `<label>-mock.<domain>` beside
+  other services. On 2026-12-08 mockbox stays on `mock.esse.dev` with the second: no domain to
+  buy and nothing lost in the mocks, against being same-site with the other esse.dev services
+  (ARCHITECTURE, "Deliberate limits"). A domain of its own is a change of configuration away.
+  Serving mocks on the path with a CSP sandbox was weighed and kept for later (BACKLOG): no
+  subdomains at all, but no storage in the mocks.
 - **The plain link keeps commenting.** A personal link is an option for a verified name, never
   the only way in; the identity the browser generates stays.
 - **Threads only the team sees**, so the team reviews a mock before the client does on the same

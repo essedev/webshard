@@ -29,7 +29,7 @@ async function createMock(files: Record<string, string> = { 'index.html': '<h1>h
 // A file of a mock on its own origin, where the frame script is appended to pages.
 async function mockFile(id: string, path = '', init?: RequestInit) {
 	const label = (await getManifest(env.MOCKS, id))!.subdomain;
-	return SELF.fetch(`https://${label}.mock.esse.dev/${id}/${path}`, init);
+	return SELF.fetch(`https://${label}-mock.esse.dev/${id}/${path}`, init);
 }
 
 async function api(method: string, path: string, body?: object) {
