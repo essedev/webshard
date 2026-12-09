@@ -72,8 +72,8 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
 - **The host names.** Mocks one level below a domain, the only depth Universal SSL covers for
   free; deeper names need the paid Advanced Certificate Manager. Two shapes, chosen in
   `CONTENT_ORIGIN`: `<label>.<domain>` on a domain of its own, `<label>-webshard.<domain>` beside
-  other services. On 2026-12-09 webshard moves to `webshard.esse.dev` with the second, and `mock.esse.dev` is retired
-  without a redirect, so links sent before stop working: no domain to
+  other services. On 2026-12-09 webshard moves to `webshard.esse.dev` with the second, and `mock.esse.dev` only
+  redirects there for good (`LEGACY_ORIGINS`), so the links sent before keep working: no domain to
   buy and nothing lost in the mocks, against being same-site with the other esse.dev services
   (ARCHITECTURE, "Deliberate limits"). A domain of its own is a change of configuration away.
   Serving mocks on the path with a CSP sandbox was weighed and kept for later (BACKLOG): no

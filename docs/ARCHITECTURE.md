@@ -13,7 +13,8 @@ webshard does not ask which, and serves and comments them the same way.
 
 - **Worker** (`src/`), on the host names set in `wrangler.jsonc`: the app (`APP_ORIGIN`)
   serves the review page, the API and the comments, each mock's own host (`CONTENT_ORIGIN`) its
-  files. `workers.dev` and preview URLs are off, so there is no second
+  files. A host the app lived on before (`LEGACY_ORIGINS`, here `mock.esse.dev`) answers every
+  path with a permanent redirect to the same path on the app. `workers.dev` and preview URLs are off, so there is no second
   way into the same links.
 - **R2**, the bucket named in `wrangler.jsonc`:
   - `m/<id>/<n>/<path>`: the files of version `n` of the mock;

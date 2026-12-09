@@ -17,6 +17,8 @@
 	"routes": [
 		{ "pattern": "webshard.esse.dev", "custom_domain": true },
 		{ "pattern": "*-webshard.esse.dev/*", "zone_name": "esse.dev" },
+		// The app's earlier host, kept only to redirect (LEGACY_ORIGINS below).
+		{ "pattern": "mock.esse.dev", "custom_domain": true },
 	],
 	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`. This install's
 	// bucket predates the rename to webshard and keeps its name; a new install names its own.
@@ -43,9 +45,12 @@
 	// The review page and the API live on APP_ORIGIN; each mock runs in a frame on its own
 	// host, CONTENT_ORIGIN with `{label}` filled in. One level below the domain, the depth
 	// the free certificate covers. `.dev.vars` points both at localhost in development.
+	// LEGACY_ORIGINS: hosts the app lived on before, comma separated, each redirected for good to
+	// the same path on APP_ORIGIN, so the links sent from there keep working. Empty for none.
 	"vars": {
 		"APP_ORIGIN": "https://webshard.esse.dev",
 		"CONTENT_ORIGIN": "https://{label}-webshard.esse.dev",
+		"LEGACY_ORIGINS": "https://mock.esse.dev",
 	},
 	// Secret `UPLOAD_TOKEN` (wrangler secret put): the bearer token of the `/_api` routes.
 	// Optional secrets WEBHOOK_URL and WEBHOOK_SECRET: new comments are posted there (webhook.ts).

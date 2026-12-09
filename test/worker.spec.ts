@@ -379,3 +379,21 @@ describe('subdomain labels', () => {
 		expect(row).toBeNull();
 	});
 });
+
+describe('legacy host', () => {
+	it('redirects every path of an earlier app host to the same path on the app', async () => {
+		const res = await SELF.fetch('https://mock.esse.dev/1551V8egh8RAsGSRKcSARK/@2/a.html?x=1', {
+			redirect: 'manual',
+		});
+		expect(res.status).toBe(301);
+		expect(res.headers.get('Location')).toBe(
+			'https://webshard.esse.dev/1551V8egh8RAsGSRKcSARK/@2/a.html?x=1',
+		);
+		const post = await SELF.fetch('https://mock.esse.dev/_api/mocks', {
+			method: 'POST',
+			redirect: 'manual',
+		});
+		expect(post.status).toBe(308);
+		expect(post.headers.get('Location')).toBe('https://webshard.esse.dev/_api/mocks');
+	});
+});
