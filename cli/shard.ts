@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import {
 	type Activity,
 	type Comment,
+	count,
 	formatActivity,
 	formatComments,
 	formatDate,
@@ -263,7 +264,7 @@ function describe(m: Mock): string {
 	const state = m.deletedAt ? 'removed' : m.live ? 'live' : 'expired';
 	return [
 		m.url,
-		`  ${state}, version ${m.version}, ${m.files.length} files${m.comments ? ', comments on' : ''}` +
+		`  ${state}, version ${m.version}, ${count(m.files.length, 'file')}${m.comments ? ', comments on' : ''}` +
 			(m.label ? `, "${m.label}"` : ''),
 		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
 	].join('\n');
@@ -424,8 +425,8 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 			list
 				.map(
 					(m) =>
-						`${m.name}${m.role === 'owner' ? ' (owner)' : ''}  ${m.devices} device` +
-						`${m.devices === 1 ? '' : 's'}, since ${formatDate(m.created_at)}`,
+						`${m.name}${m.role === 'owner' ? ' (owner)' : ''}  ${count(m.devices, 'device')}` +
+						`, since ${formatDate(m.created_at)}`,
 				)
 				.join('\n'),
 		);
@@ -547,7 +548,7 @@ async function main() {
 					.toReversed()
 					.map(
 						(v) =>
-							`${m.url}@${v.n}/  ${formatDate(v.createdAt)}, ${v.files.length} files` +
+							`${m.url}@${v.n}/  ${formatDate(v.createdAt)}, ${count(v.files.length, 'file')}` +
 							(v.n === m.version ? ' (served at the link)' : '') +
 							(v.message ? `\n    ${v.message}` : ''),
 					)

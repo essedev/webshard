@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
 	type Comment,
+	count,
 	formatActivity,
 	formatComments,
 	localRefs,
 	parseDuration,
 	parseInvite,
 } from '../cli/lib';
+
+describe('count', () => {
+	it('keeps the noun singular only for one', () => {
+		expect(count(1, 'file')).toBe('1 file');
+		expect(count(0, 'file')).toBe('0 files');
+		expect(count(23, 'file')).toBe('23 files');
+	});
+});
 
 describe('parseDuration', () => {
 	it('converts units to seconds and none to null', () => {

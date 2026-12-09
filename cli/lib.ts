@@ -34,6 +34,11 @@ export function localRefs(source: string): string[] {
 	return [...refs];
 }
 
+/** A count with its noun, plural unless the count is one: "1 file", "3 files". */
+export function count(n: number, noun: string): string {
+	return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
 export function formatDate(iso: string | null): string {
 	return iso ? iso.slice(0, 16).replace('T', ' ') : '-';
 }
