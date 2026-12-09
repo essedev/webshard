@@ -29,7 +29,7 @@ function form(files: Record<string, string>, extra: Record<string, string> = {})
 // A file of a mock on its own origin, where the files are served.
 // The origin of a mock: its subdomain label is in the manifest.
 async function origin(id: string) {
-	return `https://${(await getManifest(env.MOCKS, id))!.subdomain}-mock.esse.dev`;
+	return `https://${(await getManifest(env.MOCKS, id))!.subdomain}-webshard.esse.dev`;
 }
 
 async function file(m: { id: string }, path = '', init?: RequestInit) {
@@ -134,7 +134,7 @@ describe('serving', () => {
 			`${own}/${m.id}/nope.html`,
 			`${other}/${m.id}/`,
 			`${own}/_c/review.js`,
-			`https://abc-mock.esse.dev/${m.id}/`,
+			`https://abc-webshard.esse.dev/${m.id}/`,
 			`https://elsewhere.dev/${m.id}/`,
 		]) {
 			const res = await SELF.fetch(url);
@@ -150,17 +150,17 @@ describe('serving', () => {
 		expect(label).toMatch(/^[a-z2-7]{8}$/);
 		const res = await SELF.fetch(`${m.url}?x=1`);
 		const html = await res.text();
-		expect(html).toContain(`src="https://${label}-mock.esse.dev/${m.id}/?x=1"`);
+		expect(html).toContain(`src="https://${label}-webshard.esse.dev/${m.id}/?x=1"`);
 		expect(html).toContain('sandbox="allow-scripts allow-same-origin');
 		expect(html).not.toContain('<h1>hi</h1>');
 		const csp = res.headers.get('Content-Security-Policy')!;
 		expect(csp).toContain("script-src 'self'");
-		expect(csp).toContain(`frame-src https://${label}-mock.esse.dev`);
+		expect(csp).toContain(`frame-src https://${label}-webshard.esse.dev`);
 		expect(csp).toContain("frame-ancestors 'none'");
 
 		const asset = await SELF.fetch(`${m.url}a.css`, { redirect: 'manual' });
 		expect(asset.status).toBe(302);
-		expect(asset.headers.get('Location')).toBe(`https://${label}-mock.esse.dev/${m.id}/a.css`);
+		expect(asset.headers.get('Location')).toBe(`https://${label}-webshard.esse.dev/${m.id}/a.css`);
 	});
 
 	it('appends the frame script to the pages of the mock and serves it', async () => {
@@ -383,10 +383,10 @@ describe('origins', () => {
 		expect(own.labelOf('abcdefgh.webshard.example')).toBe('abcdefgh');
 		expect(own.labelOf('webshard.example')).toBeNull();
 
-		const shared = of('https://mock.esse.dev', 'https://{label}-mock.esse.dev');
-		expect(shared.content('abcdefgh')).toBe('https://abcdefgh-mock.esse.dev');
-		expect(shared.labelOf('abcdefgh-mock.esse.dev')).toBe('abcdefgh');
-		for (const host of ['mock.esse.dev', 'status.esse.dev', 'x.abcdefgh-mock.esse.dev']) {
+		const shared = of('https://mock.esse.dev', 'https://{label}-webshard.esse.dev');
+		expect(shared.content('abcdefgh')).toBe('https://abcdefgh-webshard.esse.dev');
+		expect(shared.labelOf('abcdefgh-webshard.esse.dev')).toBe('abcdefgh');
+		for (const host of ['mock.esse.dev', 'status.esse.dev', 'x.abcdefgh-webshard.esse.dev']) {
 			expect(shared.labelOf(host), host).toBeNull();
 		}
 

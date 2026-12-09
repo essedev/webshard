@@ -8,7 +8,7 @@ from versions and comments to the five milestones of the review loop.
 
 ## Next
 
-- [ ] Deploy on `mock.esse.dev`, mocks on `<label>-mock.esse.dev` (`wrangler.jsonc` has both):
+- [ ] Deploy on `mock.esse.dev`, mocks on `<label>-webshard.esse.dev` (`wrangler.jsonc` has both):
       create the D1 database and put its id in `wrangler.jsonc` (`make deploy` refuses the
       example), add a proxied `*` record to the esse.dev zone if it has none, `make deploy`, then
       `POST /_api/migrate-versions` once (versions and labels for the mocks stored before) and
@@ -38,7 +38,7 @@ resolves, and a size one person can read in an hour.
 ### Milestones, in order
 
 1. **Isolated origins** (built). The page with the bar and the comments stays on the main host; the mock
-   runs in an iframe on a host of its own, `<label>.<domain>/<id>/` or `<label>-mock.<domain>/<id>/`. The label is random but
+   runs in an iframe on a host of its own, `<label>.<domain>/<id>/` or `<label>-webshard.<domain>/<id>/`. The label is random but
    not secret: hostnames often travel in clear in DNS queries even where ECH hides them in TLS, so
    the id stays in the path. The two sides talk through `postMessage`, each checking the other's
    origin; anchoring runs in a script inside the frame, the bar and the keys outside it, under a
@@ -74,7 +74,7 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
   mock (`/_api/mocks`, `mock_id`). The R2 bucket of this install keeps the name `mockbox`.
 - **The host names.** Mocks one level below a domain, the only depth Universal SSL covers for
   free; deeper names need the paid Advanced Certificate Manager. Two shapes, chosen in
-  `CONTENT_ORIGIN`: `<label>.<domain>` on a domain of its own, `<label>-mock.<domain>` beside
+  `CONTENT_ORIGIN`: `<label>.<domain>` on a domain of its own, `<label>-webshard.<domain>` beside
   other services. On 2026-12-08 webshard stays on `mock.esse.dev` with the second: no domain to
   buy and nothing lost in the mocks, against being same-site with the other esse.dev services
   (ARCHITECTURE, "Deliberate limits"). A domain of its own is a change of configuration away.

@@ -10,13 +10,13 @@
 	// Served only on its own host names: the workers.dev address would be a second public
 	// entry point for the same links. The app is a Custom Domain; the mock hosts need a route,
 	// since Custom Domains take no wildcards, and a proxied wildcard DNS record. The route's
-	// `*` matches any characters, so `*-mock.esse.dev/*` takes the mocks and leaves the other
+	// `*` matches any characters, so `*-webshard.esse.dev/*` takes the mocks and leaves the other
 	// services on esse.dev alone. On a domain of its own: `*.<domain>/*` (README "Install").
 	"workers_dev": false,
 	"preview_urls": false,
 	"routes": [
 		{ "pattern": "mock.esse.dev", "custom_domain": true },
-		{ "pattern": "*-mock.esse.dev/*", "zone_name": "esse.dev" },
+		{ "pattern": "*-webshard.esse.dev/*", "zone_name": "esse.dev" },
 	],
 	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`. This install's
 	// bucket predates the rename to webshard and keeps its name; a new install names its own.
@@ -45,7 +45,7 @@
 	// the free certificate covers. `.dev.vars` points both at localhost in development.
 	"vars": {
 		"APP_ORIGIN": "https://mock.esse.dev",
-		"CONTENT_ORIGIN": "https://{label}-mock.esse.dev",
+		"CONTENT_ORIGIN": "https://{label}-webshard.esse.dev",
 	},
 	// Secret `UPLOAD_TOKEN` (wrangler secret put): the bearer token of the `/_api` routes.
 	// Optional secrets WEBHOOK_URL and WEBHOOK_SECRET: new comments are posted there (webhook.ts).

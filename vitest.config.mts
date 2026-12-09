@@ -12,7 +12,7 @@ export default defineConfig({
 				bindings: {
 					UPLOAD_TOKEN: 'test-token',
 					APP_ORIGIN: 'https://mock.esse.dev',
-					CONTENT_ORIGIN: 'https://{label}-mock.esse.dev',
+					CONTENT_ORIGIN: 'https://{label}-webshard.esse.dev',
 					TEST_MIGRATIONS: migrations,
 				},
 			},

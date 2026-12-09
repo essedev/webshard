@@ -63,7 +63,7 @@ webshard does not ask which, and serves and comments them the same way.
   a server nobody chose.
 - **Isolated origins**: `/<id>/<path>` on the app origin answers with the review page, which
   frames the same path on the mock's own origin, `CONTENT_ORIGIN` with its label filled in:
-  `<label>.<domain>` on a domain of its own, `<label>-mock.<domain>` beside other services (the
+  `<label>.<domain>` on a domain of its own, `<label>-webshard.<domain>` beside other services (the
   Worker route's `*` matches any characters, so it takes only the mocks). The label is 8 random
   base32 characters drawn when the mock is created; the primary key of the `labels` table in D1
   makes it unique, so two mocks never share an origin (a label already taken is drawn again),
