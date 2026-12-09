@@ -578,7 +578,10 @@ export async function createReviewer(
 			)
 			.bind(mockId, name)
 			.first();
-		if (taken) throw new BadRequest(`"${name}" is already invited to this mock`);
+		if (taken)
+			throw new BadRequest(
+				`"${name}" already has a personal link to this shard: revoke it first to make a new one`,
+			);
 	}
 	const key = newId();
 	const reviewer: Reviewer = {
@@ -700,6 +703,19 @@ export async function missingThreads(
 		.all<{ number: number }>();
 	const found = new Set(results.map((r) => r.number));
 	return numbers.filter((n) => !found.has(n));
+}
+
+/** Moves the comments written on a proposal to the version it was accepted as. */
+export async function moveProposalThreads(
+	db: D1Database,
+	mockId: string,
+	proposal: number,
+	version: number,
+): Promise<void> {
+	await db
+		.prepare('UPDATE comments SET proposal = NULL, version = ? WHERE mock_id = ? AND proposal = ?')
+		.bind(version, mockId, proposal)
+		.run();
 }
 
 /** The thread numbers among `numbers` that were written on proposal `proposal`. */

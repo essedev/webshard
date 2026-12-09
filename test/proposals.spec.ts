@@ -435,3 +435,65 @@ describe('proposals', () => {
 		});
 	});
 });
+
+describe('guards from the personas round', () => {
+	const MARKED = 'a\n<<<<<<< proposal\nb\n=======\nc\n>>>>>>> version 2\nd\n';
+
+	it('never publish or propose a page that still holds conflict markers', async () => {
+		const m = await create();
+		const pushed = await push(m.id, { 'index.html': MARKED });
+		expect(pushed.status).toBe(400);
+		expect(((await pushed.json()) as { error: string }).error).toContain(
+			'conflict markers are still in index.html',
+		);
+		expect((await proposeTo(m.id, { 'index.html': MARKED })).status).toBe(400);
+		// Forced, a push goes out as it is: the owner said so.
+		expect((await push(m.id, { 'index.html': MARKED }, { force: '1' })).status).toBe(200);
+	});
+
+	it('keep the pages a browser did not drop when it asks to inherit them', async () => {
+		const m = await create({ 'index.html': 'home', 'servizi.html': 'servizi' });
+		expect((await push(m.id, { 'index.html': 'home 2' }, { inherit: '1' })).status).toBe(200);
+		expect(await served(m.id, 'servizi.html')).toBe('servizi');
+		expect(await served(m.id)).toBe('home 2');
+	});
+
+	it('move the threads of an accepted proposal to the version it became', async () => {
+		const m = await create();
+		const p = (await (await proposeTo(m.id, { 'index.html': `${PAGE}x\n` })).json()) as Proposal;
+		const { key } = await member();
+		const thread = (await (
+			await review('POST', m.id, '', key, {
+				proposal: p.n,
+				page: 'index.html',
+				anchor: { selector: 'h1' },
+				body: 'Darker?',
+			})
+		).json()) as { id: string };
+		await call('POST', `/${m.id}/proposals/${p.n}/accept`);
+		const { comments } = (await (await review('GET', m.id, '', key)).json()) as {
+			comments: { id: string; proposal: number | null; version: number }[];
+		};
+		expect(comments.find((c) => c.id === thread.id)).toMatchObject({ proposal: null, version: 2 });
+	});
+
+	it('give a page a new ETag in each version, even when its bytes did not change', async () => {
+		const m = await create({ 'index.html': 'same', 'other.html': 'a' });
+		const first = (await SELF.fetch(`${await contentOrigin(m.id)}/${m.id}/`)).headers.get('ETag');
+		await push(m.id, { 'index.html': 'same', 'other.html': 'b' });
+		const second = (await SELF.fetch(`${await contentOrigin(m.id)}/${m.id}/`)).headers.get('ETag');
+		expect(second).not.toBe(first);
+	});
+
+	it('let the owner give themselves a name', async () => {
+		const res = await SELF.fetch(`${BASE}/_api/me`, {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${OWNER}`, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name: 'Simone' }),
+		});
+		expect(await res.json()).toMatchObject({ name: 'Simone', role: 'owner' });
+		const m = await create();
+		await push(m.id, { 'index.html': 'two' });
+		expect((await mock(m.id)).versions[1].by).toBe('Simone');
+	});
+});

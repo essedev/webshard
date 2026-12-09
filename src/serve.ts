@@ -226,7 +226,12 @@ export async function serveMockFile(
 	obj.writeHttpMetadata(headers);
 	// The script carries whether comments are on and what it shows: neither may get a 304 from
 	// a copy that said otherwise.
-	const etag = `"${obj.etag}-f${r.comments ? 1 : 0}${r.proposal === null ? '' : `p${r.proposal}`}"`;
+	// The appended script names the version or proposal on show: a page unchanged between two
+	// versions has the same bytes, so the ETag must carry the version too, or the browser keeps
+	// the copy that says the older one.
+	const shown =
+		r.proposal === null ? `v${r.version.n}` : `p${r.proposal}r${(r.version as Proposal).rev}`;
+	const etag = `"${obj.etag}-f${r.comments ? 1 : 0}-${shown}"`;
 	headers.set('ETag', etag);
 	if (request.headers.get('If-None-Match') === etag || request.method === 'HEAD') {
 		await obj.body.cancel();

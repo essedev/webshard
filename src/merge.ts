@@ -18,6 +18,11 @@ const TEXT = /\.(html?|css|m?js|json|svg|txt|md|xml|csv)$/i;
 // A bound on the work of one diff: two versions of a page an agent edited differ by far less.
 const MAX_EDITS = 2000;
 
+/** Whether a text still holds a conflict block a merge left in it, start, middle and end. */
+export function hasConflictMarkers(text: string): boolean {
+	return /^<{7}( .*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}( .*)?$/m.test(text);
+}
+
 /** Whether a path merges by lines: the kinds of file an agent writes as text. */
 export function isText(path: string): boolean {
 	return TEXT.test(path);

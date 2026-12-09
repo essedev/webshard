@@ -6,9 +6,9 @@
 // proposals onto itself, so a proposal is always either on the latest version or marked as in
 // conflict with it, and accepting one never needs a merge (docs/features/PROPOSALS.md).
 
-import { missingThreads, proposalThreads, resolveThreads } from './comments';
+import { missingThreads, moveProposalThreads, proposalThreads, resolveThreads } from './comments';
 import { BadRequest, Conflict } from './http';
-import { type Source, mergeTree } from './merge';
+import { type Source, hasConflictMarkers, isText, mergeTree } from './merge';
 import {
 	type Manifest,
 	type Proposal,
@@ -133,10 +133,30 @@ export async function versionFiles(
 	bucket: R2Bucket,
 	m: Manifest,
 	files: UploadFile[],
+	inherit = false,
 ): Promise<{ dir: string; from: Record<string, string>; files: string[] }> {
 	const refs = await uploadRefs(files);
-	reuse(refs, await refsOf(bucket, m.id, latest(m)));
+	const kept = await refsOf(bucket, m.id, latest(m));
+	reuse(refs, kept);
+	// A browser drops the files it changed: the others stay as the latest version has them.
+	if (inherit) for (const [path, ref] of kept) if (!refs.has(path)) refs.set(path, ref);
 	return store(bucket, m.id, 'v', refs);
+}
+
+/**
+ * Refuses files that still hold a conflict block: a merge left it for someone to resolve, and
+ * whatever path the files took (the CLI, the MCP server, a drop in the browser), it must not
+ * reach a client.
+ */
+export function refuseConflictMarkers(files: UploadFile[]): void {
+	for (const f of files) {
+		if (!isText(f.path)) continue;
+		if (hasConflictMarkers(new TextDecoder().decode(f.body))) {
+			throw new BadRequest(
+				`conflict markers are still in ${f.path}: resolve them (keep what both sides meant), then send it again`,
+			);
+		}
+	}
 }
 
 /** The newer versions a push or a proposal made from `base` would undo, for the 409 that says so. */
@@ -200,6 +220,7 @@ async function tryPropose(
 		throw new BadRequest(`a shard holds at most ${MAX_OPEN} open proposals`);
 	}
 
+	refuseConflictMarkers(input.files);
 	const resolves = input.resolves ?? [];
 	const missing = await missingThreads(env.DB, m.id, resolves);
 	if (missing.length > 0) throw new BadRequest(`no thread numbered ${missing.join(', ')}`);
@@ -336,7 +357,7 @@ export async function accept(
 		const top = latest(m);
 		if (p.state === 'conflict' || p.base !== top.n) {
 			throw new Conflict(
-				`proposal ${n} conflicts with version ${top.n}: whoever made it has to update it`,
+				`proposal ${n} conflicts with version ${top.n}: update it from version ${top.n} (the update merges it, and shows what still conflicts), then accept it`,
 				{ state: 'conflict', conflicts: p.conflicts, latest: top.n, base: p.base },
 			);
 		}
@@ -371,6 +392,9 @@ export async function accept(
 	});
 	if (!done) throw new BadRequest('no such shard');
 	const { version, proposal } = done.result;
+	// Threads written on the proposal now belong to the version it became: still the team's, and
+	// still where the review page shows that version's threads.
+	await moveProposalThreads(env.DB, id, proposal.n, version.n);
 	await resolveThreads(env.DB, id, proposal.resolves, {
 		by: actorName(actor),
 		version: version.n,

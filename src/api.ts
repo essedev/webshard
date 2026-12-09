@@ -37,6 +37,7 @@ import {
 	propose,
 	proposalView,
 	since,
+	refuseConflictMarkers,
 	versionFiles,
 } from './proposals';
 import { signal } from './live';
@@ -158,8 +159,12 @@ async function route(
 	if (parts[1] === 'boards' && parts.length <= 3)
 		return routeBoards(request, env, ctx, actor, url, parts[2]);
 	if (parts[1] === 'me' && parts.length === 2) {
-		if (request.method !== 'GET') return methodNotAllowed('GET');
-		return json({ name: actorName(actor), role: actor.kind });
+		if (request.method === 'GET') return json({ name: actorName(actor), role: actor.kind });
+		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+		// The owner holding only the token has no name, and everything they do reads "owner": the
+		// CLI names them at login (git's user.name, or --name). A member already has one.
+		const me = await ensureOwnerMember(env.DB, actor, (await readJson(request)).name);
+		return json({ name: me.name, role: actor.kind });
 	}
 	if (parts[1] === 'activity' && parts.length === 2) {
 		if (request.method !== 'GET') return methodNotAllowed('GET');
@@ -191,7 +196,7 @@ async function route(
 		}
 		if (request.method === 'POST') {
 			const { files, entry, label, ttl, message, resolves } = await readUpload(request, false);
-			if (resolves.length > 0) throw new BadRequest('a new mock has no threads to resolve');
+			if (resolves.length > 0) throw new BadRequest('a new shard has no threads to resolve');
 			const now = new Date();
 			const id = newId();
 			const m: Manifest = {
@@ -237,7 +242,8 @@ async function route(
 		}
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
-			const up = await readUpload(request, false);
+			// `inherit`: the files not sent stay as the latest version has them (a drop in the browser).
+			const up = await readUpload(request, true);
 			const pushed = await pushVersion(env, ctx, actor, current, up, now);
 			if (!pushed) return json({ error: 'not found' }, 404);
 			return json(view(pushed, app, now));
@@ -312,7 +318,7 @@ export async function pushVersion(
 	// Checked before anything is written: a typo in --resolves must not leave a version out.
 	const missing = await missingThreads(env.DB, current.id, up.resolves);
 	if (missing.length > 0) {
-		throw new BadRequest(`no thread numbered ${missing.join(', ')} on this mock`);
+		throw new BadRequest(`no thread numbered ${missing.join(', ')} on this shard`);
 	}
 	// A push made from an older version would undo the newer ones: it goes out only when
 	// forced. Checked before the upload is stored and again on the manifest it lands on.
@@ -326,7 +332,8 @@ export async function pushVersion(
 		});
 	};
 	behind(current);
-	const stored = await versionFiles(bucket, current, up.files);
+	if (!up.force) refuseConflictMarkers(up.files);
+	const stored = await versionFiles(bucket, current, up.files, up.inherit);
 	let done;
 	try {
 		done = await mutate(bucket, current.id, (m) => {

@@ -188,6 +188,7 @@ export async function layout(
 	input: Record<string, unknown>,
 	by: string,
 ): Promise<Pick<Board, 'title' | 'sections' | 'frames' | 'notes' | 'arrows' | 'order'>> {
+	known(input, ['title', 'sections', 'notes', 'order', 'rev', 'ttl'], 'board');
 	const title = text(input.title, 'title', LIMITS.title) ?? 'Board';
 	const rawSections = list(input.sections, 'sections');
 	if (rawSections.length === 0) throw new BadRequest('a board needs at least one section');
@@ -214,6 +215,7 @@ export async function layout(
 	let y = 0;
 	for (const [si, raw] of rawSections.entries()) {
 		const s = object(raw, 'section');
+		known(s, ['id', 'title', 'note', 'frames'], 'section');
 		const sectionId = claim(s.id, `s${si + 1}`, 'a section');
 		const items = list(s.frames, 'section frames');
 		if (items.length === 0) throw new BadRequest(`section ${sectionId} has no frames`);
@@ -226,6 +228,11 @@ export async function layout(
 			}
 			const f = item as FrameInput;
 			if (typeof f !== 'object' || f === null) throw new BadRequest('a frame must be an object');
+			known(
+				f,
+				['id', 'shard', 'version', 'proposal', 'page', 'title', 'width', 'height', 'x', 'y'],
+				'frame',
+			);
 			const frame = await resolveFrame(
 				bucket,
 				manifests,
@@ -268,6 +275,7 @@ export async function layout(
 	const free: BoardNote[] = [];
 	for (const [ni, raw] of rawNotes.entries()) {
 		const n = object(raw, 'note');
+		known(n, ['id', 'text', 'near', 'by'], 'note');
 		const body = text(n.text, 'note text', LIMITS.note);
 		if (!body) throw new BadRequest('a note needs a text');
 		const near = n.near === undefined || n.near === null ? null : String(n.near);
@@ -483,6 +491,12 @@ function shardId(value: unknown): string {
 	return id;
 }
 
+// A key the server does not know is a typo ("widht") that would otherwise be dropped in silence.
+function known(o: object, keys: string[], what: string): void {
+	const extra = Object.keys(o).filter((k) => !keys.includes(k));
+	if (extra.length > 0) throw new BadRequest(`unknown ${what} field: ${extra.join(', ')}`);
+}
+
 function list(value: unknown, what: string): unknown[] {
 	if (value === undefined || value === null) return [];
 	if (!Array.isArray(value)) throw new BadRequest(`${what} must be a list`);
@@ -555,60 +569,76 @@ export async function replaceBoard(
 }
 
 /**
- * The board as a browser gets it: each frame with the address of the review page it embeds and
- * the shard's label. A proposal is the team's: for anyone else its frame stays, without an
- * address, so the layout holds and nothing about the proposal leaks.
+ * The board as a browser gets it: each frame with the address of the review page it embeds and a
+ * name a reader can show. Proposals are the team's, as on a shard's link: for anyone else the
+ * frames holding one, their notes, their arrows and their steps are not there at all, and the
+ * frames after them in a row move left to close the gap. A proposal accepted since shows the
+ * version it became.
  */
 export async function publicView(bucket: R2Bucket, b: Board, app: string, team: boolean) {
 	const manifests = new Map<string, Manifest | null>();
+	const hidden = new Set(team ? [] : b.frames.filter((f) => f.proposal !== null).map((f) => f.id));
 	const frames = [];
 	for (const f of b.frames) {
+		if (hidden.has(f.id)) continue;
 		if (!manifests.has(f.shard)) manifests.set(f.shard, await getManifest(bucket, f.shard));
 		const m = manifests.get(f.shard);
-		const live = m && isLive(m);
 		let src: string | null = null;
-		let label = '';
 		let version: number | null = null;
-		let state: 'ok' | 'gone' | 'team' | 'decided' = 'ok';
-		if (!live) state = 'gone';
-		else {
-			label = m.label;
-			if (f.proposal !== null) {
-				const p = findProposal(m, f.proposal);
-				if (!team) state = 'team';
-				else if (!p || (p.state !== 'open' && p.state !== 'conflict')) state = 'decided';
-				else {
-					src = `${app}/${m.id}/~${p.token}/${encodePath(f.page ?? p.entry)}?embed=1`;
+		let page: string | null = f.page;
+		let state: 'ok' | 'gone' | 'accepted' | 'discarded' = 'ok';
+		let proposal: { n: number; by: string; message: string | null; conflict: boolean } | null =
+			null;
+		const show = (v: Version, pinned: boolean) => {
+			page = f.page ?? v.entry;
+			src = `${app}/${m!.id}/${pinned ? `@${v.n}/` : ''}${encodePath(page)}?embed=1`;
+			version = v.n;
+		};
+		if (!m || !isLive(m)) state = 'gone';
+		else if (f.proposal !== null) {
+			const p = findProposal(m, f.proposal);
+			if (!p) state = 'gone';
+			else {
+				proposal = { n: p.n, by: p.by, message: p.message, conflict: p.state === 'conflict' };
+				if (p.state === 'open' || p.state === 'conflict') {
+					page = f.page ?? p.entry;
+					src = `${app}/${m.id}/~${p.token}/${encodePath(page)}?embed=1`;
 					version = p.base;
-				}
-			} else {
-				const v = f.version !== null ? findVersion(m, f.version) : latest(m);
-				if (!v) state = 'gone';
-				else {
-					const at = f.version !== null ? `@${v.n}/` : '';
-					src = `${app}/${m.id}/${at}${encodePath(f.page ?? v.entry)}?embed=1`;
-					version = v.n;
-				}
+				} else if (p.state === 'accepted' && p.acceptedAs) {
+					state = 'accepted';
+					const v = findVersion(m, p.acceptedAs);
+					if (v) show(v, true);
+				} else state = 'discarded';
 			}
+		} else {
+			const v = f.version !== null ? findVersion(m, f.version) : latest(m);
+			if (!v) state = 'gone';
+			else show(v, f.version !== null);
 		}
+		const name = m ? shardName(m) : null;
 		frames.push({
 			id: f.id,
-			// A proposal's frame keeps its place but not its title for whoever is not on the team.
-			title: state === 'team' ? null : (f.title ?? (label || null)),
+			// The composer's title, or the shard's name with the page when it is not the entry.
+			title:
+				f.title ?? (name ? withPage(name, page, m && isLive(m) ? latest(m).entry : null) : null),
+			name,
+			page,
 			section: f.section,
 			x: f.x,
 			y: f.y,
 			w: f.w,
 			h: f.h,
-			proposal: team ? f.proposal : null,
+			proposal,
 			version,
 			pinned: f.version !== null,
 			src,
 			state,
-			// The shard's own link, to open it outside the board: only when the frame shows it.
+			// The shard's own link, to open it outside the board: only for a frame showing a version.
 			link: src && f.proposal === null ? `${app}/${f.shard}/` : null,
 		});
 	}
+	const moved = hidden.size > 0 ? closeGaps(b, frames) : new Map<string, number>();
+	const kept = (id: string | null) => id === null || !hidden.has(id);
 	return {
 		id: b.id,
 		title: b.title,
@@ -617,15 +647,57 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 		updatedAt: b.updatedAt,
 		sections: b.sections,
 		frames,
-		notes: b.notes,
-		arrows: team
-			? b.arrows
-			: b.arrows.filter((a) => {
-					const hidden = (id: string) => b.frames.find((f) => f.id === id)?.proposal !== null;
-					return !hidden(a.from) && !hidden(a.to);
-				}),
-		order: b.order,
+		notes: b.notes
+			.filter((n) => kept(n.near))
+			.map((n) => (n.near && moved.has(n.near) ? { ...n, x: n.x - moved.get(n.near)! } : n)),
+		arrows: b.arrows.filter((a) => kept(a.from) && kept(a.to)),
+		order: b.order.filter((id) => kept(id)),
 	};
+}
+
+// A frame the reader may not see leaves a hole in its row: the frames placed by the server after
+// it move left by its width and the gap, and notes under them follow. Hand-placed frames stay.
+function closeGaps(
+	b: Board,
+	frames: { id: string; x: number; section: string | null }[],
+): Map<string, number> {
+	const moved = new Map<string, number>();
+	const shown = new Set(frames.map((f) => f.id));
+	for (const section of b.sections) {
+		const row = b.frames
+			.filter((f) => f.section === section.id && !f.placed)
+			.sort((x, y) => x.x - y.x);
+		let shift = 0;
+		for (const f of row) {
+			if (!shown.has(f.id)) {
+				shift += f.w + GAP;
+				continue;
+			}
+			const out = frames.find((x) => x.id === f.id);
+			if (out && shift > 0) {
+				out.x -= shift;
+				moved.set(f.id, shift);
+			}
+		}
+	}
+	return moved;
+}
+
+/**
+ * A shard's name for people: the last part of its label without the extension, since the CLI's
+ * default label is a local path that names the publisher's folders and must never reach a guest.
+ */
+export function shardName(m: Manifest): string | null {
+	const label = m.label.trim();
+	if (!label) return null;
+	const last = label.split(/[\\/]/).filter(Boolean).pop() ?? label;
+	return last.replace(/\.html?$/i, '') || null;
+}
+
+function withPage(name: string, page: string | null, entry: string | null): string {
+	if (!page || page === entry) return name;
+	const base = (page.split('/').pop() ?? page).replace(/\.html?$/i, '');
+	return base === 'index' ? name : `${name} · ${base}`;
 }
 
 function encodePath(path: string): string {

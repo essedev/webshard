@@ -20,12 +20,13 @@ type Board = {
 	deletedAt: string | null;
 };
 type PublicFrame = {
+	name?: string | null;
 	id: string;
 	src: string | null;
 	state: string;
 	title: string | null;
 	link: string | null;
-	proposal: number | null;
+	proposal: unknown;
 };
 
 function api(method: string, path: string, body?: object | FormData) {
@@ -192,12 +193,8 @@ describe('boards', () => {
 			state: 'ok',
 			link: `${BASE}/${id}/`,
 		});
-		expect(guest.frames[1]).toMatchObject({
-			src: null,
-			state: 'team',
-			title: null,
-			proposal: null,
-		});
+		// The proposal's frame is not there at all for a guest, nor its arrow.
+		expect(guest.frames.map((f) => f.id)).toEqual(['now']);
 		expect(guest.arrows).toEqual([]);
 		expect(JSON.stringify(guest)).not.toContain(p.token);
 
@@ -209,9 +206,94 @@ describe('boards', () => {
 		expect(team.frames[1]).toMatchObject({
 			src: `${BASE}/${id}/~${p.token}/index.html?embed=1`,
 			state: 'ok',
-			proposal: p.n,
+			proposal: { n: p.n, by: 'owner', conflict: false },
 			title: 'Proposta di Anna',
 		});
+	});
+
+	it('name frames after the shard, never after the local path it was pushed from', async () => {
+		const f = new FormData();
+		f.append('file:index.html', new Blob(['<a href="pay.html">p</a>']), 'index.html');
+		f.append('file:pay.html', new Blob(['pay']), 'pay.html');
+		f.append('label', '/Users/simone/clienti/rossi/prezzi.html');
+		const id = ((await (await api('POST', '/mocks', f)).json()) as { id: string }).id;
+		const b = (await (
+			await api('POST', '/boards', {
+				sections: [{ frames: [{ shard: id }, { shard: id, page: 'pay.html' }] }],
+			})
+		).json()) as Board;
+		const view = (await (await SELF.fetch(`${BASE}/_c/${b.id}/board`)).json()) as {
+			frames: PublicFrame[];
+		};
+		expect(view.frames.map((x) => x.title)).toEqual(['prezzi', 'prezzi · pay']);
+		expect(JSON.stringify(view)).not.toContain('/Users/');
+	});
+
+	it('close the gap a hidden proposal leaves, and drop its notes and steps for a guest', async () => {
+		const id = await shard({ 'index.html': 'v1' });
+		const p = await propose(id, { 'index.html': 'p1' });
+		const b = (await (
+			await api('POST', '/boards', {
+				sections: [
+					{
+						frames: [
+							{ id: 'a', shard: id },
+							{ id: 'p', shard: id, proposal: p.n },
+							{ id: 'c', shard: id, width: 390 },
+						],
+					},
+				],
+				notes: [
+					{ text: 'internal', near: 'p' },
+					{ text: 'about c', near: 'c' },
+				],
+				order: 'sections',
+			})
+		).json()) as Board;
+		const stored = Object.fromEntries(b.frames.map((f) => [f.id, f]));
+		const guest = (await (await SELF.fetch(`${BASE}/_c/${b.id}/board`)).json()) as {
+			frames: (PublicFrame & { x: number })[];
+			notes: { text: string; x: number }[];
+			order: string[];
+		};
+		expect(guest.frames.map((f) => [f.id, f.x])).toEqual([
+			['a', stored.a.x],
+			['c', stored.c.x - stored.p.w - 120],
+		]);
+		expect(guest.notes.map((n) => [n.text, n.x])).toEqual([
+			['about c', stored.c.x - stored.p.w - 120],
+		]);
+		expect(guest.order).toEqual(['a', 'c']);
+	});
+
+	it('show the version a proposal became once accepted', async () => {
+		const id = await shard({ 'index.html': 'v1' });
+		const p = await propose(id, { 'index.html': 'p1' });
+		const b = (await (
+			await api('POST', '/boards', {
+				sections: [{ frames: [{ id: 'p', shard: id, proposal: p.n }] }],
+			})
+		).json()) as Board;
+		await api('POST', `/mocks/${id}/proposals/${p.n}/accept`);
+		const team = (await (
+			await SELF.fetch(`${BASE}/_c/${b.id}/board`, {
+				headers: { 'X-Webshard-Key': await member() },
+			})
+		).json()) as { frames: PublicFrame[] };
+		expect(team.frames[0]).toMatchObject({
+			state: 'accepted',
+			version: 2,
+			src: `${BASE}/${id}/@2/index.html?embed=1`,
+		});
+	});
+
+	it('refuse a field they do not know', async () => {
+		const id = await shard({ 'index.html': 'x' });
+		const res = await api('POST', '/boards', {
+			sections: [{ frames: [{ shard: id, widht: 390 }] }],
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toMatchObject({ error: 'unknown frame field: widht' });
 	});
 
 	it('let a review page be framed by a board of the same origin only', async () => {
