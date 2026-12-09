@@ -15,6 +15,11 @@ The rules of this repository.
   its pin in `assets/frame.js`. Type and color are inherited from `.chrome`, never set with a
   font shorthand on every element. Where the pointer is coarse the controls of the boxes grow to
   40px and their fields to 16px (iOS zooms below that): the one exception to the scale.
+- The management page (`assets/app.css`) shares the overlay's tokens and its 32px controls with
+  radius 8; its cards are padded 16 with radius 12. Choices are a button with a list
+  (`menuButton`) or a `button[role=switch]`, never a native select or checkbox, and a
+  destructive action confirms in its row, never with `confirm()`. The list of mocks stacks its
+  rows by a container query on the list, not by the screen width.
 - A box of the overlay has one region that scrolls, between a head and a composer that stay. An
   error that belongs to a field shows under it; the toast is only for the page.
 - The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the

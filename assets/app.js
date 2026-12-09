@@ -8,7 +8,7 @@
 (() => {
 	/**
 	 * @typedef {{ id: string, url: string, label: string, version: number, open: number,
-	 *   versions: { n: number, entry: string, files: string[], createdAt: string }[],
+	 *   versions: { n: number, entry: string, files: string[], createdAt: string, message?: string }[],
 	 *   comments: boolean, files: string[], createdAt: string, updatedAt: string,
 	 *   expiresAt: string | null, deletedAt: string | null, live: boolean }} Mock
 	 */
@@ -69,12 +69,6 @@
 			'<path d="M8 56V38l18 18Z" fill="#2f6bff"/>';
 		return svg;
 	}
-
-	/** @param {string | null} iso */
-	const when = (iso) =>
-		iso
-			? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-			: '-';
 
 	// API. A 401 means the key is gone (revoked, member removed): the page forgets it.
 	/** @param {string} method @param {string} path @param {object | FormData} [body] */
@@ -179,15 +173,7 @@
 	async function render() {
 		const mine = ++generation;
 		if (!state.me) {
-			root.replaceChildren(
-				h(
-					'section',
-					{ class: 'gate' },
-					h('h1', {}, mark(), 'webshard'),
-					h('p', {}, T.needInvite),
-					state.error ? h('p', { class: 'error' }, state.error) : null,
-				),
-			);
+			root.replaceChildren(gate());
 			return;
 		}
 		const { view, id } = route();
@@ -198,29 +184,73 @@
 			else if (view === 'activity') body = await activityView();
 			else body = await listView();
 		} catch (e) {
-			body = h('p', { class: 'error' }, /** @type {Error} */ (e).message);
+			body = banner('error', /** @type {Error} */ (e).message);
 		}
 		if (mine !== generation) return;
 		root.replaceChildren(
-			...[
-				h(
-					'header',
-					{},
-					h('a', { class: 'brand', href: '#/' }, mark(), 'webshard'),
-					h(
-						'nav',
-						{},
-						h('a', { href: '#/', class: view === '' || view === 'm' ? 'on' : '' }, T.mocks),
-						h('a', { href: '#/team', class: view === 'team' ? 'on' : '' }, T.team),
-						h('a', { href: '#/activity', class: view === 'activity' ? 'on' : '' }, T.activity),
-					),
-					h('span', { class: 'me' }, state.me.name),
-				),
-				state.error ? h('p', { class: 'error', role: 'alert' }, state.error) : null,
-				state.notice ? h('p', { class: 'notice', role: 'status' }, state.notice) : null,
+			topBar(view),
+			h(
+				'main',
+				{ class: 'main' },
+				state.error ? banner('error', state.error) : null,
+				state.notice ? banner('notice', state.notice) : null,
 				state.made ? madeLink(state.made) : null,
 				body,
-			].filter((x) => x !== null),
+			),
+		);
+	}
+
+	// Without a key the page has nothing to show but how to get one.
+	function gate() {
+		return h(
+			'section',
+			{ class: 'gate' },
+			h(
+				'div',
+				{ class: 'card' },
+				h('span', { class: 'brand' }, mark(), 'webshard'),
+				h('h1', {}, T.gateTitle),
+				h('p', { class: 'muted' }, T.needInvite),
+				state.error ? banner('error', state.error) : null,
+			),
+		);
+	}
+
+	/** The bar on top, like the review page's: the mark, the three views, who is signed in. @param {string} view */
+	function topBar(view) {
+		/** @param {string} href @param {string} label @param {boolean} on */
+		const tab = (href, label, on) =>
+			h('a', { href, class: on ? 'on' : '', 'aria-current': on ? 'page' : undefined }, label);
+		const me = /** @type {{ name: string, role: string }} */ (state.me);
+		return h(
+			'header',
+			{ class: 'top' },
+			h('a', { class: 'brand', href: '#/' }, mark(), 'webshard'),
+			h(
+				'nav',
+				{ class: 'tabs' },
+				tab('#/', T.mocks, view === '' || view === 'm'),
+				tab('#/team', T.team, view === 'team'),
+				tab('#/activity', T.activity, view === 'activity'),
+			),
+			h('span', { class: 'grow' }),
+			h(
+				'span',
+				{ class: 'me' },
+				h('span', { class: 'av', 'aria-hidden': 'true' }, me.name.slice(0, 1).toUpperCase()),
+				h('span', { class: 'who' }, me.name),
+				h('span', { class: 'chip' }, me.role === 'owner' ? T.owner : T.member),
+			),
+		);
+	}
+
+	/** @param {'error' | 'notice'} kind @param {string} text */
+	function banner(kind, text) {
+		return h(
+			'p',
+			{ class: `banner ${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+			svg(kind === 'error' ? ALERT : CHECK),
+			h('span', {}, text),
 		);
 	}
 
@@ -229,22 +259,27 @@
 		return h(
 			'div',
 			{ class: 'made' },
-			h('span', {}, made.label),
-			h('input', {
-				readOnly: true,
-				value: made.url,
-				onfocus: (/** @type {Event} */ e) => /** @type {HTMLInputElement} */ (e.target).select(),
-			}),
-			copyButton(made.url),
+			h('b', {}, made.label),
+			h(
+				'div',
+				{ class: 'row' },
+				h('input', {
+					readOnly: true,
+					value: made.url,
+					onfocus: (/** @type {Event} */ e) => /** @type {HTMLInputElement} */ (e.target).select(),
+				}),
+				copyButton(made.url),
+			),
 		);
 	}
 
-	/** @param {string} text */
-	function copyButton(text) {
+	/** @param {string} text @param {string} [label] */
+	function copyButton(text, label = T.copy) {
 		return h(
 			'button',
 			{
-				class: 'small',
+				class: 'secondary',
+				type: 'button',
 				onclick: async (/** @type {Event} */ e) => {
 					const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
 					try {
@@ -253,58 +288,364 @@
 					} catch {
 						b.textContent = T.copyFailed;
 					}
+					setTimeout(() => (b.textContent = label), 1600);
 				},
 			},
-			T.copy,
+			label,
 		);
 	}
 
-	// The list of mocks, with a drop zone that publishes a new one.
+	const svg = (/** @type {string} */ d) => {
+		const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		el.setAttribute('viewBox', '0 0 16 16');
+		el.setAttribute('aria-hidden', 'true');
+		el.setAttribute('fill', 'none');
+		el.setAttribute('stroke', 'currentColor');
+		el.setAttribute('stroke-width', '1.6');
+		el.setAttribute('stroke-linecap', 'round');
+		el.setAttribute('stroke-linejoin', 'round');
+		el.innerHTML = d;
+		return el;
+	};
+	const CHEVRON = '<path d="M4.5 6.5L8 10l3.5-3.5"/>';
+	const CHECK = '<path d="M3.5 8.5l3 3 6-7"/>';
+	const ALERT = '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.7M8 11v.2"/>';
+	const SEARCH = '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>';
+	const LEFT = '<path d="M10 3.5L5.5 8l4.5 4.5"/>';
+	const RIGHT = '<path d="M6 3.5L10.5 8 6 12.5"/>';
+	const OUT = '<path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/>';
+	const UPLOAD = '<path d="M8 10.5V3M4.5 6.5L8 3l3.5 3.5M3 13h10"/>';
+
+	// A button that opens a list of choices under it, in place of a native select: arrows move,
+	// Enter picks, Esc or a click elsewhere closes, and the focus goes back to the button.
+	/**
+	 * @param {string} label @param {string} name
+	 * @param {{ value: string, label: string, current?: boolean }[]} items
+	 * @param {(value: string) => void} pick
+	 */
+	function menuButton(label, name, items, pick) {
+		const list = h('div', { class: 'menu', role: 'listbox', 'aria-label': name, hidden: true });
+		const button = /** @type {HTMLButtonElement} */ (
+			h(
+				'button',
+				{
+					class: 'pick',
+					type: 'button',
+					'aria-haspopup': 'listbox',
+					'aria-expanded': 'false',
+					'aria-label': `${name}: ${label}`,
+					onclick: () => (list.hidden ? open() : close(true)),
+				},
+				label,
+				svg(CHEVRON),
+			)
+		);
+		/** @param {PointerEvent} e */
+		const outside = (e) => {
+			if (!(e.target instanceof Node) || !wrap.contains(e.target)) close(false);
+		};
+		const open = () => {
+			list.hidden = false;
+			button.setAttribute('aria-expanded', 'true');
+			document.addEventListener('pointerdown', outside);
+			/** @type {HTMLElement | null} */ (
+				list.querySelector('[aria-selected="true"]') ?? list.firstElementChild
+			)?.focus();
+		};
+		/** @param {boolean} refocus */
+		const close = (refocus) => {
+			list.hidden = true;
+			button.setAttribute('aria-expanded', 'false');
+			document.removeEventListener('pointerdown', outside);
+			if (refocus) button.focus();
+		};
+		for (const it of items) {
+			list.append(
+				h(
+					'button',
+					{
+						class: 'option',
+						type: 'button',
+						role: 'option',
+						'aria-selected': String(Boolean(it.current)),
+						onclick: () => (close(true), pick(it.value)),
+					},
+					h('span', {}, it.label),
+					it.current ? svg(CHECK) : null,
+				),
+			);
+		}
+		list.addEventListener('keydown', (e) => {
+			const options = /** @type {HTMLElement[]} */ ([...list.children]);
+			const at = options.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+			const to = {
+				ArrowDown: Math.min(at + 1, options.length - 1),
+				ArrowUp: Math.max(at - 1, 0),
+				Home: 0,
+				End: options.length - 1,
+			}[e.key];
+			if (to !== undefined) {
+				e.preventDefault();
+				options[to].focus();
+			} else if (e.key === 'Escape') {
+				e.preventDefault();
+				close(true);
+			} else if (e.key === 'Tab') close(false);
+		});
+		const wrap = h('span', { class: 'menu-wrap' }, button, list);
+		return wrap;
+	}
+
+	// An on/off setting as a switch: it answers at once and the change goes to the server.
+	/** @param {string} label @param {boolean} on @param {(on: boolean) => void} change */
+	function toggle(label, on, change) {
+		const button = /** @type {HTMLButtonElement} */ (
+			h(
+				'button',
+				{
+					class: 'switch',
+					type: 'button',
+					role: 'switch',
+					'aria-checked': String(on),
+					'aria-label': label,
+					onclick: () => {
+						const next = button.getAttribute('aria-checked') !== 'true';
+						button.setAttribute('aria-checked', String(next));
+						change(next);
+					},
+				},
+				h('i', { 'aria-hidden': 'true' }),
+			)
+		);
+		return button;
+	}
+
+	// The CLI labels a mock with its local path: the name is the file, or its folder when the file
+	// is an index, and the path stays beside it.
+	/** @param {Mock} m */
+	function naming(m) {
+		const label = (m.label || '').replace(/\/+$/, '');
+		if (!label) return { name: m.id, where: '' };
+		if (!label.includes('/')) return { name: label, where: '' };
+		const parts = label.split('/');
+		let name = parts.pop() ?? label;
+		if (/^index\.html?$/i.test(name) && parts.length > 0) name = parts.pop() ?? name;
+		return { name, where: label };
+	}
+
+	// Dates as people say them: the time today, "yesterday", the day; "in 3 days" for what is ahead.
+	const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+	/** @param {Date} d */
+	const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+	/** @param {string} iso */
+	const ago = (iso) => {
+		const d = new Date(iso);
+		const days = Math.round((dayOf(new Date()) - dayOf(d)) / 86400000);
+		if (days === 0) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		if (days === 1) return rtf.format(-1, 'day');
+		return d.toLocaleDateString(undefined, {
+			day: 'numeric',
+			month: 'short',
+			...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+		});
+	};
+	/** @param {string} iso */
+	const ahead = (iso) =>
+		rtf.format(Math.round((dayOf(new Date(iso)) - dayOf(new Date())) / 86400000), 'day');
+
+	/** Where a mock stands: removed, expired or live, as a chip. @param {Mock} m */
+	const status = (m) =>
+		m.deletedAt
+			? h('span', { class: 'chip' }, T.removed)
+			: !m.live
+				? h('span', { class: 'chip warn' }, T.expired)
+				: h('span', { class: 'chip ok' }, T.live);
+
+	/** The head of a view: its title and what it says beside it, and its actions. @param {string} title @param {Node | string | null} sub @param {Node | null} actions */
+	const pageHead = (title, sub, actions) =>
+		h(
+			'div',
+			{ class: 'head' },
+			h('div', { class: 'grow' }, h('h1', {}, title), sub ? h('p', { class: 'sub' }, sub) : null),
+			actions,
+		);
+
+	// The list of mocks: a search, a filter, twenty at a time. Filtering and paging happen here,
+	// on what the API gave, so typing in the search keeps its focus.
+	const PAGE = 20;
+	const listState = { query: '', filter: 'live', page: 0 };
 	async function listView() {
 		const { mocks } = /** @type {{ mocks: Mock[] }} */ (await api('GET', '/mocks?all=1'));
-		const rows = mocks.map((m) =>
-			h(
-				'tr',
-				{ class: m.live ? '' : 'off' },
-				h('td', {}, h('a', { href: `#/m/${m.id}` }, m.label || m.id)),
-				h('td', { class: 'num' }, `v${m.version}`),
-				h('td', { class: 'num' }, m.open > 0 ? h('span', { class: 'pill' }, String(m.open)) : '0'),
+		/** @type {Record<string, (m: Mock) => boolean>} */
+		const FILTERS = {
+			live: (m) => m.live && !m.deletedAt,
+			open: (m) => m.live && !m.deletedAt && m.open > 0,
+			all: () => true,
+		};
+		const results = h('div', { class: 'results' });
+		const draw = () => {
+			const q = listState.query.trim().toLowerCase();
+			const shown = mocks.filter(
+				(m) =>
+					FILTERS[listState.filter](m) && (!q || `${m.label} ${m.id}`.toLowerCase().includes(q)),
+			);
+			const pages = Math.max(1, Math.ceil(shown.length / PAGE));
+			listState.page = Math.min(listState.page, pages - 1);
+			const from = listState.page * PAGE;
+			const slice = shown.slice(from, from + PAGE);
+			if (mocks.length === 0) {
+				results.replaceChildren(
+					h('div', { class: 'empty card' }, svg(UPLOAD), h('p', {}, T.noMocks)),
+				);
+				return;
+			}
+			if (shown.length === 0) {
+				results.replaceChildren(h('div', { class: 'empty card' }, h('p', {}, T.noMatch)));
+				return;
+			}
+			results.replaceChildren(
 				h(
-					'td',
-					{},
-					m.deletedAt ? T.removed : !m.live ? T.expired : m.expiresAt ? when(m.expiresAt) : T.never,
+					'div',
+					{ class: 'mocks card', role: 'table', 'aria-label': T.mocks },
+					h(
+						'div',
+						{ class: 'mrow headrow', role: 'row' },
+						h('span', { role: 'columnheader' }, T.mock),
+						h('span', { role: 'columnheader' }, T.version),
+						h('span', { role: 'columnheader' }, T.openThreads),
+						h('span', { role: 'columnheader' }, T.expires),
+						h('span', { role: 'columnheader' }, T.updated),
+					),
+					...slice.map((m) => {
+						const { name, where } = naming(m);
+						return h(
+							'a',
+							{
+								class: `mrow${m.live && !m.deletedAt ? '' : ' off'}`,
+								href: `#/m/${m.id}`,
+								role: 'row',
+							},
+							h(
+								'span',
+								{ class: 'mname', role: 'cell' },
+								h('b', {}, name),
+								where ? h('small', {}, where) : null,
+							),
+							h('span', { class: 'mv', role: 'cell' }, `v${m.version}`),
+							h(
+								'span',
+								{ class: m.open > 0 ? 'mopen' : 'mopen zero', role: 'cell' },
+								m.open > 0
+									? h('span', { class: 'count' }, String(m.open))
+									: h('span', { class: 'muted' }, '0'),
+								h('span', { class: 'only-narrow muted' }, ` ${T.openThreads.toLowerCase()}`),
+							),
+							h(
+								'span',
+								{
+									class: m.deletedAt || !m.live || m.expiresAt ? 'mexp' : 'mexp never',
+									role: 'cell',
+								},
+								m.deletedAt || !m.live ? status(m) : m.expiresAt ? ahead(m.expiresAt) : T.never,
+							),
+							h('span', { class: 'mup muted', role: 'cell' }, ago(m.updatedAt)),
+						);
+					}),
 				),
-				h('td', {}, when(m.updatedAt)),
+				pages > 1
+					? h(
+							'div',
+							{ class: 'pager' },
+							h(
+								'span',
+								{ class: 'muted' },
+								T.range(from + 1, Math.min(from + PAGE, shown.length), shown.length),
+							),
+							h(
+								'button',
+								{
+									class: 'secondary icon',
+									type: 'button',
+									'aria-label': T.previous,
+									title: T.previous,
+									disabled: listState.page === 0,
+									onclick: () => (listState.page--, draw()),
+								},
+								svg(LEFT),
+							),
+							h(
+								'button',
+								{
+									class: 'secondary icon',
+									type: 'button',
+									'aria-label': T.next,
+									title: T.next,
+									disabled: listState.page >= pages - 1,
+									onclick: () => (listState.page++, draw()),
+								},
+								svg(RIGHT),
+							),
+						)
+					: '',
+			);
+		};
+		const search = /** @type {HTMLInputElement} */ (
+			h('input', {
+				type: 'search',
+				placeholder: T.search,
+				'aria-label': T.search,
+				value: listState.query,
+				oninput: (/** @type {Event} */ e) => {
+					listState.query = /** @type {HTMLInputElement} */ (e.target).value;
+					listState.page = 0;
+					draw();
+				},
+			})
+		);
+		const counts = {
+			live: mocks.filter((m) => m.live && !m.deletedAt).length,
+			open: mocks.filter((m) => m.live && !m.deletedAt && m.open > 0).length,
+			all: mocks.length,
+		};
+		const seg = h('span', { class: 'seg', role: 'group', 'aria-label': T.filter });
+		const segButtons = /** @type {[keyof typeof counts, string][]} */ ([
+			['live', T.filterLive],
+			['open', T.filterOpen],
+			['all', T.filterAll],
+		]).map(([key, label]) =>
+			h(
+				'button',
+				{
+					type: 'button',
+					'aria-pressed': String(listState.filter === key),
+					onclick: () => {
+						listState.filter = key;
+						listState.page = 0;
+						for (const b of seg.children) b.setAttribute('aria-pressed', String(b === button(key)));
+						draw();
+					},
+				},
+				label,
+				h('em', {}, String(counts[key])),
 			),
 		);
+		/** @param {string} key */
+		const button = (key) => segButtons[['live', 'open', 'all'].indexOf(key)];
+		seg.append(...segButtons);
+		draw();
 		return h(
 			'section',
 			{},
-			h('div', { class: 'title' }, h('h1', {}, T.mocks), uploadControls(null)),
-			mocks.length === 0
-				? h('p', { class: 'muted' }, T.noMocks)
-				: h(
-						'table',
-						{},
-						h(
-							'thead',
-							{},
-							h(
-								'tr',
-								{},
-								h('th', {}, T.mock),
-								h('th', {}, T.version),
-								h('th', {}, T.openThreads),
-								h('th', {}, T.expires),
-								h('th', {}, T.updated),
-							),
-						),
-						h('tbody', {}, ...rows),
-					),
+			pageHead(T.mocks, T.mocksSub(counts.live, counts.open), uploadControls(null)),
+			mocks.length > 0
+				? h('div', { class: 'toolbar' }, h('label', { class: 'search' }, svg(SEARCH), search), seg)
+				: null,
+			results,
 		);
 	}
 
-	// One mock: link, versions, settings, guests, its own log, and a drop zone for a new version.
+	// One mock: on the left what it is (link, versions, what happened), on the right what can be
+	// changed (settings, guests, a new version). One column on a narrow screen.
 	/** @param {string} id */
 	async function mockView(id) {
 		const [m, { reviewers }, { activity }] = await Promise.all([
@@ -314,185 +655,270 @@
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
 		]);
-		const label = /** @type {HTMLInputElement} */ (h('input', { value: m.label, maxLength: 200 }));
+		const { name, where } = naming(m);
+		const label = /** @type {HTMLInputElement} */ (
+			h('input', { value: m.label, maxLength: 200, 'aria-label': T.name })
+		);
 		const guest = /** @type {HTMLInputElement} */ (
-			h('input', { placeholder: T.guestName, maxLength: 60 })
+			h('input', { placeholder: T.guestName, maxLength: 60, 'aria-label': T.guestName })
 		);
-		const ttl = /** @type {HTMLSelectElement} */ (
+		const ttl = menuButton(
+			m.expiresAt ? T.expiresOn(ago(m.expiresAt)) : T.noExpiry,
+			T.expires,
+			[
+				{ value: '7', label: T.days(7) },
+				{ value: '30', label: T.days(30) },
+				{ value: '90', label: T.days(90) },
+				{ value: 'none', label: T.noExpiry, current: !m.expiresAt },
+			],
+			(v) =>
+				run(async () => {
+					await api('PATCH', `/mocks/${id}`, { ttl: v === 'none' ? null : Number(v) * 86400 });
+					state.notice = T.saved;
+				}),
+		);
+		const guests = reviewers.filter((r) => r.role === 'reviewer');
+		/** @param {string} label @param {Node} control @param {string} [help] */
+		const setting = (label, control, help) =>
 			h(
-				'select',
-				{ 'aria-label': T.expires },
-				h('option', { value: '' }, T.setExpiry),
-				...[
-					['7', T.days(7)],
-					['30', T.days(30)],
-					['90', T.days(90)],
-					['none', T.never],
-				].map(([v, t]) => h('option', { value: v }, t)),
-			)
-		);
-		ttl.addEventListener('change', () =>
-			run(async () => {
-				const v = ttl.value;
-				if (!v) return;
-				await api('PATCH', `/mocks/${id}`, { ttl: v === 'none' ? null : Number(v) * 86400 });
-				state.notice = T.saved;
-			}),
-		);
+				'div',
+				{ class: 'setting' },
+				h(
+					'div',
+					{ class: 'grow' },
+					h('b', {}, label),
+					help ? h('p', { class: 'muted' }, help) : null,
+				),
+				control,
+			);
 
 		return h(
 			'section',
 			{},
-			h('p', {}, h('a', { href: '#/' }, `← ${T.mocks}`)),
-			h('div', { class: 'title' }, h('h1', {}, m.label || m.id), uploadControls(id)),
-			h(
-				'div',
-				{ class: 'card' },
+			h('a', { class: 'back', href: '#/' }, svg(LEFT), T.mocks),
+			pageHead(
+				name,
 				h(
-					'div',
-					{ class: 'row' },
-					h('input', { readOnly: true, value: m.url }),
-					copyButton(m.url),
-					h('a', { class: 'button', href: m.url, target: '_blank', rel: 'noopener' }, T.openIt),
+					'span',
+					{ class: 'meta' },
+					status(m),
+					h('span', {}, `v${m.version}`),
+					h('span', {}, T.threadsOpen(m.open)),
+					h('span', {}, `${T.updated.toLowerCase()} ${ago(m.updatedAt)}`),
 				),
 				h(
-					'p',
-					{ class: 'muted' },
-					`${m.deletedAt ? T.removed : m.live ? T.live : T.expired} · ${T.version} ${m.version} · ${m.open} ${T.openThreads.toLowerCase()} · ${T.expires.toLowerCase()} ${m.expiresAt ? when(m.expiresAt) : T.never}`,
-				),
-				h(
-					'div',
-					{ class: 'row' },
-					label,
-					h(
-						'button',
-						{
-							onclick: () =>
-								run(async () => {
-									await api('PATCH', `/mocks/${id}`, { label: label.value });
-									state.notice = T.saved;
-								}),
-						},
-						T.saveLabel,
-					),
-				),
-				h(
-					'div',
-					{ class: 'row' },
-					h(
-						'label',
-						{},
-						h('input', {
-							type: 'checkbox',
-							checked: m.comments,
-							onchange: (/** @type {Event} */ e) =>
-								run(async () => {
-									await api('PATCH', `/mocks/${id}`, {
-										comments: /** @type {HTMLInputElement} */ (e.target).checked,
-									});
-								}),
-						}),
-						' ',
-						T.commentsOn,
-					),
-					ttl,
-					m.deletedAt
-						? h(
-								'button',
-								{
-									onclick: () =>
-										run(async () => void (await api('PATCH', `/mocks/${id}`, { restore: true }))),
-								},
-								T.restore,
-							)
-						: h(
-								'button',
-								{
-									class: 'danger',
-									onclick: () => run(async () => void (await api('DELETE', `/mocks/${id}`))),
-								},
-								T.remove,
-							),
+					'a',
+					{ class: 'button primary', href: m.url, target: '_blank', rel: 'noopener' },
+					T.openIt,
+					svg(OUT),
 				),
 			),
-			h('h2', {}, T.versions),
+			where ? h('p', { class: 'path' }, where) : null,
 			h(
-				'ul',
-				{ class: 'list' },
-				...m.versions
-					.slice()
-					.reverse()
-					.map((v) =>
+				'div',
+				{ class: 'columns' },
+				h(
+					'div',
+					{ class: 'col' },
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.link),
 						h(
-							'li',
-							{},
-							h(
-								'a',
-								{
-									href: v.n === m.version ? m.url : `${m.url}@${v.n}/`,
-									target: '_blank',
-									rel: 'noopener',
-								},
-								`${T.version} ${v.n}`,
-							),
-							h(
-								'span',
-								{ class: 'muted' },
-								` · ${when(v.createdAt)} · ${v.files.length} ${T.files}`,
-							),
+							'div',
+							{ class: 'row' },
+							h('input', {
+								readOnly: true,
+								value: m.url,
+								'aria-label': T.link,
+								onfocus: (/** @type {Event} */ e) =>
+									/** @type {HTMLInputElement} */ (e.target).select(),
+							}),
+							copyButton(m.url),
 						),
 					),
-			),
-			h('h2', {}, T.guests),
-			h(
-				'div',
-				{ class: 'row' },
-				guest,
-				h(
-					'button',
-					{
-						onclick: () =>
-							run(async () => {
-								const r = await api('POST', `/mocks/${id}/reviewers`, { name: guest.value });
-								state.made = { label: T.guestLink(r.name), url: r.url };
-							}),
-					},
-					T.invite,
-				),
-			),
-			h(
-				'ul',
-				{ class: 'list' },
-				...reviewers
-					.filter((r) => r.role === 'reviewer')
-					.map((r) =>
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.versions),
 						h(
-							'li',
-							{ class: r.revoked_at ? 'off' : '' },
-							h('span', {}, r.name),
+							'ul',
+							{ class: 'rows' },
+							...m.versions
+								.slice()
+								.reverse()
+								.map((v) =>
+									h(
+										'li',
+										{},
+										h('span', { class: `vtag${v.n === m.version ? ' latest' : ''}` }, `v${v.n}`),
+										h(
+											'div',
+											{ class: 'grow' },
+											h('span', {}, `${ago(v.createdAt)} · ${T.fileCount(v.files.length)}`),
+											v.message ? h('p', { class: 'muted' }, v.message) : null,
+										),
+										h(
+											'a',
+											{
+												class: 'button secondary icon',
+												href: v.n === m.version ? m.url : `${m.url}@${v.n}/`,
+												target: '_blank',
+												rel: 'noopener',
+												title: T.openVersion(v.n),
+												'aria-label': T.openVersion(v.n),
+											},
+											svg(OUT),
+										),
+									),
+								),
+						),
+					),
+					h(
+						'div',
+						{ class: 'card log' },
+						h('h2', {}, T.activity),
+						activityList(activity, false, {}),
+					),
+				),
+				h(
+					'div',
+					{ class: 'col side' },
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.settings),
+						h(
+							'div',
+							{ class: 'setting stack' },
+							h('b', {}, T.name),
 							h(
-								'span',
-								{ class: 'muted' },
-								` · ${when(r.created_at)}${r.revoked_at ? ` · ${T.revoked}` : ''}`,
+								'div',
+								{ class: 'row' },
+								label,
+								h(
+									'button',
+									{
+										class: 'secondary',
+										type: 'button',
+										onclick: () =>
+											run(async () => {
+												await api('PATCH', `/mocks/${id}`, { label: label.value });
+												state.notice = T.saved;
+											}),
+									},
+									T.save,
+								),
 							),
-							r.revoked_at
-								? null
-								: h(
+						),
+						setting(
+							T.commentsOn,
+							toggle(T.commentsOn, m.comments, (on) =>
+								run(async () => void (await api('PATCH', `/mocks/${id}`, { comments: on }))),
+							),
+							T.commentsHelp,
+						),
+						setting(T.expires, ttl),
+						m.deletedAt
+							? setting(
+									T.removedTitle,
+									h(
 										'button',
 										{
-											class: 'small',
+											class: 'secondary',
+											type: 'button',
 											onclick: () =>
 												run(
-													async () => void (await api('DELETE', `/mocks/${id}/reviewers/${r.id}`)),
+													async () => void (await api('PATCH', `/mocks/${id}`, { restore: true })),
 												),
 										},
-										T.revoke,
+										T.restore,
 									),
-						),
+									T.removedHelp,
+								)
+							: setting(
+									T.remove,
+									h(
+										'button',
+										{
+											class: 'secondary danger',
+											type: 'button',
+											onclick: () => run(async () => void (await api('DELETE', `/mocks/${id}`))),
+										},
+										T.remove,
+									),
+									T.removeHelp,
+								),
 					),
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.guests),
+						h('p', { class: 'muted' }, T.guestsHelp),
+						h(
+							'div',
+							{ class: 'row' },
+							guest,
+							h(
+								'button',
+								{
+									class: 'secondary',
+									type: 'button',
+									onclick: () =>
+										run(async () => {
+											const r = await api('POST', `/mocks/${id}/reviewers`, { name: guest.value });
+											state.made = { label: T.guestLink(r.name), url: r.url };
+										}),
+								},
+								T.invite,
+							),
+						),
+						guests.length > 0
+							? h(
+									'ul',
+									{ class: 'rows' },
+									...guests.map((r) =>
+										h(
+											'li',
+											{ class: r.revoked_at ? 'off' : '' },
+											h(
+												'span',
+												{ class: 'av', 'aria-hidden': 'true' },
+												r.name.slice(0, 1).toUpperCase(),
+											),
+											h(
+												'div',
+												{ class: 'grow' },
+												h('b', {}, r.name),
+												h(
+													'p',
+													{ class: 'muted' },
+													`${ago(r.created_at)}${r.revoked_at ? ` · ${T.revoked}` : ''}`,
+												),
+											),
+											r.revoked_at
+												? null
+												: h(
+														'button',
+														{
+															class: 'secondary',
+															type: 'button',
+															onclick: () =>
+																run(
+																	async () =>
+																		void (await api('DELETE', `/mocks/${id}/reviewers/${r.id}`)),
+																),
+														},
+														T.revoke,
+													),
+										),
+									),
+								)
+							: null,
+					),
+					h('div', { class: 'card' }, h('h2', {}, T.newVersion), uploadControls(id)),
+				),
 			),
-			h('h2', {}, T.activity),
-			activityList(activity, false),
 		);
 	}
 
@@ -500,18 +926,19 @@
 		const { members } = /** @type {{ members: Person[] }} */ (await api('GET', '/team'));
 		const owner = state.me?.role === 'owner';
 		const name = /** @type {HTMLInputElement} */ (
-			h('input', { placeholder: T.memberName, maxLength: 60 })
+			h('input', { placeholder: T.memberName, maxLength: 60, 'aria-label': T.memberName })
 		);
 		return h(
 			'section',
 			{},
-			h(
-				'div',
-				{ class: 'title' },
-				h('h1', {}, T.team),
+			pageHead(
+				T.team,
+				T.teamSub,
 				h(
 					'button',
 					{
+						class: 'secondary',
+						type: 'button',
 						onclick: () =>
 							run(async () => {
 								const r = await api('POST', '/team/me/invites', {});
@@ -521,84 +948,137 @@
 					T.addDevice,
 				),
 			),
-			owner
-				? h(
-						'div',
-						{ class: 'row' },
-						name,
-						h(
-							'button',
-							{
-								onclick: () =>
-									run(async () => {
-										const r = await api('POST', '/team', { name: name.value });
-										state.made = { label: T.memberLink(r.member.name), url: r.url };
-									}),
-							},
-							T.addMember,
-						),
-					)
-				: null,
 			h(
-				'ul',
-				{ class: 'list' },
-				...members.map((m) =>
-					h(
-						'li',
-						{},
-						h('span', {}, m.name),
+				'div',
+				{ class: 'card' },
+				owner
+					? h(
+							'div',
+							{ class: 'row' },
+							name,
+							h(
+								'button',
+								{
+									class: 'primary',
+									type: 'button',
+									onclick: () =>
+										run(async () => {
+											const r = await api('POST', '/team', { name: name.value });
+											state.made = { label: T.memberLink(r.member.name), url: r.url };
+										}),
+								},
+								T.addMember,
+							),
+						)
+					: null,
+				h(
+					'ul',
+					{ class: 'rows' },
+					...members.map((m) =>
 						h(
-							'span',
-							{ class: 'muted' },
-							` · ${m.role === 'owner' ? T.owner : T.member} · ${T.devices(m.devices ?? 0)} · ${when(m.created_at)}`,
-						),
-						owner && m.role !== 'owner'
-							? h(
+							'li',
+							{},
+							h('span', { class: 'av', 'aria-hidden': 'true' }, m.name.slice(0, 1).toUpperCase()),
+							h(
+								'div',
+								{ class: 'grow' },
+								h(
 									'span',
-									{ class: 'actions' },
-									h(
-										'button',
-										{
-											class: 'small',
-											onclick: () =>
-												run(async () => {
-													const r = await api('POST', `/team/${m.id}/invites`, {});
-													state.made = { label: T.memberLink(m.name), url: r.url };
-												}),
-										},
-										T.newInvite,
-									),
-									h(
-										'button',
-										{
-											class: 'small danger',
-											onclick: () =>
-												run(async () => {
-													if (!confirm(T.confirmRemove(m.name))) return;
-													await api('DELETE', `/team/${m.id}`);
-												}),
-										},
-										T.removeMember,
-									),
-								)
-							: null,
+									{ class: 'line' },
+									h('b', {}, m.name),
+									h('span', { class: 'chip' }, m.role === 'owner' ? T.owner : T.member),
+								),
+								h(
+									'p',
+									{ class: 'muted' },
+									`${T.devices(m.devices ?? 0)} · ${T.since(ago(m.created_at))}`,
+								),
+							),
+							owner && m.role !== 'owner' ? memberActions(m) : null,
+						),
 					),
 				),
 			),
 		);
 	}
 
+	// Removing a member asks in the row itself: the question, Cancel and Remove take the place of
+	// the buttons, and Cancel has the focus, so Enter does not remove by accident.
+	/** @param {Person} m */
+	function memberActions(m) {
+		const actions = h('span', { class: 'actions' });
+		const buttons = () =>
+			actions.replaceChildren(
+				h(
+					'button',
+					{
+						class: 'secondary',
+						type: 'button',
+						onclick: () =>
+							run(async () => {
+								const r = await api('POST', `/team/${m.id}/invites`, {});
+								state.made = { label: T.memberLink(m.name), url: r.url };
+							}),
+					},
+					T.newInvite,
+				),
+				h('button', { class: 'secondary danger', type: 'button', onclick: ask }, T.removeMember),
+			);
+		const ask = () => {
+			const cancel = h(
+				'button',
+				{
+					class: 'secondary',
+					type: 'button',
+					onclick: () => (
+						buttons(),
+						/** @type {HTMLElement | null} */ (actions.querySelector('.danger'))?.focus()
+					),
+				},
+				T.cancel,
+			);
+			actions.replaceChildren(
+				h(
+					'span',
+					{ class: 'confirm', role: 'alert' },
+					h('b', {}, T.removeQuestion(m.name)),
+					' ',
+					h('span', { class: 'muted' }, T.removeConsequence),
+				),
+				cancel,
+				h(
+					'button',
+					{
+						class: 'danger',
+						type: 'button',
+						onclick: () => run(async () => void (await api('DELETE', `/team/${m.id}`))),
+					},
+					T.removeMember,
+				),
+			);
+			cancel.focus();
+		};
+		buttons();
+		return actions;
+	}
+
+	// The log of everything, by day, with the name of the mock each entry is about.
 	/** @type {Activity[]} */
 	let older = [];
 	async function activityView() {
-		const { activity } = /** @type {{ activity: Activity[] }} */ (
-			await api('GET', '/activity?limit=50')
-		);
+		const [{ activity }, { mocks }] = await Promise.all([
+			/** @type {Promise<{ activity: Activity[] }>} */ (api('GET', '/activity?limit=50')),
+			/** @type {Promise<{ mocks: Mock[] }>} */ (api('GET', '/mocks?all=1')),
+		]);
+		/** @type {Record<string, string>} */
+		const names = Object.fromEntries(mocks.map((m) => [m.id, naming(m).name]));
 		older = activity;
-		const list = activityList(activity, true);
+		const list = activityList(activity, true, names);
 		const more = h(
 			'button',
 			{
+				class: 'secondary',
+				type: 'button',
 				onclick: async () => {
 					const last = older[older.length - 1];
 					if (!last) return;
@@ -607,7 +1087,7 @@
 							await api('GET', `/activity?limit=50&before=${encodeURIComponent(last.at)}`)
 						).activity;
 						older = older.concat(next);
-						for (const item of activityItems(next, true)) list.append(item);
+						list.replaceWith(activityList(older, true, names));
 						if (next.length < 50) more.remove();
 					} catch (e) {
 						state.error = /** @type {Error} */ (e).message;
@@ -617,31 +1097,65 @@
 			},
 			T.more,
 		);
-		return h('section', {}, h('h1', {}, T.activity), list, activity.length === 50 ? more : null);
-	}
-
-	/** @param {Activity[]} entries @param {boolean} withMock */
-	function activityList(entries, withMock) {
-		if (entries.length === 0) return h('p', { class: 'muted' }, T.noActivity);
-		return h('ul', { class: 'list log' }, ...activityItems(entries, withMock));
-	}
-
-	/** @param {Activity[]} entries @param {boolean} withMock */
-	function activityItems(entries, withMock) {
-		return entries.map((a) =>
-			h(
-				'li',
-				{},
-				h('span', { class: 'muted' }, when(a.at)),
-				' ',
-				h('strong', {}, a.actor),
-				' ',
-				T.action(a.action, a.detail ?? {}),
-				withMock && a.mock_id
-					? h('a', { href: `#/m/${a.mock_id}` }, ` · ${a.mock_id.slice(0, 8)}…`)
-					: null,
-			),
+		return h(
+			'section',
+			{},
+			pageHead(T.activity, T.activitySub, null),
+			h('div', { class: 'card log' }, list),
+			activity.length === 50 ? h('div', { class: 'pager' }, more) : null,
 		);
+	}
+
+	/** @param {Activity[]} entries @param {boolean} withMock @param {Record<string, string>} names */
+	function activityList(entries, withMock, names) {
+		if (entries.length === 0) return h('p', { class: 'muted' }, T.noActivity);
+		const wrap = h('div', { class: 'days' });
+		let day = '';
+		/** @type {HTMLElement | null} */
+		let ul = null;
+		for (const a of entries) {
+			const d = new Date(a.at);
+			const label =
+				dayOf(d) === dayOf(new Date())
+					? T.today
+					: d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+			if (label !== day || !ul) {
+				day = label;
+				ul = h('ul', { class: 'rows' });
+				wrap.append(h('h3', {}, label), ul);
+			}
+			ul.append(
+				h(
+					'li',
+					{},
+					h(
+						'span',
+						{ class: 'time muted' },
+						d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+					),
+					h(
+						'span',
+						{ class: 'grow' },
+						h('b', {}, a.actor === 'owner' ? T.owner : a.actor),
+						' ',
+						T.action(a.action, a.detail ?? {}),
+						withMock && a.mock_id
+							? h(
+									'span',
+									{},
+									' · ',
+									h(
+										'a',
+										{ href: `#/m/${a.mock_id}` },
+										names[a.mock_id] ?? `${a.mock_id.slice(0, 8)}…`,
+									),
+								)
+							: null,
+					),
+				),
+			);
+		}
+		return wrap;
 	}
 
 	// Publishing. A folder is taken whole and needs an index.html; a single HTML file becomes the
@@ -667,9 +1181,18 @@
 		return h(
 			'div',
 			{ class: 'upload' },
-			h('span', { class: 'muted' }, id ? T.dropVersion : T.dropNew),
-			h('button', { onclick: () => files.click() }, T.pickFiles),
-			h('button', { onclick: () => folder.click() }, T.pickFolder),
+			h(
+				'button',
+				{ class: id ? 'secondary' : 'primary', type: 'button', onclick: () => files.click() },
+				svg(UPLOAD),
+				T.pickFiles,
+			),
+			h(
+				'button',
+				{ class: 'secondary', type: 'button', onclick: () => folder.click() },
+				T.pickFolder,
+			),
+			h('span', { class: 'muted hint' }, id ? T.dropVersion : T.dropNew),
 			files,
 			folder,
 		);
@@ -758,52 +1281,83 @@
 			activity: 'Attività',
 			version: 'Versione',
 			versions: 'Versioni',
-			openThreads: 'Aperti',
-			expires: 'Scade',
+			openThreads: 'Thread aperti',
+			expires: 'Scadenza',
 			updated: 'Aggiornato',
-			removed: 'rimosso',
-			expired: 'scaduto',
-			live: 'pubblico',
-			noMocks: 'Nessun mock. Trascina qui un file HTML o una cartella per pubblicarlo.',
+			removed: 'Rimosso',
+			expired: 'Scaduto',
+			live: 'Pubblico',
+			gateTitle: 'Pagina di gestione',
+			noMocks: 'Ancora nessun mock. Trascina qui un file HTML o una cartella per pubblicarlo.',
+			noMatch: 'Nessun mock corrisponde.',
 			needInvite:
 				"Per entrare serve un invito: chiedi all'owner un link (shard team add) e aprilo qui.",
 			inviteError: (/** @type {string} */ m) => `Invito non accettato (${m}).`,
 			signedOut: 'La chiave di questo browser non vale più: serve un nuovo invito.',
+			search: 'Cerca per nome o percorso',
+			filter: 'Quali mock',
+			filterLive: 'Pubblici',
+			filterOpen: 'Con thread aperti',
+			filterAll: 'Tutti',
+			mocksSub: (/** @type {number} */ live, /** @type {number} */ open) =>
+				`${live === 1 ? '1 pubblico' : `${live} pubblici`}, ${open === 1 ? '1 con thread aperti' : `${open} con thread aperti`}`,
+			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
+				`${a}–${b} di ${n}`,
+			previous: 'Pagina precedente',
+			next: 'Pagina successiva',
+			link: 'Link',
+			name: 'Nome',
+			threadsOpen: (/** @type {number} */ n) =>
+				n === 1 ? '1 thread aperto' : `${n} thread aperti`,
+			openVersion: (/** @type {number} */ n) => `Apri la versione ${n}`,
+			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} file`),
+			settings: 'Impostazioni',
+			commentsHelp: 'Chi ha il link può commentare.',
+			removedTitle: 'Rimosso',
+			removedHelp: 'Il link risponde come se non esistesse; i file e i commenti restano.',
+			removeHelp: 'Il link smette di funzionare; si può ripristinare.',
+			guestsHelp: 'Un link personale commenta con il nome che scegli tu, verificato.',
+			newVersion: 'Nuova versione',
+			teamSub: 'Chi commenta col nome verificato su ogni mock e usa questa pagina.',
+			since: (/** @type {string} */ d) => `dal ${d}`,
+			activitySub: 'Chi ha fatto cosa, dal più recente.',
+			today: 'Oggi',
 			copy: 'Copia',
 			copied: 'Copiato',
 			copyFailed: 'Copia non riuscita',
 			openIt: 'Apri',
-			saveLabel: 'Salva nome',
+			save: 'Salva',
 			saved: 'Salvato.',
-			commentsOn: 'Commenti attivi',
-			setExpiry: 'Scadenza…',
-			days: (/** @type {number} */ n) => `tra ${n} giorni`,
+			commentsOn: 'Commenti',
+			expiresOn: (/** @type {string} */ d) => `Scade ${d}`,
+			noExpiry: 'Senza scadenza',
+			cancel: 'Annulla',
+			days: (/** @type {number} */ n) => `Fra ${n} giorni`,
 			never: 'mai',
 			remove: 'Rimuovi',
 			restore: 'Ripristina',
-			files: 'file',
 			guests: 'Ospiti',
 			guestName: "Nome dell'ospite",
 			invite: 'Invita',
-			guestLink: (/** @type {string} */ n) => `Link personale di ${n}:`,
+			guestLink: (/** @type {string} */ n) => `Link personale di ${n}`,
 			revoked: 'revocato',
 			revoke: 'Revoca',
 			memberName: 'Nome del membro',
 			addMember: 'Aggiungi',
 			addDevice: 'Aggiungi un mio dispositivo',
-			deviceLink: 'Invito monouso per un tuo dispositivo:',
-			memberLink: (/** @type {string} */ n) => `Invito monouso per ${n}:`,
+			deviceLink: 'Invito monouso per un tuo dispositivo',
+			memberLink: (/** @type {string} */ n) => `Invito monouso per ${n}`,
 			owner: 'owner',
 			member: 'membro',
 			devices: (/** @type {number} */ n) => (n === 1 ? '1 dispositivo' : `${n} dispositivi`),
 			newInvite: 'Nuovo invito',
 			removeMember: 'Togli dal team',
-			confirmRemove: (/** @type {string} */ n) =>
-				`Togliere ${n} dal team? Le sue chiavi smettono di funzionare, i commenti restano.`,
-			more: 'Altre',
+			removeQuestion: (/** @type {string} */ n) => `Togliere ${n} dal team?`,
+			removeConsequence: 'Le sue chiavi smettono di funzionare, i commenti restano.',
+			more: 'Carica altre',
 			noActivity: 'Ancora niente.',
-			dropNew: 'Trascina qui per pubblicare, oppure',
-			dropVersion: 'Trascina qui per una nuova versione, oppure',
+			dropNew: 'o trascina qui un file o una cartella',
+			dropVersion: 'o trascina qui i file della nuova versione',
 			pickFiles: 'File…',
 			pickFolder: 'Cartella…',
 			needIndex: 'Serve un index.html, o una sola pagina HTML.',
@@ -813,15 +1367,32 @@
 				({
 					'mock.create': 'ha pubblicato un mock',
 					'mock.push': `ha pubblicato la versione ${d.version}`,
-					'mock.update': `ha cambiato ${Object.keys(d).join(', ')}`,
+					'mock.update': Object.keys(d)
+						.map((k) =>
+							k === 'label'
+								? `ha rinominato il mock in «${d.label}»`
+								: k === 'ttl'
+									? d.ttl
+										? 'ha cambiato la scadenza'
+										: 'ha tolto la scadenza'
+									: k === 'comments'
+										? d.comments
+											? 'ha acceso i commenti'
+											: 'ha spento i commenti'
+										: k === 'restore'
+											? 'ha ripristinato il mock'
+											: `ha cambiato ${k}`,
+						)
+						.join(', '),
 					'mock.remove': 'ha rimosso il mock',
 					'mock.purge': 'ha eliminato per sempre un mock',
 					'guest.invite': `ha invitato ${d.name}`,
 					'guest.revoke': `ha revocato il link di ${d.name}`,
 					'comment.delete': 'ha cancellato un commento',
+					'comment.reply': `ha risposto al thread #${d.thread}`,
 					'team.add': `ha aggiunto ${d.name} al team`,
 					'team.remove': `ha tolto ${d.name} dal team`,
-					'team.invite': `ha creato un invito per ${d.name}`,
+					'team.invite': `ha creato un invito per ${d.name === 'owner' ? "l'owner" : d.name}`,
 					'team.join': `è entrato da ${d.device === 'cli' ? 'terminale' : 'browser'}`,
 				})[a] ?? a,
 		};
@@ -835,71 +1406,118 @@
 			activity: 'Activity',
 			version: 'Version',
 			versions: 'Versions',
-			openThreads: 'Open',
-			expires: 'Expires',
+			openThreads: 'Open threads',
+			expires: 'Expiry',
 			updated: 'Updated',
-			removed: 'removed',
-			expired: 'expired',
-			live: 'live',
-			noMocks: 'No mocks. Drop an HTML file or a folder here to publish it.',
+			removed: 'Removed',
+			expired: 'Expired',
+			live: 'Live',
+			gateTitle: 'Management page',
+			noMocks: 'No mocks yet. Drop an HTML file or a folder here to publish it.',
+			noMatch: 'No mock matches.',
 			needInvite:
 				'You need an invite to get in: ask the owner for a link (shard team add) and open it here.',
 			inviteError: (/** @type {string} */ m) => `Invite not accepted (${m}).`,
 			signedOut: 'The key of this browser is no longer valid: you need a new invite.',
+			search: 'Search by name or path',
+			filter: 'Which mocks',
+			filterLive: 'Live',
+			filterOpen: 'With open threads',
+			filterAll: 'All',
+			mocksSub: (/** @type {number} */ live, /** @type {number} */ open) =>
+				`${live} live, ${open} with open threads`,
+			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
+				`${a}–${b} of ${n}`,
+			previous: 'Previous page',
+			next: 'Next page',
+			link: 'Link',
+			name: 'Name',
+			threadsOpen: (/** @type {number} */ n) => (n === 1 ? '1 open thread' : `${n} open threads`),
+			openVersion: (/** @type {number} */ n) => `Open version ${n}`,
+			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} files`),
+			settings: 'Settings',
+			commentsHelp: 'Whoever has the link can comment.',
+			removedTitle: 'Removed',
+			removedHelp: 'The link answers as if it never existed; files and comments are kept.',
+			removeHelp: 'The link stops working; it can be restored.',
+			guestsHelp: 'A personal link comments under the name you choose, verified.',
+			newVersion: 'New version',
+			teamSub: 'Who comments with a verified name on every mock and uses this page.',
+			since: (/** @type {string} */ d) => `since ${d}`,
+			activitySub: 'Who did what, newest first.',
+			today: 'Today',
 			copy: 'Copy',
 			copied: 'Copied',
 			copyFailed: 'Copy failed',
 			openIt: 'Open',
-			saveLabel: 'Save name',
+			save: 'Save',
 			saved: 'Saved.',
-			commentsOn: 'Comments on',
-			setExpiry: 'Expiry…',
-			days: (/** @type {number} */ n) => `in ${n} days`,
+			commentsOn: 'Comments',
+			expiresOn: (/** @type {string} */ d) => `Expires ${d}`,
+			noExpiry: 'No expiry',
+			cancel: 'Cancel',
+			days: (/** @type {number} */ n) => `In ${n} days`,
 			never: 'never',
 			remove: 'Remove',
 			restore: 'Restore',
-			files: 'files',
 			guests: 'Guests',
 			guestName: 'Guest name',
 			invite: 'Invite',
-			guestLink: (/** @type {string} */ n) => `Personal link of ${n}:`,
+			guestLink: (/** @type {string} */ n) => `Personal link of ${n}`,
 			revoked: 'revoked',
 			revoke: 'Revoke',
 			memberName: 'Member name',
 			addMember: 'Add',
 			addDevice: 'Add a device of mine',
-			deviceLink: 'One-time invite for a device of yours:',
-			memberLink: (/** @type {string} */ n) => `One-time invite for ${n}:`,
+			deviceLink: 'One-time invite for a device of yours',
+			memberLink: (/** @type {string} */ n) => `One-time invite for ${n}`,
 			owner: 'owner',
 			member: 'member',
 			devices: (/** @type {number} */ n) => (n === 1 ? '1 device' : `${n} devices`),
 			newInvite: 'New invite',
 			removeMember: 'Remove from team',
-			confirmRemove: (/** @type {string} */ n) =>
-				`Remove ${n} from the team? Their keys stop working, their comments stay.`,
-			more: 'More',
+			removeQuestion: (/** @type {string} */ n) => `Remove ${n} from the team?`,
+			removeConsequence: 'Their keys stop working, their comments stay.',
+			more: 'Load more',
 			noActivity: 'Nothing yet.',
-			dropNew: 'Drop here to publish, or',
-			dropVersion: 'Drop here for a new version, or',
+			dropNew: 'or drop a file or a folder here',
+			dropVersion: 'or drop the files of the new version here',
 			pickFiles: 'Files…',
 			pickFolder: 'Folder…',
 			needIndex: 'An index.html is needed, or a single HTML page.',
 			publishing: 'Publishing…',
-			published: (/** @type {number} */ v) => `Version ${v} is out.`,
+			published: (/** @type {number} */ v) => `Published version ${v}.`,
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
 					'mock.create': 'published a mock',
 					'mock.push': `published version ${d.version}`,
-					'mock.update': `changed ${Object.keys(d).join(', ')}`,
+					'mock.update': Object.keys(d)
+						.map((k) =>
+							k === 'label'
+								? `renamed the mock to "${d.label}"`
+								: k === 'ttl'
+									? d.ttl
+										? 'changed the expiry'
+										: 'removed the expiry'
+									: k === 'comments'
+										? d.comments
+											? 'turned comments on'
+											: 'turned comments off'
+										: k === 'restore'
+											? 'restored the mock'
+											: `changed ${k}`,
+						)
+						.join(', '),
 					'mock.remove': 'removed the mock',
 					'mock.purge': 'purged a mock',
 					'guest.invite': `invited ${d.name}`,
 					'guest.revoke': `revoked the link of ${d.name}`,
 					'comment.delete': 'deleted a comment',
+					'comment.reply': `replied to thread #${d.thread}`,
 					'team.add': `added ${d.name} to the team`,
 					'team.remove': `removed ${d.name} from the team`,
-					'team.invite': `made an invite for ${d.name}`,
-					'team.join': `joined from a ${d.device === 'cli' ? 'terminal' : 'browser'}`,
+					'team.invite': `created an invite for ${d.name === 'owner' ? 'the owner' : d.name}`,
+					'team.join': `joined from ${d.device === 'cli' ? 'a terminal' : 'a browser'}`,
 				})[a] ?? a,
 		};
 	}

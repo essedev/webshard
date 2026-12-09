@@ -196,8 +196,9 @@ team and purges.
 
 ### Management page
 
-`/_app/` on your domain lists the mocks with their open threads, shows each one with its
-versions, link and guests, manages the team and reads the activity log. Dropping a file or a
+`/_app/` on your domain is for the owner and the team members, not for reviewers: it lists the
+mocks with their open threads (searchable, filtered, twenty to a page), shows each one with its
+versions, link, settings and guests, manages the team and reads the activity log. Dropping a file or a
 folder on it publishes a new mock, or a new version of the mock on screen. It signs in with a
 one-time invite: `shard team link` makes one for a device of yours.
 

@@ -199,8 +199,9 @@ e le eliminazioni definitive.
 
 ### Pagina di gestione
 
-`/_app/` sul tuo dominio elenca i mock con i thread aperti, mostra ognuno con versioni, link e
-ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra un file o una
+`/_app/` sul tuo dominio è per l'owner e i membri del team, non per chi commenta: elenca i mock
+con i thread aperti (con ricerca, filtri e venti per pagina), mostra ognuno con versioni, link,
+impostazioni e ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra un file o una
 cartella pubblica un mock nuovo, o una nuova versione del mock aperto. Si entra con un invito
 monouso: `shard team link` ne crea uno per un tuo dispositivo.
 
