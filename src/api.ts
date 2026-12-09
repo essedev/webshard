@@ -400,12 +400,7 @@ async function routeBoards(
 			return json({ boards: boards.map(boardView) });
 		}
 		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
-		const body = await readJson(request);
-		const ttl = parseTtl(body.ttl);
-		const b = await newBoard(bucket, body, actorName(actor), ttl ? expiry(now, ttl) : null);
-		await createBoard(bucket, b);
-		await log(env.DB, actor, 'board.create', b.id, { title: b.title, frames: b.frames.length });
-		return json(boardView(b), 201);
+		return json(boardView(await composeBoard(env, actor, await readJson(request), now)), 201);
 	}
 	if (!isValidId(id)) return json({ error: 'not found' }, 404);
 	const current = await getBoard(bucket, id);
@@ -414,10 +409,8 @@ async function routeBoards(
 		case 'GET':
 			return json(boardView(current));
 		case 'PUT': {
-			const b = await replaceBoard(bucket, id, await readJson(request), actorName(actor));
+			const b = await updateBoard(env, ctx, actor, id, await readJson(request));
 			if (!b) return json({ error: 'not found' }, 404);
-			await log(env.DB, actor, 'board.update', id, { rev: b.rev, frames: b.frames.length });
-			signal(env, ctx, id);
 			return json(boardView(b));
 		}
 		case 'PATCH': {
@@ -449,18 +442,68 @@ async function routeBoards(
 				await log(env.DB, actor, 'board.purge', id, { title: current.title });
 				return new Response(null, { status: 204 });
 			}
-			const done = await mutateBoard(bucket, id, (b) => {
-				const next: Board = { ...b, deletedAt: b.deletedAt ?? now.toISOString() };
-				return { next, result: next };
-			});
-			if (!done) return json({ error: 'not found' }, 404);
-			await log(env.DB, actor, 'board.remove', id);
-			signal(env, ctx, id);
-			return json(boardView(done.board));
+			const b = await removeBoard(env, ctx, actor, id, now);
+			if (!b) return json({ error: 'not found' }, 404);
+			return json(boardView(b));
 		}
 		default:
 			return methodNotAllowed('GET, PUT, PATCH, DELETE');
 	}
+}
+
+/**
+ * A new board from a composer's layout (plus an optional `ttl`), stored and logged, as
+ * `POST /_api/boards` and the MCP server make it.
+ */
+export async function composeBoard(
+	env: Env,
+	actor: Actor,
+	body: Record<string, unknown>,
+	now = new Date(),
+): Promise<Board> {
+	const ttl = parseTtl(body.ttl);
+	const b = await newBoard(env.MOCKS, body, actorName(actor), ttl ? expiry(now, ttl) : null);
+	await createBoard(env.MOCKS, b);
+	await log(env.DB, actor, 'board.create', b.id, { title: b.title, frames: b.frames.length });
+	return b;
+}
+
+/**
+ * The board after its layout is replaced, as `PUT /_api/boards/<id>` and the MCP server do it:
+ * refused (Conflict) when the body names a `rev` that is no longer the board's. Null when the
+ * board is gone.
+ */
+export async function updateBoard(
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	id: string,
+	body: Record<string, unknown>,
+): Promise<Board | null> {
+	const b = await replaceBoard(env.MOCKS, id, body, actorName(actor));
+	if (!b) return null;
+	await log(env.DB, actor, 'board.update', id, { rev: b.rev, frames: b.frames.length });
+	// Pages open on the board redraw it.
+	signal(env, ctx, id);
+	return b;
+}
+
+/** The board after it is removed (kept, restorable), or null when it is gone. */
+export async function removeBoard(
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	id: string,
+	now = new Date(),
+): Promise<Board | null> {
+	const done = await mutateBoard(env.MOCKS, id, (b) => {
+		const next: Board = { ...b, deletedAt: b.deletedAt ?? now.toISOString() };
+		return { next, result: next };
+	});
+	if (!done) return null;
+	await log(env.DB, actor, 'board.remove', id);
+	signal(env, ctx, id);
+	return done.board;
 }
 
 // The proposals of a mock: list and create, read and update one, accept or discard it, and read

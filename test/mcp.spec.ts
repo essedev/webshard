@@ -97,6 +97,7 @@ describe('MCP with a bearer', () => {
 		});
 		expect((init.serverInfo as { name: string }).name).toBe('webshard');
 		expect(init.instructions).toContain('Never accept or discard');
+		expect(init.instructions).toContain('compose a board with create_board');
 
 		const { tools } = (await rpc(m.key, 'tools/list')) as {
 			tools: { name: string; annotations?: Record<string, boolean> }[];
@@ -105,20 +106,27 @@ describe('MCP with a bearer', () => {
 			[
 				'accept_proposal',
 				'comment',
+				'create_board',
 				'discard_proposal',
+				'get_board',
 				'get_shard',
+				'list_boards',
 				'list_shards',
 				'propose',
 				'publish',
 				'read_comments',
 				'read_files',
+				'remove_board',
 				'reply',
 				'resolve',
+				'update_board',
 			].sort(),
 		);
 		const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 		expect(byName.get('accept_proposal')?.destructiveHint).toBe(true);
 		expect(byName.get('discard_proposal')?.destructiveHint).toBe(true);
+		expect(byName.get('remove_board')?.destructiveHint).toBe(true);
+		expect(byName.get('update_board')?.destructiveHint).toBe(false);
 		expect(byName.get('read_files')?.readOnlyHint).toBe(true);
 	});
 
@@ -294,6 +302,169 @@ describe('MCP tools', () => {
 		const res = await call(m.key, 'get_shard', { shard: 'nothing here' });
 		expect(res.isError).toBe(true);
 		expect(text(res)).toContain('neither a shard id nor a link');
+	});
+});
+
+describe('MCP board tools', () => {
+	type Detail = {
+		id: string;
+		title: string;
+		url: string;
+		rev: number;
+		sections: {
+			id: string;
+			title: string;
+			frames: {
+				id: string;
+				shard: string;
+				label: string | null;
+				page: string | null;
+				width: number;
+			}[];
+		}[];
+		notes: { id: string; text: string; near: string | null }[];
+		order: string[];
+		arrows: { from: string; to: string; kind: string }[];
+	};
+
+	async function activity(id: string) {
+		const { activity } = (await (await api('GET', `/activity?mock=${id}`)).json()) as {
+			activity: { actor: string; action: string }[];
+		};
+		return activity.map((a) => [a.actor, a.action]);
+	}
+
+	it('creates a board from a layout and reads it back, labels and arrows included', async () => {
+		const res = await api(
+			'POST',
+			'/mocks',
+			form(
+				{ 'index.html': '<a href="plans.html">Plans</a>', 'plans.html': PAGE },
+				{ label: 'listino' },
+			),
+		);
+		const { id } = (await res.json()) as { id: string };
+		const m = await member();
+		const made = await call(m.key, 'create_board', {
+			title: 'Listino flow',
+			sections: [
+				{
+					title: 'Desktop',
+					frames: [
+						{ id: 'home', shard: `${BASE}/${id}/` },
+						{ id: 'plans', shard: id, page: 'plans.html' },
+					],
+				},
+				{ title: 'Phone', frames: [{ id: 'home-phone', shard: id, width: 390 }] },
+			],
+			notes: [{ text: 'One screen to pay', near: 'plans' }],
+			order: 'sections',
+		});
+		expect(made.isError).toBeFalsy();
+		const created = JSON.parse(text(made)) as { board: string; url: string; rev: number };
+		expect(created.url).toBe(`${BASE}/${created.board}/`);
+		expect(created.rev).toBe(1);
+
+		const board = JSON.parse(
+			text(await call(m.key, 'get_board', { board: created.url })),
+		) as Detail;
+		expect(board).toMatchObject({ id: created.board, title: 'Listino flow', rev: 1 });
+		expect(board.sections.map((s) => s.title)).toEqual(['Desktop', 'Phone']);
+		expect(board.sections[0].frames).toEqual([
+			expect.objectContaining({
+				id: 'home',
+				shard: id,
+				label: 'listino',
+				page: null,
+				width: 1440,
+			}),
+			expect.objectContaining({ id: 'plans', shard: id, page: 'plans.html' }),
+		]);
+		expect(board.sections[1].frames[0]).toMatchObject({ id: 'home-phone', width: 390 });
+		expect(board.notes).toEqual([
+			expect.objectContaining({ text: 'One screen to pay', near: 'plans' }),
+		]);
+		expect(board.order).toEqual(['home', 'plans', 'home-phone']);
+		expect(board.arrows).toContainEqual({ from: 'home', to: 'plans', kind: 'link' });
+		expect(await activity(created.board)).toContainEqual([m.name, 'board.create']);
+	});
+
+	it('lists the live boards and leaves out a removed one', async () => {
+		const id = await create();
+		const m = await member();
+		const make = async (title: string) =>
+			(
+				JSON.parse(
+					text(
+						await call(m.key, 'create_board', { title, sections: [{ frames: [{ shard: id }] }] }),
+					),
+				) as { board: string }
+			).board;
+		const kept = await make('Kept');
+		const gone = await make('Gone');
+
+		const removed = await call(m.key, 'remove_board', { board: gone });
+		expect(removed.isError).toBeFalsy();
+		expect(await activity(gone)).toContainEqual([m.name, 'board.remove']);
+
+		const { boards } = JSON.parse(text(await call(m.key, 'list_boards'))) as {
+			boards: { id: string; title: string; url: string; frames: number; sections: string[] }[];
+		};
+		expect(boards.find((b) => b.id === kept)).toMatchObject({
+			title: 'Kept',
+			url: `${BASE}/${kept}/`,
+			frames: 1,
+			sections: [''],
+		});
+		expect(boards.some((b) => b.id === gone)).toBe(false);
+		const read = await call(m.key, 'get_board', { board: gone });
+		expect(read.isError).toBe(true);
+		expect(text(read)).toContain(`no board ${gone}`);
+	});
+
+	it('replaces the layout at the rev it read and refuses a stale rev', async () => {
+		const id = await create();
+		const m = await member();
+		const { board } = JSON.parse(
+			text(await call(m.key, 'create_board', { sections: [{ frames: [{ id: 'a', shard: id }] }] })),
+		) as { board: string };
+		const two = {
+			sections: [
+				{
+					frames: [
+						{ id: 'a', shard: id },
+						{ id: 'b', shard: id, width: 390 },
+					],
+				},
+			],
+		};
+
+		const ok = await call(m.key, 'update_board', { board, rev: 1, ...two });
+		expect(ok.isError).toBeFalsy();
+		expect(JSON.parse(text(ok))).toMatchObject({ rev: 2, frames: 2 });
+		expect(await activity(board)).toContainEqual([m.name, 'board.update']);
+
+		const stale = await call(m.key, 'update_board', {
+			board,
+			rev: 1,
+			sections: [{ frames: [{ shard: id }] }],
+		});
+		expect(stale.isError).toBe(true);
+		expect(text(stale)).toContain('changed since rev 1, it is now at rev 2');
+		expect(text(stale)).toContain('Read it again with get_board');
+		const after = JSON.parse(text(await call(m.key, 'get_board', { board }))) as Detail;
+		expect(after.rev).toBe(2);
+		expect(after.sections[0].frames).toHaveLength(2);
+	});
+
+	it("refuses a layout naming an unknown shard with the server's message", async () => {
+		const m = await member();
+		const missing = newId();
+		const res = await call(m.key, 'create_board', {
+			sections: [{ frames: [{ shard: missing }] }],
+		});
+		expect(res.isError).toBe(true);
+		expect(text(res)).toBe(`no live shard ${missing}`);
 	});
 });
 

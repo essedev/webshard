@@ -1,5 +1,5 @@
 // The MCP server at `/mcp` on the app origin, over Streamable HTTP: the shards, their files,
-// comments and proposals for a client without a terminal (claude.ai, Claude Desktop, mobile) and
+// comments and proposals, and the boards that lay them out, for a client without a terminal (claude.ai, Claude Desktop, mobile) and
 // for Claude Code. Every tool acts as one member of the team, the one behind the key or the
 // OAuth grant (oauth.ts), through the same functions as `/_api`, so it writes the same activity
 // log and the same webhook events. Files travel as text: whatever a tool does not send is kept
@@ -11,12 +11,16 @@ import { z } from 'zod';
 import { type Comment, formatComments, parseShardLink } from '../cli/lib';
 import {
 	type Upload,
+	composeBoard,
 	memberIdentity,
 	openThreads,
 	pushVersion,
 	readUpload,
+	removeBoard,
 	replyToThread,
+	updateBoard,
 } from './api';
+import { type Board, getBoard, isBoardLive, listBoards } from './boards';
 import { createComment, listComments, threadByNumber, updateComment } from './comments';
 import { BadRequest, Conflict, Forbidden } from './http';
 import { signal } from './live';
@@ -57,7 +61,8 @@ How to work:
 - Publish (publish) only when the user asks to publish: it reaches everyone with the link at once, the client included.
 - Never accept or discard a proposal on your own initiative: only when the user explicitly asks.
 - When a proposal or a push answers comment threads, list them in resolves. Answer a thread you leave out with reply, saying why.
-- On a conflict, resolve the conflict markers keeping the intent of both sides, guided by the two messages; if the two intents cannot both hold, ask the user.`;
+- On a conflict, resolve the conflict markers keeping the intent of both sides, guided by the two messages; if the two intents cannot both hold, ask the user.
+- To show several pages together (the variants of a proposal, the screens of a flow, one page at two widths), compose a board with create_board and send its one link instead of several shard links.`;
 
 /** The MCP endpoint for one request, acting as `actor`. */
 export function serveMcp(
@@ -121,6 +126,62 @@ function proposalOf(m: Manifest, n: number): Proposal {
 	const p = findProposal(m, n);
 	if (!p) throw new BadRequest(`shard ${m.id} has no proposal ${n}`);
 	return p;
+}
+
+async function boardOf(env: Env, ref: string): Promise<Board> {
+	// A board's link has the shape of a shard's: its id is the first segment of the path.
+	const id = parseShardLink(ref)?.id;
+	if (!id || !isValidId(id)) {
+		throw new BadRequest(
+			`"${ref}" is neither a board id nor a link to one: list_boards gives both`,
+		);
+	}
+	const b = await getBoard(env.MOCKS, id);
+	if (!b || b.deletedAt) throw new BadRequest(`no board ${id}`);
+	return b;
+}
+
+// A board as the model reads it: what a composer sends, with the label of each frame's shard and
+// without positions, since the server places frames and a replacement does not need them.
+async function boardDetail(env: Env, b: Board, app: string) {
+	const labels = new Map<string, string | null>();
+	for (const f of b.frames) {
+		if (labels.has(f.shard)) continue;
+		const m = await getManifest(env.MOCKS, f.shard);
+		labels.set(f.shard, m && isLive(m) ? m.label : null);
+	}
+	return {
+		id: b.id,
+		title: b.title,
+		url: `${app}/${b.id}/`,
+		live: isBoardLive(b),
+		rev: b.rev,
+		by: b.by,
+		updatedAt: b.updatedAt,
+		expiresAt: b.expiresAt,
+		sections: b.sections.map((s) => ({
+			id: s.id,
+			title: s.title,
+			...(s.note ? { note: s.note } : {}),
+			frames: b.frames
+				.filter((f) => f.section === s.id)
+				.map((f) => ({
+					id: f.id,
+					shard: f.shard,
+					// Null when the shard is gone: the frame stays on the board, empty.
+					label: labels.get(f.shard) ?? null,
+					page: f.page,
+					version: f.version,
+					proposal: f.proposal,
+					title: f.title,
+					width: f.w,
+					height: f.h,
+				})),
+		})),
+		notes: b.notes.map((n) => ({ id: n.id, text: n.text, near: n.near, by: n.by })),
+		order: b.order,
+		arrows: b.arrows,
+	};
 }
 
 function isText(path: string): boolean {
@@ -199,6 +260,91 @@ const filesArg = z
 	.describe(
 		'Only the text files you changed or added, each whole. Files not sent are kept as they are in the base.',
 	);
+const boardArg = z.string().describe('The board: its id, or its link.');
+// The layout a composer sends (docs/features/BOARDS.md). Kept loose on purpose: layout() in
+// boards.ts checks ranges and references, so its messages are the ones the model reads.
+const layoutArgs = {
+	title: z.string().optional().describe('The title of the board, shown at its top.'),
+	sections: z
+		.array(
+			z.object({
+				id: z
+					.string()
+					.optional()
+					.describe('Lowercase letters, digits and dashes; s1, s2... when absent.'),
+				title: z.string().optional().describe('What the row shows, like "Variants for thread #3".'),
+				note: z.string().optional().describe('A line under the title.'),
+				frames: z
+					.array(
+						z.object({
+							id: z
+								.string()
+								.optional()
+								.describe(
+									'Lowercase letters, digits and dashes, to name it in notes and order; f1, f2... when absent.',
+								),
+							shard: z.string().describe('The shard: its id or any link to it.'),
+							page: z
+								.string()
+								.optional()
+								.describe(
+									'An HTML page of the shard, like plans.html; its entry page when absent.',
+								),
+							version: z
+								.number()
+								.int()
+								.positive()
+								.optional()
+								.describe('Pin this version; the latest when absent.'),
+							proposal: z
+								.number()
+								.int()
+								.positive()
+								.optional()
+								.describe('Show this open proposal instead (seen by the team only).'),
+							title: z
+								.string()
+								.optional()
+								.describe("The frame's caption; the shard's label when absent."),
+							width: z
+								.number()
+								.int()
+								.optional()
+								.describe(
+									'The width the page renders at, 280 to 2560: 390 for a phone, 1440 (the default) for a desktop.',
+								),
+							height: z
+								.number()
+								.int()
+								.optional()
+								.describe(
+									'The window height, 280 to 4000; a phone, tablet or desktop window for that width when absent.',
+								),
+						}),
+					)
+					.describe('The frames of the row, left to right.'),
+			}),
+		)
+		.describe('Rows of frames, stacked from the top: at most 12 sections and 24 frames in all.'),
+	notes: z
+		.array(
+			z.object({
+				text: z.string().describe('The note, up to 1000 characters.'),
+				near: z
+					.string()
+					.optional()
+					.describe('The id of the frame it sits beside; below the last section when absent.'),
+			}),
+		)
+		.optional()
+		.describe('At most 40.'),
+	order: z
+		.union([z.literal('sections'), z.array(z.string())])
+		.optional()
+		.describe(
+			'"sections" to read the frames as the sections list them, or a list of frame ids; absent when the board is not a sequence (a flow is one, variants are not).',
+		),
+};
 const threadsArg = z
 	.array(z.number().int().positive())
 	.describe('Numbers of the comment threads this change answers.');
@@ -692,6 +838,121 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 				if (!done) throw new BadRequest(`shard ${m.id} has no thread numbered ${thread}`);
 				signal(env, ctx, m.id);
 				return data({ thread, resolvedAt: done.resolvedAt });
+			}),
+	);
+
+	s.registerTool(
+		'list_boards',
+		{
+			title: 'List boards',
+			description:
+				'The live boards, newest change first: id, title, link, how many frames, the titles of their sections, rev. Use it to find the board the user means by name.',
+			annotations: read,
+		},
+		() =>
+			run(async () => {
+				const now = new Date();
+				const boards = (await listBoards(env.MOCKS)).filter((b) => isBoardLive(b, now));
+				return data({
+					boards: boards.map((b) => ({
+						id: b.id,
+						title: b.title,
+						url: `${app}/${b.id}/`,
+						frames: b.frames.length,
+						sections: b.sections.map((x) => x.title),
+						rev: b.rev,
+						by: b.by,
+						updatedAt: b.updatedAt,
+						expiresAt: b.expiresAt,
+					})),
+				});
+			}),
+	);
+
+	s.registerTool(
+		'get_board',
+		{
+			title: 'Get a board',
+			description:
+				"A board's layout: its sections, each with its frames (shard and its label, page, pinned version or proposal, width and height), its notes, reading order, the arrows the server drew between frames, and rev. To change it, edit this layout and send it whole to update_board with this rev.",
+			inputSchema: z.object({ board: boardArg }),
+			annotations: read,
+		},
+		({ board }) => run(async () => data(await boardDetail(env, await boardOf(env, board), app))),
+	);
+
+	s.registerTool(
+		'create_board',
+		{
+			title: 'Create a board',
+			description:
+				"Lays pages of shards out side by side on one plane, at a link of its own: each frame is the shard's review page, so people comment inside it as on the shard's link. Make one when the user wants to compare or walk through several pages: the variants of a proposal next to the current version, the screens of a flow in order, one page on a phone and on a desktop. Each section is a row; the server places the frames and draws arrows between pages that link to each other. Send the user the board's link instead of several shard links.",
+			inputSchema: z.object(layoutArgs),
+			annotations: { ...write, idempotentHint: false },
+		},
+		(layout) =>
+			run(async () => {
+				const b = await composeBoard(env, actor, layout);
+				return data({
+					board: b.id,
+					url: `${app}/${b.id}/`,
+					rev: b.rev,
+					frames: b.frames.length,
+					arrows: b.arrows.length,
+				});
+			}),
+	);
+
+	s.registerTool(
+		'update_board',
+		{
+			title: 'Update a board',
+			description:
+				"Replaces a board's layout whole, with the rev you read it at (get_board): send every section, frame and note it should keep, not only the changes. Refused when someone changed the board since that rev: then read it again and apply your change to the new layout.",
+			inputSchema: z.object({
+				board: boardArg,
+				rev: z.number().int().positive().describe('The rev get_board gave.'),
+				...layoutArgs,
+			}),
+			annotations: { ...write, idempotentHint: false },
+		},
+		({ board, rev, ...layout }) =>
+			run(async () => {
+				const current = await boardOf(env, board);
+				let b: Board | null;
+				try {
+					b = await updateBoard(env, ctx, actor, current.id, { ...layout, rev });
+				} catch (e) {
+					if (!(e instanceof Conflict)) throw e;
+					return refusal(
+						`Refused: the board changed since rev ${rev}, it is now at rev ${String(e.detail.rev)}. Nothing was saved. Read it again with get_board, apply your change to that layout and call update_board with its rev.`,
+					);
+				}
+				if (!b) throw new BadRequest(`no board ${current.id}`);
+				return data({ board: b.id, url: `${app}/${b.id}/`, rev: b.rev, frames: b.frames.length });
+			}),
+	);
+
+	s.registerTool(
+		'remove_board',
+		{
+			title: 'Remove a board',
+			description:
+				'Removes a board: its link stops working for everyone; the shards on it are not touched. Only when the user explicitly asks to remove this board: never on your own initiative.',
+			inputSchema: z.object({ board: boardArg }),
+			annotations: {
+				readOnlyHint: false,
+				destructiveHint: true,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		({ board }) =>
+			run(async () => {
+				const current = await boardOf(env, board);
+				const b = await removeBoard(env, ctx, actor, current.id);
+				if (!b) throw new BadRequest(`no board ${current.id}`);
+				return data({ board: b.id, removedAt: b.deletedAt });
 			}),
 	);
 
