@@ -237,6 +237,21 @@ body {
 	gap: 8px;
 	min-height: 20px;
 }
+/* A proposal's line: its number and the chips keep their width, the author gives way. */
+.vitem .vline > b,
+.vitem .vline .meta,
+.vitem .vline .chip {
+	flex: none;
+	white-space: nowrap;
+}
+.vitem .vline .vby {
+	min-width: 0;
+	margin-left: -4px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
 .vitem svg {
 	color: var(--accent);
 }
@@ -310,6 +325,11 @@ body {
 .bar button.primary.on {
 	border-color: #0e1726;
 	background: #0e1726;
+}
+/* The same ring as every other control of the page. */
+.bar button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
 }
 .bar button:disabled {
 	opacity: 0.5;
@@ -675,18 +695,11 @@ kbd {
 	line-height: 16px;
 	vertical-align: baseline;
 }
+/* The comparison is the list's segmented control; on the grey row its track is a shade darker,
+   so the selected white segment still reads as raised. */
 .prow .seg {
 	flex: none;
-	border: 1px solid var(--line);
-	background: #fff;
-}
-.prow .seg button {
-	height: 26px;
-}
-.prow .seg button[aria-pressed='true'] {
-	background: var(--ink);
-	color: #fff;
-	box-shadow: none;
+	background: #e6e9ef;
 }
 .prow .decide {
 	display: flex;
@@ -700,6 +713,17 @@ kbd {
 .prow .decide .field {
 	flex: 1;
 	min-width: 0;
+}
+/* The question before an accept takes the room of the buttons, and wraps before them. */
+.prow .decide.confirm {
+	flex: 1 1 420px;
+	justify-content: flex-end;
+}
+.prow .decide.confirm .ask {
+	flex: 1;
+	min-width: 0;
+	font-weight: 600;
+	white-space: normal;
 }
 .btn:disabled {
 	cursor: default;
@@ -1072,10 +1096,35 @@ a.btn {
 	.by .acts {
 		opacity: 1;
 	}
-	.popover .keys {
+}
+@media (hover: none), (pointer: coarse) {
+	.chrome .keys:has(kbd) {
 		display: none;
 	}
 }
+/* A proposal's preview opened without a member key: a note in place of the frame. */
+.gate {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 16px;
+	padding: 24px 16px;
+	background: var(--sunk);
+	text-align: center;
+}
+.gate .mark svg {
+	width: 32px;
+	height: 32px;
+}
+.gate p {
+	max-width: 420px;
+	font-size: 15px;
+	line-height: 22px;
+}
+
 @media (pointer: coarse) {
 	.popover {
 		--ctl: 40px;
@@ -1236,6 +1285,19 @@ a.btn {
 .item.done .body {
 	color: var(--muted);
 }
+.item .how {
+	grid-column: 2;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--ok-ink);
+	font-size: 12px;
+	line-height: 16px;
+}
+.item .how svg {
+	width: 12px;
+	height: 12px;
+}
 .empty {
 	display: flex;
 	flex-direction: column;
@@ -1299,6 +1361,9 @@ a.btn {
 }
 .toast > svg {
 	color: #ff8a80;
+}
+.toast.ok > svg {
+	color: #7ee2b0;
 }
 .toast span {
 	overflow-wrap: anywhere;

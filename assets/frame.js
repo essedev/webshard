@@ -196,7 +196,9 @@
 			const el = resolve(t);
 			if (el) placed.set(t.id, el);
 		}
-		send('placed', { ids: [...placed.keys()] });
+		// The open thread goes with the answer, so the review page knows which request it answers.
+		send('placed', { ids: [...placed.keys()], active });
+
 		layer.replaceChildren(
 			...threads
 				.filter((t) => placed.has(t.id))

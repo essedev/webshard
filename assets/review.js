@@ -38,6 +38,9 @@
 	 *   proposals?: Proposal[], comments: Comment[] }} Data
 	 */
 
+	/** A failure as the page shows it: a sentence, and the server's own words for whoever needs them. */
+	/** @typedef {{ text: string, detail: string }} Failure */
+
 	const frameEl = /** @type {HTMLIFrameElement | null} */ (
 		document.getElementById('webshard-frame')
 	);
@@ -54,7 +57,12 @@
 	let page = '';
 	let pageTitle = '';
 
-	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
+	// On a touch screen there is no key to hint at and nothing to click: the words say "tap".
+	const touch = matchMedia('(hover: none), (pointer: coarse)').matches;
+	const italian = /^it\b/i.test(navigator.language);
+	const T = italian ? IT(touch) : EN(touch);
+	// The server writes `lang="en"`; the page says the language it actually speaks.
+	document.documentElement.lang = italian ? 'it' : 'en';
 
 	// Inside a board (`?embed=1`) this page is one frame of the plane: a compact bar, no first-visit
 	// note, Esc with nothing open hands the frame back to the board, and every address the page
@@ -105,6 +113,12 @@
 	};
 
 	let focusId = '';
+	// A thread opened from the list on another version: if the frame does not find it there,
+	// `then` is the next version to try (the resolving version first, then its own).
+	const THEN_KEY = 'webshard:then';
+	/** @type {{ id: string, then: string } | null} */
+	let lookFor = null;
+
 	/** @type {Promise<void>} */
 	let joined = Promise.resolve();
 	const hash = /^#(r|c|i)=([A-Za-z0-9_-]{1,64})$/.exec(location.hash);
@@ -127,8 +141,31 @@
 			if (!res.ok) throw new Error(body.error ?? String(res.status));
 			save(MEMBER_KEY, body.key);
 		} catch (e) {
-			ui.error = T.joinError(String(/** @type {Error} */ (e).message));
+			ui.error = failure(/** @type {Error} */ (e).message, T.joinFailed);
 		}
+	}
+
+	// A proposal is the team's: whoever opens its preview link without a member key gets a plain
+	// note and the shard's own link instead of the proposal. The check runs before anything of the
+	// proposal is on screen; after the first read, a key the server no longer knows closes it too.
+	const proposalPath = location.pathname.startsWith(`/${mockId}/~`);
+	let gated = false;
+	function gate() {
+		if (gated) return;
+		gated = true;
+		iframe.src = 'about:blank';
+		iframe.style.display = 'none';
+		latestFrame?.remove();
+		document.body.classList.remove('has-bar', 'compare-split', 'compare-latest');
+		chrome.replaceChildren(
+			h(
+				'div',
+				{ class: 'gate', role: 'note' },
+				embedded ? null : h('span', { class: 'mark', title: 'webshard' }, MARK()),
+				h('p', {}, T.proposalTeamOnly),
+				h('a', { class: 'btn primary', href: keep(`/${mockId}/`) }, T.openShard),
+			),
+		);
 	}
 
 	// The key that speaks for a verified name: a member's, or this mock's personal link.
@@ -161,7 +198,12 @@
 		// Where the open thread's pin, or the draft's, sits in the frame; null when not on show.
 		/** @type {{ x: number, y: number } | null} */
 		at: null,
-		error: '',
+		/** @type {Failure | null} */
+		error: null,
+		// A one-time note at the foot of the page (a decision just taken, what changed since the
+		// last visit), with an optional way to see what it is about.
+		/** @type {{ text: string, action?: { label: string, run: () => void } } | null} */
+		notice: null,
 		/** @type {Record<string, string>} */
 		fields: {},
 		// The field to focus after the next render.
@@ -183,7 +225,7 @@
 		// The field being sent, the failure of the last send, and the request id of each field,
 		// kept until a send succeeds so that a retry is the same request.
 		sending: '',
-		/** @type {{ key: string, message: string } | null} */
+		/** @type {{ key: string, failure: Failure } | null} */
 		sendError: null,
 		/** @type {Record<string, string>} */
 		requestIds: {},
@@ -202,13 +244,16 @@
 		// The guest is choosing a name at the foot of the list.
 		naming: false,
 		// On a proposal: what the frames show, the latest version, the proposal or both side by
-		// side; the reason field of a discard being open; the decision on its way; its failure.
+		// side; the reason field of a discard being open; the question before an accept; the
+		// decision on its way; its failure.
 		/** @type {'latest' | 'proposal' | 'split'} */
 		compare: 'proposal',
 		discarding: false,
+		confirmAccept: false,
 		/** @type {'' | 'accept' | 'discard'} */
 		deciding: '',
-		decideError: '',
+		/** @type {Failure | null} */
+		decideError: null,
 	};
 
 	// Announcements for screen readers, in a region that outlives the rebuilt overlay.
@@ -252,6 +297,69 @@
 		return res.status === 204 ? null : res.json();
 	}
 
+	// The server answers in English, in words meant for a terminal: the page says in a sentence of
+	// its own what a person can meet, and keeps the server's text for a tooltip.
+	/**
+	 * The failure behind a message from the server or the network, in this page's words.
+	 * @param {string} raw @param {string} [lead] what did not happen, said before the reason
+	 * @returns {Failure}
+	 */
+	function failure(raw, lead = '') {
+		const text = explain(raw);
+		return { text: lead ? `${lead} ${text}` : text, detail: raw === T.offline ? '' : raw };
+	}
+
+	/** The sentence for a failure: the known ones by name, any other as "try again". @param {string} raw */
+	function explain(raw) {
+		let m;
+		if (raw === T.offline) return T.errOffline;
+		if (/invite was already used or has expired|invalid invite/.test(raw)) return T.errInvite;
+		if (/too many (writes|attempts)/.test(raw)) return T.errTooMany;
+		if (/too many comments/.test(raw)) return T.errFull;
+		if ((m = /was already (accepted|discarded)/.exec(raw))) {
+			return m[1] === 'accepted' ? T.errAccepted : T.errDiscarded;
+		}
+		if ((m = /conflicts with version (\d+)/.exec(raw))) return T.errConflict(Number(m[1]));
+		if (/conflict markers are still in/.test(raw)) return T.errMarkers;
+		if (/came out after version|keeps changing/.test(raw)) return T.errBehind;
+		if (/^unauthorized$|^401$/.test(raw)) return T.errKey;
+		if (/not your comment/.test(raw)) return T.errNotYours;
+		if (/a thread is resolved by/.test(raw)) return T.errResolve;
+		if (/the comment was deleted/.test(raw)) return T.errDeleted;
+		if (
+			/^not found$|^404$|no such shard|^no shard|the shard was removed|unknown (proposal|parent|version)|^no proposal/.test(
+				raw,
+			)
+		) {
+			return T.errGone;
+		}
+		return T.errGeneric;
+	}
+
+	/** A failure on screen: its sentence, with the server's words in the tooltip. @param {Failure} f */
+	const failureText = (f) => h('span', { class: 'grow', title: f.detail || undefined }, f.text);
+
+	// Notes kept for the next page this tab opens: the decision on a proposal, which then loads
+	// the latest version. Session storage, so it is said once and only in this tab.
+	const DECIDED_KEY = `webshard:decided:${mockId}`;
+	/** @param {string} k */
+	const loadSession = (k) => {
+		try {
+			return sessionStorage.getItem(k);
+		} catch {
+			return null;
+		}
+	};
+	/** @param {string} k @param {string | null} v */
+	const saveSession = (k, v) => {
+		try {
+			if (v === null) sessionStorage.removeItem(k);
+			else sessionStorage.setItem(k, v);
+		} catch {
+			// Storage blocked: the note is not said, and nothing else depends on it.
+		}
+	};
+
 	// The revision of the proposal on show that the frame loaded: an update, by whoever made it or
 	// by a merge onto a newer version, reloads the frame, so nobody accepts files they have not seen.
 	/** @type {number | null} */
@@ -262,6 +370,8 @@
 		await joined;
 		try {
 			data = await request('GET', '');
+			// A key the server does not count on the team sees no proposal.
+			if (shown !== null && !onTeam()) return gate();
 			const p = proposalOnShow();
 			if (p) {
 				if (shownRev !== null && p.rev !== shownRev && framePath) {
@@ -270,11 +380,67 @@
 				shownRev = p.rev;
 			}
 			await reloadHistory();
-			ui.error = '';
+			ui.error = null;
+			if (!greeted) {
+				greeted = true;
+				greet();
+			}
 		} catch (e) {
-			ui.error = T.loadError(String(/** @type {Error} */ (e).message));
+			ui.error = failure(/** @type {Error} */ (e).message, T.loadFailed);
 		}
 		render();
+	}
+
+	// What the first read of the page has to say once: the decision just taken in this tab, or
+	// the threads of this reviewer that a version resolved since the last visit.
+	let greeted = false;
+	// The latest version this browser has seen of the shard, to tell what is new on the next visit.
+	const SEEN_KEY = `webshard:seen:${mockId}`;
+	function greet() {
+		const decided = loadSession(DECIDED_KEY);
+		if (decided) {
+			saveSession(DECIDED_KEY, null);
+			try {
+				const d = JSON.parse(decided);
+				ui.notice = {
+					text: d.kind === 'accept' ? T.acceptedAs(d.n, d.v) : T.discarded(d.n),
+				};
+				say(ui.notice.text);
+			} catch {
+				// A note from an older page: nothing to say.
+			}
+		}
+		// Only the latest version counts as seen: a link to an older one is a look back.
+		if (shown !== null || version !== data.latest) return;
+		const before = Number(load(SEEN_KEY) ?? 0);
+		if (before !== data.latest) save(SEEN_KEY, String(data.latest));
+		if (!before || before >= data.latest || ui.notice) return;
+		const mine = data.comments.filter(
+			(c) =>
+				!c.parentId &&
+				c.resolvedAt !== null &&
+				(c.resolution?.version ?? 0) > before &&
+				(c.mine || repliesOf(c.id).some((r) => r.mine)),
+		);
+		if (mine.length === 0) return;
+		const versions = [...new Set(mine.map((c) => /** @type {number} */ (c.resolution?.version)))];
+		ui.notice = {
+			text:
+				versions.length === 1
+					? T.resolvedSince(versions[0], mine.length)
+					: T.resolvedSinceMany(mine.length),
+			action: {
+				label: T.show,
+				run: () => {
+					ui.notice = null;
+					if (mine.length === 1) return openFromList(mine[0]);
+					ui.showResolved = true;
+					ui.panel = true;
+					render();
+				},
+			},
+		};
+		say(ui.notice.text);
 	}
 
 	/** @param {() => Promise<void>} action */
@@ -282,9 +448,9 @@
 		try {
 			await action();
 			await reloadHistory();
-			ui.error = '';
+			ui.error = null;
 		} catch (e) {
-			ui.error = /** @type {Error} */ (e).message;
+			ui.error = failure(/** @type {Error} */ (e).message);
 		}
 		render();
 	}
@@ -306,7 +472,8 @@
 		const key = load(MEMBER_KEY);
 		if (!p || !key || ui.deciding) return;
 		ui.deciding = kind;
-		ui.decideError = '';
+		ui.confirmAccept = false;
+		ui.decideError = null;
 		render();
 		try {
 			const reason = take('discard');
@@ -330,11 +497,27 @@
 				}
 				throw new Error(message);
 			}
+			// The latest version, which the link now serves, says what became of the proposal.
+			let v = data.latest + 1;
+			if (kind === 'accept') {
+				try {
+					const body = await res.json();
+					const n = typeof body.version === 'number' ? body.version : body.version?.n;
+					if (Number.isInteger(n)) v = n;
+				} catch {
+					// The version is the next one: the server answered without saying it.
+				}
+			}
+			saveSession(DECIDED_KEY, JSON.stringify({ kind, n: p.n, v }));
 			location.href = keep(`/${mockId}/`);
 		} catch (e) {
 			const message = /** @type {Error} */ (e).message;
-			ui.decideError = kind === 'accept' ? T.acceptFailed(message) : T.discardFailed(message);
+			const conflict = /conflicts with version (\d+)/.exec(message);
+			ui.decideError = conflict
+				? { text: T.conflictSentence(Number(conflict[1]), person(p.by)), detail: message }
+				: failure(message, kind === 'accept' ? T.acceptFailed : T.discardFailed);
 			ui.deciding = '';
+
 			// A refusal usually means the proposal changed meanwhile: the row shows what it is now.
 			await refresh();
 		}
@@ -395,10 +578,14 @@
 	/** @param {Comment} c */
 	const onShow = (c) => (c.proposal ?? null) === shown && c.version === version;
 
-	// Pins, numbers and the list are about threads: the comments without a parent.
+	// Pins, numbers and the list are about threads: the comments without a parent. The open
+	// thread keeps its pin even when resolved, so a resolved one opened from the list or a link
+	// shows where it was.
 	function visible() {
+		const active = ui.popover?.kind === 'thread' ? ui.popover.id : '';
 		return data.comments.filter(
-			(c) => !c.parentId && inScope(c) && (ui.showResolved || c.resolvedAt === null),
+			(c) =>
+				!c.parentId && inScope(c) && (ui.showResolved || c.resolvedAt === null || c.id === active),
 		);
 	}
 
@@ -428,11 +615,11 @@
 	/** @param {Comment} root */
 	function summary(root) {
 		const first = root.deleted ? repliesOf(root.id)[0] : root;
-		return first ? `${first.author.name}: ${first.body}` : '';
+		return first ? `${cap(person(first.author.name))}: ${first.body}` : '';
 	}
 
 	function render() {
-		if (!commentsOn || !page) return;
+		if (gated || !commentsOn || !page) return;
 		const numbers = numbering();
 		const threads = visible()
 			.filter((c) => c.page === page)
@@ -454,7 +641,40 @@
 			tell('threads', msg);
 		}
 		renderChrome();
+		pinLatest(numbers);
 		position();
+	}
+
+	// Beside a proposal, the latest version shows the pins of the threads written on it, to look
+	// at: a click opens the thread, and nothing new is placed there.
+	let sentLatest = '';
+	let latestPage = '';
+	/** @param {Map<string, number>} numbers */
+	function pinLatest(numbers) {
+		const on = document.body.classList;
+		if (!on.contains('compare-split') && !on.contains('compare-latest')) return;
+		if (!latestFrame?.contentWindow || !latestReady) return;
+		const threads = data.comments
+			.filter(
+				(c) =>
+					!c.parentId &&
+					(c.proposal ?? null) === null &&
+					c.page === latestPage &&
+					(ui.showResolved || c.resolvedAt === null),
+			)
+			.map((c) => ({
+				id: c.id,
+				n: numbers.get(c.id),
+				anchor: c.anchor,
+				same: c.version === data.latest,
+				done: c.resolvedAt !== null,
+			}));
+		const active = ui.popover?.kind === 'thread' ? ui.popover.id : '';
+		const msg = { threads, active, draft: false };
+		const json = JSON.stringify(msg);
+		if (json === sentLatest) return;
+		sentLatest = json;
+		latestFrame.contentWindow.postMessage({ webshard: 1, type: 'threads', ...msg }, frameOrigin);
 	}
 
 	// The numbers the server gives threads: the same for everyone, and the ones the CLI uses.
@@ -494,8 +714,20 @@
 					'div',
 					{ class: 'toast', role: 'alert' },
 					icon('alert'),
-					h('span', {}, ui.error),
-					iconButton('close', T.close, () => ((ui.error = ''), render())),
+					failureText(ui.error),
+					iconButton('close', T.close, () => ((ui.error = null), render())),
+				),
+			);
+		} else if (ui.notice) {
+			const action = ui.notice.action;
+			parts.push(
+				h(
+					'div',
+					{ class: 'toast ok', role: 'status' },
+					icon('check'),
+					h('span', { class: 'grow' }, ui.notice.text),
+					action ? h('button', { class: 'btn quiet', onclick: action.run }, action.label) : null,
+					iconButton('close', T.close, () => ((ui.notice = null), render())),
 				),
 			);
 		}
@@ -628,10 +860,11 @@
 				{
 					class: `threads${ui.panel ? ' on' : ''}`,
 					title: T.list,
+					'aria-label': T.commentsCount(openCount),
 					'aria-expanded': String(ui.panel),
 					onclick: () => ((ui.panel = !ui.panel), render()),
 				},
-				h('span', { class: 'label' }, T.threads),
+				h('span', { class: 'label' }, T.comments),
 				h('span', { class: 'count' }, String(openCount)),
 			),
 			h(
@@ -678,7 +911,8 @@
 				h(
 					'span',
 					{ class: 'vline' },
-					h('b', {}, p.by),
+					h('b', {}, T.proposalN(p.n)),
+					h('span', { class: 'vby' }, `· ${person(p.by)}`),
 					p.state === 'conflict'
 						? h('span', { class: 'chip conflict' }, T.conflictChip)
 						: h('span', { class: 'chip prop' }, T.fromV(p.base)),
@@ -722,7 +956,9 @@
 				const on = shown === null && v.n === version;
 				// Proposals are the team's: a guest is not told that a version was one.
 				const from =
-					team && v.fromProposal ? T.fromProposal(v.fromProposal, v.proposedBy ?? null) : '';
+					team && v.fromProposal
+						? T.fromProposal(v.fromProposal, v.proposedBy ? person(v.proposedBy) : null)
+						: '';
 				const msg = [v.message ?? '', from].filter(Boolean).join(' · ');
 				return h(
 					'button',
@@ -749,7 +985,8 @@
 
 	/** A proposal's message and the threads it answers, on one line. @param {Proposal} p */
 	const proposalLine = (p) =>
-		[p.message ?? T.noMessage, p.resolves.length > 0 ? T.resolvesList(p.resolves) : '']
+		[p.message ?? T.noMessage, p.resolves.length > 0 ? T.answersList(p.resolves) : '']
+
 			.filter(Boolean)
 			.join(' · ');
 
@@ -792,7 +1029,7 @@
 				? h(
 						'span',
 						{ class: 'resolves' },
-						T.resolvesWord,
+						T.answersWord,
 						...p.resolves.flatMap((n, i) => {
 							const thread = data.comments.find((c) => !c.parentId && c.number === n);
 							return [
@@ -815,63 +1052,96 @@
 			ui.discarding = false;
 			render();
 		};
-		const actions = ui.discarding
+		const cancelAccept = () => {
+			ui.confirmAccept = false;
+			ui.focus = 'accept';
+			render();
+		};
+		const actions = ui.confirmAccept
 			? h(
 					'span',
-					{ class: 'decide discard' },
-					bind(
-						discardKey,
-						/** @type {HTMLInputElement} */ (
-							h('input', {
-								class: 'field',
-								placeholder: T.discardWhy,
-								'aria-label': T.discardWhy,
-								maxLength: 500,
-								disabled: busy,
-								onkeydown: (/** @type {KeyboardEvent} */ e) => {
-									if (e.key === 'Enter' && !e.isComposing) {
-										e.preventDefault();
-										submitDiscard();
-									}
-								},
-							})
-						),
-					),
-					h('button', { class: 'btn', disabled: busy, onclick: cancelDiscard }, T.cancel),
+					{
+						class: 'decide confirm',
+						role: 'alertdialog',
+						'aria-label': T.acceptAs(data.latest + 1),
+					},
+					h('span', { class: 'ask' }, T.acceptAsk(p.n, data.latest + 1)),
 					h(
 						'button',
-						{ class: 'btn danger', disabled: busy, onclick: submitDiscard },
-						ui.deciding === 'discard' ? T.discarding : T.discard,
+						{ class: 'btn', 'data-field': 'accept-cancel', disabled: busy, onclick: cancelAccept },
+						T.cancel,
+					),
+					h(
+						'button',
+						{ class: 'btn primary', disabled: busy, onclick: () => decide('accept') },
+						ui.deciding === 'accept' ? T.accepting : T.confirm,
 					),
 				)
-			: h(
-					'span',
-					{ class: 'decide' },
-					h(
-						'button',
-						{
-							class: 'btn',
-							disabled: busy,
-							onclick: () => {
-								ui.discarding = true;
-								ui.decideError = '';
-								ui.focus = discardKey;
-								render();
+			: ui.discarding
+				? h(
+						'span',
+						{ class: 'decide discard' },
+						bind(
+							discardKey,
+							/** @type {HTMLInputElement} */ (
+								h('input', {
+									class: 'field',
+									placeholder: T.discardWhy,
+									'aria-label': T.discardWhy,
+									maxLength: 500,
+									disabled: busy,
+									onkeydown: (/** @type {KeyboardEvent} */ e) => {
+										if (e.key === 'Enter' && !e.isComposing) {
+											e.preventDefault();
+											submitDiscard();
+										}
+									},
+								})
+							),
+						),
+						h('button', { class: 'btn', disabled: busy, onclick: cancelDiscard }, T.cancel),
+						h(
+							'button',
+							{ class: 'btn danger', disabled: busy, onclick: submitDiscard },
+							ui.deciding === 'discard' ? T.discarding : T.discard,
+						),
+					)
+				: h(
+						'span',
+						{ class: 'decide' },
+						h(
+							'button',
+							{
+								class: 'btn',
+								disabled: busy,
+								onclick: () => {
+									ui.discarding = true;
+									ui.confirmAccept = false;
+									ui.decideError = null;
+									ui.focus = discardKey;
+									render();
+								},
 							},
-						},
-						T.discard,
-					),
-					h(
-						'button',
-						{
-							class: 'btn primary',
-							disabled: busy || conflict,
-							title: conflict ? T.acceptBlocked : undefined,
-							onclick: () => decide('accept'),
-						},
-						ui.deciding === 'accept' ? T.accepting : T.acceptAs(data.latest + 1),
-					),
-				);
+							T.discard,
+						),
+						h(
+							'button',
+							{
+								class: 'btn primary',
+								'data-field': 'accept',
+								disabled: busy || conflict,
+								title: conflict ? T.conflictSentence(data.latest, person(p.by)) : undefined,
+								onclick: () => {
+									ui.confirmAccept = true;
+									ui.discarding = false;
+									ui.decideError = null;
+									ui.focus = 'accept-cancel';
+									render();
+								},
+							},
+							ui.deciding === 'accept' ? T.accepting : T.acceptAs(data.latest + 1),
+						),
+					);
 		return h(
 			'div',
 			{ class: 'prow', role: 'region', 'aria-label': T.proposalN(p.n) },
@@ -887,8 +1157,8 @@
 					h(
 						'span',
 						{ class: 'pby' },
-						h('b', {}, p.by),
-						` · ${conflict ? T.conflictWith(data.latest) : T.startsFrom(p.base, data.latest)}`,
+						h('b', {}, cap(person(p.by))),
+						` · ${T.startsFrom(p.base, data.latest)}`,
 					),
 				),
 				h(
@@ -902,8 +1172,8 @@
 					? h(
 							'span',
 							{ class: 'sub warn' },
-							p.conflicts.length > 0 ? `${T.conflictFiles(p.conflicts)} ` : '',
-							T.mustUpdate(p.by),
+							T.conflictSentence(data.latest, person(p.by)),
+							p.conflicts.length > 0 ? ` ${T.conflictFiles(p.conflicts)}` : '',
 						)
 					: null,
 			),
@@ -916,7 +1186,7 @@
 			),
 			actions,
 			ui.decideError
-				? h('p', { class: 'err', role: 'alert' }, icon('alert'), h('span', {}, ui.decideError))
+				? h('p', { class: 'err', role: 'alert' }, icon('alert'), failureText(ui.decideError))
 				: null,
 		);
 	}
@@ -930,7 +1200,7 @@
 				'div',
 				{ class: 'plabel proposal' },
 				h('span', { class: 'chip prop' }, T.proposalChip),
-				p ? T.proposalBy(p.by) : '',
+				p ? T.proposalBy(person(p.by)) : '',
 			),
 		];
 	}
@@ -1038,14 +1308,16 @@
 			h(
 				'div',
 				{ class: 'row' },
-				h(
-					'span',
-					{ class: 'keys grow' },
-					h('kbd', {}, 'C'),
-					` ${T.hintStart} · `,
-					h('kbd', {}, 'Esc'),
-					` ${T.hintStop}`,
-				),
+				touch
+					? h('span', { class: 'grow' })
+					: h(
+							'span',
+							{ class: 'keys grow' },
+							h('kbd', {}, 'C'),
+							` ${T.hintStart} · `,
+							h('kbd', {}, 'Esc'),
+							` ${T.hintStop}`,
+						),
 				h('button', { class: 'btn', onclick: () => (save(HINTED_KEY, '1'), render()) }, T.gotIt),
 			),
 		);
@@ -1079,19 +1351,16 @@
 		const item = (c) => {
 			const replies = repliesOf(c.id);
 			const local = c.page === page && placed.has(c.id);
-			const sameDoc = c.page === page && onShow(c);
 			const mine = (c.proposal ?? null) !== null;
-			const href =
-				mine && p
-					? `${proposalHref(p, c.page)}#c=${c.id}`
-					: `/${mockId}/@${c.version}/${pathHref(c.page)}#c=${c.id}`;
+			const goes = local ? null : whereTo(c);
 			const meta = [
 				c.page === page ? (mine ? '' : `v${c.version}`) : c.page,
 				replies.length > 0 ? T.replies(replies.length) : '',
-				!local && c.page === page ? T.notFound : '',
+				c.page === page && goes?.version ? T.opensOn(goes.version) : '',
 			]
 				.filter(Boolean)
 				.join(' · ');
+			const r = c.resolution;
 			return h(
 				'li',
 				{},
@@ -1099,21 +1368,23 @@
 					'button',
 					{
 						class: `item${c.resolvedAt ? ' done' : ''}${c.id === active ? ' on' : ''}`,
-						onclick: () => {
-							if (local || sameDoc) openComment(c.id);
-							else location.href = keep(href);
-						},
+						onclick: () => openFromList(c),
 					},
 					tag(numbers.get(c.id), c),
 					h(
 						'span',
 						{ class: 'line' },
-						c.deleted ? h('em', { class: 'gone' }, T.deleted) : h('b', {}, c.author.name),
+						c.deleted
+							? h('em', { class: 'gone' }, T.deleted)
+							: h('b', {}, cap(person(c.author.name))),
 						!c.deleted && c.author.verified ? verifiedMark() : null,
 						h('span', { class: 'meta' }, meta),
 						c.teamOnly && !mine ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 					),
 					h('span', { class: 'body' }, c.deleted ? (replies[0]?.body ?? '') : c.body),
+					c.resolvedAt && r && (r.version || r.by)
+						? h('span', { class: 'how' }, icon('check'), T.resolvedHow(r))
+						: null,
 				),
 			);
 		};
@@ -1180,7 +1451,8 @@
 					? h(
 							'footer',
 							{},
-							h('span', {}, T.as, ' ', h('b', {}, me.name)),
+							h('span', {}, T.as, ' ', h('b', {}, person(me.name))),
+
 							verifiedMark(),
 							h('span', { class: 'grow' }),
 						)
@@ -1218,7 +1490,9 @@
 							'div',
 							{ class: 'empty' },
 							h('p', {}, T.empty),
-							h('p', { class: 'keys' }, T.press, ' ', h('kbd', {}, 'C'), ' ', T.emptyHow),
+							touch
+								? h('p', { class: 'keys' }, T.emptyTap)
+								: h('p', { class: 'keys' }, T.press, ' ', h('kbd', {}, 'C'), ' ', T.emptyHow),
 						)
 				: null;
 
@@ -1228,7 +1502,8 @@
 			h(
 				'header',
 				{},
-				h('strong', { class: 'grow' }, T.threads),
+				h('strong', { class: 'grow' }, T.comments),
+
 				h(
 					'span',
 					{ class: 'seg' },
@@ -1294,6 +1569,12 @@
 
 	const onTeam = () => Boolean(data.me && 'team' in data.me && data.me.team);
 
+	// An owner who never gave a name acts as "owner": the page says "the owner" instead.
+	/** A name as the page prints it. @param {string} name */
+	const person = (name) => (name === 'owner' ? T.owner : name);
+	/** A name at the start of a line. @param {string} text */
+	const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
 	// The order matters, not the second: the time today, "yesterday", then the day; the full date
 	// is in the tooltip.
 	/** A date as a byline shows it. @param {string} iso */
@@ -1319,7 +1600,9 @@
 	const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 	/** @param {string} what */
 	const keysHint = (what) =>
-		h('span', { class: 'keys' }, h('kbd', {}, MOD), ' ', h('kbd', {}, '↵'), ` ${what}`);
+		touch
+			? null
+			: h('span', { class: 'keys' }, h('kbd', {}, MOD), ' ', h('kbd', {}, '↵'), ` ${what}`);
 
 	/** The number of a thread, in the state its pin shows. @param {number | undefined} n @param {Comment} c */
 	const tag = (n, c) =>
@@ -1363,7 +1646,7 @@
 	};
 
 	// The name a comment goes out under, when it is already known.
-	const signedAs = () => (data.me && 'name' in data.me ? data.me.name : load(NAME_KEY));
+	const signedAs = () => (data.me && 'name' in data.me ? person(data.me.name) : load(NAME_KEY));
 
 	/**
 	 * The name a guest typed, saved for the next comments; false when it is missing and the field
@@ -1395,8 +1678,8 @@
 			delete ui.requestIds[key];
 		} catch (e) {
 			const message = /** @type {Error} */ (e).message;
-			ui.sendError = { key, message };
-			say(T.notSent(message));
+			ui.sendError = { key, failure: failure(message, T.notSent) };
+			say(ui.sendError.failure.text);
 		}
 		ui.sending = '';
 		try {
@@ -1435,7 +1718,7 @@
 					'p',
 					{ class: 'err', role: 'alert' },
 					icon('alert'),
-					h('span', { class: 'grow' }, T.notSent(ui.sendError.message)),
+					failureText(ui.sendError.failure),
 					h('button', { class: 'btn link', onclick: retry }, T.retry),
 				)
 			: null;
@@ -1637,7 +1920,7 @@
 			const byline = h(
 				'div',
 				{ class: 'by' },
-				h('b', {}, m.author.name),
+				h('b', {}, cap(person(m.author.name))),
 				m.author.verified ? verifiedMark() : null,
 				h('span', { class: 'meta', title: fullDate(m.createdAt) }, when(m.createdAt)),
 				edited
@@ -1756,13 +2039,21 @@
 				'div',
 				{ class: 'sys' },
 				icon(e.kind === 'resolve' ? 'check' : e.kind === 'delete' ? 'trash' : 'reopen'),
-				h(
-					'span',
-					{ class: 'grow' },
-					h('b', {}, e.actor === 'owner' ? T.theOwner : (e.actor ?? T.someone)),
-					` ${T.event(e)} · `,
-					h('span', { title: fullDate(e.at) }, when(e.at)),
-				),
+				// A resolution reads like the one at the top of a resolved thread.
+				e.kind === 'resolve'
+					? h(
+							'span',
+							{ class: 'grow' },
+							`${T.resolvedHow({ by: e.actor, version: e.version ?? null })} · `,
+							h('span', { title: fullDate(e.at) }, when(e.at)),
+						)
+					: h(
+							'span',
+							{ class: 'grow' },
+							h('b', {}, e.actor ? cap(person(e.actor)) : T.someone),
+							` ${T.event(e)} · `,
+							h('span', { title: fullDate(e.at) }, when(e.at)),
+						),
 				e.restorable ? restoreButton(e.commentId) : null,
 			);
 
@@ -1800,7 +2091,8 @@
 					}
 				}, 1600);
 			} catch {
-				ui.error = T.copyFailed;
+				ui.error = { text: T.copyFailed, detail: '' };
+
 				render();
 			}
 		};
@@ -1956,8 +2248,9 @@
 				h(
 					'div',
 					{ class: 'arow' },
-					h('b', {}, p.by),
+					h('b', {}, cap(person(p.by))),
 					h('span', { class: 'amsg', title: p.message ?? '' }, p.message ?? T.noMessage),
+
 					p.n === shown
 						? h('span', { class: 'chip prop' }, T.onScreen)
 						: h(
@@ -2029,6 +2322,39 @@
 	}
 	phone.addEventListener('change', position);
 
+	/**
+	 * Where a thread of the list opens when the frame has not placed it here: its proposal, or
+	 * the first of the version that resolved it and its own that is not on show, with the other
+	 * to try next; null to open it where it is.
+	 * @param {Comment} c @returns {{ href: string, version: number | null, then: string } | null}
+	 */
+	function whereTo(c) {
+		if ((c.proposal ?? null) !== null) {
+			if (c.proposal === shown && c.page === page) return null;
+			const p = proposals().find((x) => x.n === c.proposal);
+			return p ? { href: `${proposalHref(p, c.page)}#c=${c.id}`, version: null, then: '' } : null;
+		}
+		const here = shown === null && c.page === page ? version : null;
+		if (here !== null && c.version === here) return null;
+		/** @param {number} n */
+		const at = (n) =>
+			`/${mockId}/${n === data.latest ? '' : `@${n}/`}${pathHref(c.page)}#c=${c.id}`;
+		const tries = [c.resolution?.version ?? null, c.version].filter(
+			(n, i, all) => n !== null && n !== here && all.indexOf(n) === i,
+		);
+		if (tries.length === 0) return null;
+		const [first, second] = /** @type {number[]} */ (tries);
+		return { href: at(first), version: first, then: second ? at(second) : '' };
+	}
+
+	/** Opens a thread of the list, on the version where it can be found. @param {Comment} c */
+	function openFromList(c) {
+		const goes = c.page === page && placed.has(c.id) ? null : whereTo(c);
+		if (!goes) return openComment(c.id);
+		saveSession(THEN_KEY, goes.then ? JSON.stringify({ id: c.id, then: goes.then }) : null);
+		location.href = keep(goes.href);
+	}
+
 	/** @param {string} id */
 	function openComment(id) {
 		ui.popover = { kind: 'thread', id, editing: null, confirming: null };
@@ -2063,6 +2389,12 @@
 	// Esc closes the innermost thing open: an edit or a confirmation, then the box, then placing.
 	function escape() {
 		if (ui.versions) return closeVersions();
+		if (ui.confirmAccept && !ui.deciding) {
+			ui.confirmAccept = false;
+			ui.focus = 'accept';
+			render();
+			return;
+		}
 		if (ui.discarding && !ui.deciding) {
 			ui.discarding = false;
 			delete ui.fields.discard;
@@ -2095,16 +2427,26 @@
 		const m = e.data;
 		if (!m || m.webshard !== 1) return;
 		// The latest version's frame, beside a proposal, is only looked at: it says whether it found
-		// the page, and passes on the keys like the other frame.
+		// the page, shows the pins of that version, opens a thread from its pin, and passes on the
+		// keys like the other frame.
 		if (latestFrame && e.source === latestFrame.contentWindow) {
-			if (m.type === 'ready') latestReady = true;
-			else if (m.type === 'key') {
+			if (m.type === 'ready') {
+				latestReady = true;
+				latestPage = String(m.page);
+				sentLatest = '';
+				render();
+			} else if (m.type === 'open' && typeof m.id === 'string') {
+				ui.popover = { kind: 'thread', id: m.id, editing: null, confirming: null };
+				ui.at = null;
+				ui.focusBox = true;
+				render();
+			} else if (m.type === 'key') {
 				if (m.key === 'Escape') escape();
 				else togglePlacing();
 			}
 			return;
 		}
-		if (e.source !== iframe.contentWindow) return;
+		if (gated || e.source !== iframe.contentWindow) return;
 		switch (m.type) {
 			case 'ready': {
 				version = Number(m.version);
@@ -2128,13 +2470,34 @@
 					ready = true;
 					listen();
 					refresh().then(() => {
-						if (focusId && data.comments.some((c) => c.id === focusId)) openComment(focusId);
+						if (gated || !focusId || !data.comments.some((c) => c.id === focusId)) return;
+						const then = loadSession(THEN_KEY);
+						saveSession(THEN_KEY, null);
+						try {
+							const t = then ? JSON.parse(then) : null;
+							if (t && t.id === focusId && typeof t.then === 'string') {
+								lookFor = { id: focusId, then: t.then };
+							}
+						} catch {
+							// A note from an older page: the thread opens here, found or not.
+						}
+						openComment(focusId);
 					});
 				} else render();
 				break;
 			}
 			case 'placed':
 				placed = new Set(m.ids);
+				// The thread a list opened on this version: when the frame does not find it, the
+				// next version to try opens instead.
+				if (lookFor && m.active === lookFor.id) {
+					const next = placed.has(lookFor.id) ? '' : lookFor.then;
+					lookFor = null;
+					if (next) {
+						location.href = keep(next);
+						break;
+					}
+				}
 				renderChrome();
 				position();
 				break;
@@ -2175,6 +2538,18 @@
 		tell('hello');
 	}
 
+	// A proposal's preview without a member key: the frame is hidden at once and, unless an
+	// invite on its way brings a key, the note takes its place.
+	if (proposalPath && !load(MEMBER_KEY)) {
+		if (hash?.[1] === 'i') {
+			iframe.style.visibility = 'hidden';
+			joined.then(() => {
+				if (load(MEMBER_KEY)) iframe.style.visibility = '';
+				else gate();
+			});
+		} else gate();
+	}
+
 	document.addEventListener('keydown', (e) => {
 		if (embedded && e.key === 'Escape') return escape();
 		if (!commentsOn) return;
@@ -2183,7 +2558,7 @@
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
 		if (
 			e.key === 'Escape' &&
-			(ui.placing || ui.popover || ui.versions || ui.naming || ui.discarding)
+			(ui.placing || ui.popover || ui.versions || ui.naming || ui.discarding || ui.confirmAccept)
 		) {
 			escape();
 		} else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -2273,7 +2648,12 @@
 		el.style.height = `${Math.min(el.scrollHeight + 2, 200)}px`;
 	}
 
-	function IT() {
+	/** @param {boolean} touch */
+	function IT(touch) {
+		/** "di Anna", "del proprietario". @param {string} who */
+		const di = (who) => (who === 'il proprietario' ? 'del proprietario' : `di ${who}`);
+		/** @param {number} n */
+		const yours = (n) => (n === 1 ? '1 tuo commento' : `${n} tuoi commenti`);
 		return {
 			comment: 'Commenta',
 			cancel: 'Annulla',
@@ -2285,18 +2665,23 @@
 			reopen: 'Riapri',
 			resolvedChip: 'Risolto',
 			close: 'Chiudi',
-			list: 'Elenco dei thread',
-			threads: 'Thread',
+			list: 'Elenco dei commenti',
+			comments: 'Commenti',
+			/** @param {number} n */
+			commentsCount: (n) => `Commenti: ${n === 1 ? '1 aperto' : `${n} aperti`}`,
 			open: 'Aperti',
 			resolvedTab: 'Risolti',
-			empty: 'Ancora nessun thread.',
+			empty: 'Ancora nessun commento.',
 			press: 'Premi',
 			emptyHow: 'o Commenta, poi clicca un punto della pagina.',
-			noResolved: 'Nessun thread risolto.',
-			placeHint: 'Clicca un punto della pagina per commentarlo (tasto C)',
+			emptyTap: 'Tocca Commenta, poi tocca un punto della pagina.',
+			noResolved: 'Nessun commento risolto.',
+			placeHint: touch
+				? 'Tocca un punto della pagina per commentarlo'
+				: 'Clicca un punto della pagina per commentarlo (tasto C)',
 			newComment: 'Nuovo commento',
 			/** @param {number} n */
-			thread: (n) => `Thread ${n}`,
+			thread: (n) => `Commento ${n}`,
 			placeholder: 'Scrivi un commento',
 			yourName: 'Il tuo nome',
 			nameHelp: 'Lo vedono tutti accanto ai tuoi commenti.',
@@ -2313,15 +2698,15 @@
 			otherPages: 'Altre pagine',
 			version: 'Versione',
 			goLatest: "Vai all'ultima",
-			notFound: 'non trovato su questa versione',
+			/** @param {number} v */
+			opensOn: (v) => `si apre sulla v${v}`,
 			confirmDelete: 'Eliminare?',
 			teamOnly: 'Solo team',
 			/** @param {{ by: string | null, version: number | null }} r */
 			resolvedHow: (r) =>
 				`Risolto${r.version ? ` nella v${r.version}` : ''}` +
 				(r.by === 'owner' ? ' dal proprietario' : r.by ? ` da ${r.by}` : ''),
-			/** @param {string} m */
-			joinError: (m) => `Invito non valido (${m}).`,
+			joinFailed: 'Invito non accettato.',
 			deleted: 'Commento eliminato',
 			reply: 'Rispondi',
 			/** @param {number} n */
@@ -2330,21 +2715,38 @@
 			writtenOn: (v) => `scritto sulla v${v}`,
 			/** @param {number} v @param {number} l */
 			olderVersion: (v, l) => `Stai guardando la versione ${v}, l'ultima è la ${l}.`,
-			/** @param {string} m */
-			loadError: (m) => `Commenti non caricati (${m}).`,
+			loadFailed: 'Commenti non caricati.',
 			/** @param {number} n @param {number} l */
 			versionOf: (n, l) => `v${n} di ${l}`,
 			hintTitle: 'Commenta qualunque punto',
-			hintBody: 'Premi Commenta, poi clicca il punto della pagina. Non serve un account.',
+			hintBody: touch
+				? 'Tocca Commenta, poi tocca il punto della pagina. Non serve un account.'
+				: 'Premi Commenta, poi clicca il punto della pagina. Non serve un account.',
 			hintStart: 'commenta',
 			hintStop: 'esci',
 			gotIt: 'Ho capito',
 			restore: 'Ripristina',
-			sending: 'Invio…',
-			/** @param {string} m */
-			notSent: (m) => `Non inviato: ${m}.`,
+			sending: 'Invio in corso…',
+			notSent: 'Non inviato.',
 			retry: 'Riprova',
 			offline: 'la connessione è caduta',
+			errOffline: 'La connessione è caduta: riprova.',
+			errInvite: 'Questo invito è già stato usato o è scaduto: chiedine uno nuovo.',
+			errTooMany: 'Troppe richieste in poco tempo: riprova fra un minuto.',
+			errFull: 'Questo shard ha raggiunto il numero massimo di commenti.',
+			errAccepted: 'La proposta è già stata accettata.',
+			errDiscarded: 'La proposta è già stata scartata.',
+			/** @param {number} v */
+			errConflict: (v) =>
+				`In conflitto con la v${v}: chi l'ha proposta deve aggiornarla prima che si possa accettare.`,
+			errMarkers: 'Nei file ci sono ancora i segni di un conflitto: vanno risolti prima.',
+			errBehind: 'Nel frattempo è uscita una versione nuova: ricarica la pagina e riprova.',
+			errKey: 'La tua chiave del team non vale più: chiedi un nuovo invito.',
+			errNotYours: 'Puoi cambiare solo i tuoi commenti.',
+			errResolve: 'Lo risolve chi ha scritto il commento, o un nome verificato.',
+			errDeleted: 'Il commento è stato eliminato.',
+			errGone: 'Non si trova più: forse è stato rimosso.',
+			errGeneric: 'Non è andato a buon fine: riprova.',
 			edited: 'modificato',
 			/** @param {string} t */
 			before: (t) => `Prima della modifica (${t})`,
@@ -2355,23 +2757,25 @@
 				(e ? ` e ${e === 1 ? '1 evento' : `${e} eventi`}` : ''),
 			/** @param {number} n */
 			newReplies: (n) => (n === 1 ? '1 nuova risposta' : `${n} nuove risposte`),
-			copyLink: 'Copia il link al thread',
+			copyLink: 'Copia il link al commento',
 			linkCopied: 'Link copiato',
 			copyFailed: 'Il link non si è copiato: il browser non lo permette.',
 			yesterday: 'ieri',
 			latestChip: 'Ultima',
 			nameNext: 'Vale per i commenti che scriverai da ora.',
-			theOwner: 'Il proprietario',
+			owner: 'il proprietario',
 			someone: 'Qualcuno',
 			/** @param {HistoryEntry} e */
 			event: (e) =>
 				({
-					write: e.reply ? 'ha risposto' : 'ha aperto il thread',
+					write: e.reply ? 'ha risposto' : 'ha scritto il commento',
 					edit: 'ha modificato un commento',
 					delete: 'ha eliminato un commento',
 					restore: 'ha ripristinato un commento',
-					resolve: e.version ? `ha risolto il thread nella v${e.version}` : 'ha risolto il thread',
-					reopen: 'ha riaperto il thread',
+					resolve: e.version
+						? `ha risolto il commento nella v${e.version}`
+						: 'ha risolto il commento',
+					reopen: 'ha riaperto il commento',
 				})[e.kind],
 			/** @param {number} n */
 			proposalN: (n) => `Proposta ${n}`,
@@ -2386,38 +2790,49 @@
 			conflictChip: 'In conflitto',
 			proposalChip: 'Proposta',
 			/** @param {number} n @param {string | null} who */
-			fromProposal: (n, who) => `dalla proposta ${n}${who ? ` di ${who}` : ''}`,
+			fromProposal: (n, who) => `dalla proposta ${n}${who ? ` ${di(who)}` : ''}`,
 			noMessage: 'Senza messaggio',
 			/** @param {number[]} ns */
-			resolvesList: (ns) => `risolve ${ns.map((n) => `#${n}`).join(', ')}`,
-			resolvesWord: 'risolve',
+			answersList: (ns) => `risponde a ${ns.map((n) => `#${n}`).join(', ')}`,
+			answersWord: 'risponde a',
 			proposalGone: 'Questa proposta non è più aperta: è stata accettata o scartata.',
 			/** @param {number} v @param {number} l */
 			startsFrom: (v, l) => (v === l ? `parte dalla v${v}, l'ultima` : `parte dalla v${v}`),
-			/** @param {number} v */
-			conflictWith: (v) => `in conflitto con la v${v}`,
+			/** @param {number} v @param {string} who */
+			conflictSentence: (v, who) =>
+				`In conflitto con la v${v}: ${who} deve aggiornarla prima che si possa accettare.`,
 			/** @param {string[]} files */
 			conflictFiles: (files) => `File in conflitto: ${files.join(', ')}.`,
-			/** @param {string} who */
-			mustUpdate: (who) => `${who} deve aggiornarla prima che si possa accettare.`,
 			compare: 'Confronto',
 			sideBySide: 'Affiancate',
 			discard: 'Scarta',
-			discarding: 'Scarto…',
+			discarding: 'Scarto in corso…',
 			discardWhy: 'Perché la scarti? (facoltativo)',
 			/** @param {number} n */
 			acceptAs: (n) => `Accetta come v${n}`,
-			accepting: 'Accetto…',
-			acceptBlocked:
-				"Non si può accettare finché è in conflitto con l'ultima versione: chi l'ha proposta deve aggiornarla.",
-			/** @param {string} m */
-			acceptFailed: (m) => `Proposta non accettata: ${m}.`,
-			/** @param {string} m */
-			discardFailed: (m) => `Proposta non scartata: ${m}.`,
+			accepting: 'Pubblicazione in corso…',
+			/** @param {number} n @param {number} v */
+			acceptAsk: (n, v) =>
+				`Pubblicare la proposta ${n} come v${v}? La vedranno tutti, anche il cliente.`,
+			confirm: 'Conferma',
+			/** @param {number} n @param {number} v */
+			acceptedAs: (n, v) => `Proposta ${n} pubblicata come v${v}.`,
+			/** @param {number} n */
+			discarded: (n) => `Proposta ${n} scartata.`,
+			acceptFailed: 'Proposta non accettata.',
+			discardFailed: 'Proposta non scartata.',
+			proposalTeamOnly: "Questa è l'anteprima di una proposta: la vede solo il team.",
+			openShard: 'Apri lo shard',
+			/** @param {number} v @param {number} n */
+			resolvedSince: (v, n) => `Dalla tua ultima visita la v${v} ha risolto ${yours(n)}.`,
+			/** @param {number} n */
+			resolvedSinceMany: (n) =>
+				`Dalla tua ultima visita le nuove versioni hanno risolto ${yours(n)}.`,
+			show: 'Mostra',
 			/** @param {number} v */
 			latestPane: (v) => `v${v}, l'ultima`,
 			/** @param {string} who */
-			proposalBy: (who) => `di ${who}`,
+			proposalBy: (who) => di(who),
 			latestFrame: "L'ultima versione dello shard",
 			/** @param {number} n */
 			proposalThreads: (n) => `Sulla proposta ${n}`,
@@ -2426,14 +2841,19 @@
 			/** @param {number} n */
 			answeredBy: (n) =>
 				n === 1
-					? '1 proposta risponde a questo thread'
-					: `${n} proposte rispondono a questo thread`,
+					? '1 proposta risponde a questo commento'
+					: `${n} proposte rispondono a questo commento`,
+
 			openProposal: 'Apri',
 			onScreen: 'Questa',
 		};
 	}
 
-	function EN() {
+	/** @param {boolean} touch */
+	function EN(touch) {
+		/**
+ @param {number} n */
+		const yours = (n) => (n === 1 ? '1 of your comments' : `${n} of your comments`);
 		return {
 			comment: 'Comment',
 			cancel: 'Cancel',
@@ -2445,18 +2865,23 @@
 			reopen: 'Reopen',
 			resolvedChip: 'Resolved',
 			close: 'Close',
-			list: 'List of threads',
-			threads: 'Threads',
+			list: 'List of comments',
+			comments: 'Comments',
+			/** @param {number} n */
+			commentsCount: (n) => `Comments: ${n} open`,
 			open: 'Open',
 			resolvedTab: 'Resolved',
-			empty: 'No threads yet.',
+			empty: 'No comments yet.',
 			press: 'Press',
 			emptyHow: 'or Comment, then click a point of the page.',
-			noResolved: 'No resolved threads.',
-			placeHint: 'Click a point of the page to comment on it (C key)',
+			emptyTap: 'Tap Comment, then tap a point of the page.',
+			noResolved: 'No resolved comments.',
+			placeHint: touch
+				? 'Tap a point of the page to comment on it'
+				: 'Click a point of the page to comment on it (C key)',
 			newComment: 'New comment',
 			/** @param {number} n */
-			thread: (n) => `Thread ${n}`,
+			thread: (n) => `Comment ${n}`,
 			placeholder: 'Write a comment',
 			yourName: 'Your name',
 			nameHelp: 'Everyone sees it next to your comments.',
@@ -2473,15 +2898,15 @@
 			otherPages: 'Other pages',
 			version: 'Version',
 			goLatest: 'Go to the latest',
-			notFound: 'not found on this version',
+			/** @param {number} v */
+			opensOn: (v) => `opens on v${v}`,
 			confirmDelete: 'Delete it?',
 			teamOnly: 'Team only',
 			/** @param {{ by: string | null, version: number | null }} r */
 			resolvedHow: (r) =>
 				`Resolved${r.version ? ` in v${r.version}` : ''}` +
 				(r.by === 'owner' ? ' by the owner' : r.by ? ` by ${r.by}` : ''),
-			/** @param {string} m */
-			joinError: (m) => `Invite not accepted (${m}).`,
+			joinFailed: 'Invite not accepted.',
 			deleted: 'Deleted comment',
 			reply: 'Reply',
 			/** @param {number} n */
@@ -2490,21 +2915,38 @@
 			writtenOn: (v) => `written on v${v}`,
 			/** @param {number} v @param {number} l */
 			olderVersion: (v, l) => `You are looking at version ${v}, the latest is ${l}.`,
-			/** @param {string} m */
-			loadError: (m) => `Comments not loaded (${m}).`,
+			loadFailed: 'Comments not loaded.',
 			/** @param {number} n @param {number} l */
 			versionOf: (n, l) => `v${n} of ${l}`,
 			hintTitle: 'Comment on any point',
-			hintBody: 'Press Comment, then click the spot on the page. No account needed.',
+			hintBody: touch
+				? 'Tap Comment, then tap the spot on the page. No account needed.'
+				: 'Press Comment, then click the spot on the page. No account needed.',
 			hintStart: 'comment',
 			hintStop: 'stop',
 			gotIt: 'Got it',
 			restore: 'Restore',
 			sending: 'Sending…',
-			/** @param {string} m */
-			notSent: (m) => `Not sent: ${m}.`,
-			retry: 'Retry',
+			notSent: 'Not sent.',
+			retry: 'Try again',
 			offline: 'the connection dropped',
+			errOffline: 'The connection dropped: try again.',
+			errInvite: 'This invite was already used or has expired: ask for a new one.',
+			errTooMany: 'Too many requests in a short time: try again in a minute.',
+			errFull: 'This shard has reached the most comments it can hold.',
+			errAccepted: 'The proposal was already accepted.',
+			errDiscarded: 'The proposal was already discarded.',
+			/** @param {number} v */
+			errConflict: (v) =>
+				`Conflicts with v${v}: whoever proposed it has to update it before it can be accepted.`,
+			errMarkers: 'The files still hold conflict markers: resolve them first.',
+			errBehind: 'A newer version came out meanwhile: reload the page and try again.',
+			errKey: 'Your team key is no longer valid: ask for a new invite.',
+			errNotYours: 'You can only change your own comments.',
+			errResolve: 'It is resolved by whoever wrote the comment, or by a verified name.',
+			errDeleted: 'The comment was deleted.',
+			errGone: 'It cannot be found: it may have been removed.',
+			errGeneric: 'That did not work: try again.',
 			edited: 'edited',
 			/** @param {string} t */
 			before: (t) => `Before the edit (${t})`,
@@ -2515,23 +2957,23 @@
 				(e ? ` and ${e === 1 ? '1 event' : `${e} events`}` : ''),
 			/** @param {number} n */
 			newReplies: (n) => (n === 1 ? '1 new reply' : `${n} new replies`),
-			copyLink: 'Copy the link to the thread',
+			copyLink: 'Copy the link to the comment',
 			linkCopied: 'Link copied',
 			copyFailed: 'The link was not copied: the browser does not allow it.',
 			yesterday: 'yesterday',
 			latestChip: 'Latest',
 			nameNext: 'It applies to the comments you write from now on.',
-			theOwner: 'The owner',
+			owner: 'the owner',
 			someone: 'Someone',
 			/** @param {HistoryEntry} e */
 			event: (e) =>
 				({
-					write: e.reply ? 'replied' : 'opened the thread',
+					write: e.reply ? 'replied' : 'wrote the comment',
 					edit: 'edited a comment',
 					delete: 'deleted a comment',
 					restore: 'restored a comment',
-					resolve: e.version ? `resolved the thread in v${e.version}` : 'resolved the thread',
-					reopen: 'reopened the thread',
+					resolve: e.version ? `resolved the comment in v${e.version}` : 'resolved the comment',
+					reopen: 'reopened the comment',
 				})[e.kind],
 			/** @param {number} n */
 			proposalN: (n) => `Proposal ${n}`,
@@ -2549,18 +2991,17 @@
 			fromProposal: (n, who) => `from proposal ${n}${who ? ` by ${who}` : ''}`,
 			noMessage: 'No message',
 			/** @param {number[]} ns */
-			resolvesList: (ns) => `resolves ${ns.map((n) => `#${n}`).join(', ')}`,
-			resolvesWord: 'resolves',
+			answersList: (ns) => `answers ${ns.map((n) => `#${n}`).join(', ')}`,
+			answersWord: 'answers',
 			proposalGone: 'This proposal is no longer open: it was accepted or discarded.',
 			/** @param {number} v @param {number} l */
 			startsFrom: (v, l) => (v === l ? `starts from v${v}, the latest` : `starts from v${v}`),
-			/** @param {number} v */
-			conflictWith: (v) => `in conflict with v${v}`,
+			/** @param {number} v @param {string} who */
+			conflictSentence: (v, who) =>
+				`Conflicts with v${v}: ${who} has to update it before it can be accepted.`,
 			/** @param {string[]} files */
 			conflictFiles: (files) =>
 				`${files.length === 1 ? 'File in conflict' : 'Files in conflict'}: ${files.join(', ')}.`,
-			/** @param {string} who */
-			mustUpdate: (who) => `${who} has to update it before it can be accepted.`,
 			compare: 'Compare',
 			sideBySide: 'Side by side',
 			discard: 'Discard',
@@ -2568,13 +3009,23 @@
 			discardWhy: 'Why discard it? (optional)',
 			/** @param {number} n */
 			acceptAs: (n) => `Accept as v${n}`,
-			accepting: 'Accepting…',
-			acceptBlocked:
-				'It cannot be accepted while it conflicts with the latest version: whoever proposed it has to update it.',
-			/** @param {string} m */
-			acceptFailed: (m) => `Proposal not accepted: ${m}.`,
-			/** @param {string} m */
-			discardFailed: (m) => `Proposal not discarded: ${m}.`,
+			accepting: 'Publishing…',
+			/** @param {number} n @param {number} v */
+			acceptAsk: (n, v) => `Publish proposal ${n} as v${v}? Everyone will see it, the client too.`,
+			confirm: 'Confirm',
+			/** @param {number} n @param {number} v */
+			acceptedAs: (n, v) => `Proposal ${n} published as v${v}.`,
+			/** @param {number} n */
+			discarded: (n) => `Proposal ${n} discarded.`,
+			acceptFailed: 'Proposal not accepted.',
+			discardFailed: 'Proposal not discarded.',
+			proposalTeamOnly: "This is a proposal's preview: only the team sees it.",
+			openShard: 'Open the shard',
+			/** @param {number} v @param {number} n */
+			resolvedSince: (v, n) => `Since your last visit, v${v} resolved ${yours(n)}.`,
+			/** @param {number} n */
+			resolvedSinceMany: (n) => `Since your last visit, the new versions resolved ${yours(n)}.`,
+			show: 'Show',
 			/** @param {number} v */
 			latestPane: (v) => `v${v}, the latest`,
 			/** @param {string} who */
@@ -2586,7 +3037,8 @@
 			teamOnProposal: 'The comment stays on the proposal, and only the team sees it.',
 			/** @param {number} n */
 			answeredBy: (n) =>
-				n === 1 ? '1 proposal answers this thread' : `${n} proposals answer this thread`,
+				n === 1 ? '1 proposal answers this comment' : `${n} proposals answer this comment`,
+
 			openProposal: 'Open',
 			onScreen: 'This one',
 		};
