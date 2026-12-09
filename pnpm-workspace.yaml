@@ -5,3 +5,5 @@
 allowBuilds:
   esbuild: true
   workerd: true
+  # core-js-pure (through agents, then mimetext) only prints a banner on install: not run.
+  core-js-pure: false

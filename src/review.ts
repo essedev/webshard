@@ -152,6 +152,8 @@ const ASSETS = [
 	'review.css',
 	'app.js',
 	'app.css',
+	'authorize.js',
+	'authorize.css',
 	'frame.js',
 	'sora.woff2',
 	'favicon.svg',

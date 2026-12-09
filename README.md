@@ -41,7 +41,13 @@ the shard, and nobody else has a way to find it.
   CSS included) from anywhere inside its git repository, so relative links keep working
   untouched. Files a page loads from JavaScript are added with `--with`.
 - Every push adds a version: the link always shows the last one, and `/<id>/@<n>/` keeps each
-  earlier version reachable.
+  earlier version reachable. A push names the version it was made from, so a stale copy never
+  replaces what came out meanwhile: `shard pull` merges it first.
+- A team member can **propose** a version instead of publishing it: the proposal sits on the same
+  link for the team, the client keeps seeing the latest version, and accepting it publishes it
+  and closes the threads it answers ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)).
+- **MCP server** at `/mcp`, for Claude and other clients without a terminal: the same shards,
+  comments and proposals, with OAuth for claude.ai.
 - Removing a shard stops serving it and keeps the files; `--purge` deletes them for good.
 
 The details, and the reasons behind them, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -73,6 +79,7 @@ make install                      # dependencies, and the `shard` command in ~/.
 pnpm exec wrangler login
 pnpm exec wrangler r2 bucket create webshard     # its name goes in wrangler.jsonc
 pnpm exec wrangler d1 create webshard    # put its id in wrangler.jsonc
+pnpm exec wrangler kv namespace create webshard-oauth   # the MCP server's OAuth: its id too
 ```
 
 Set your host names in `wrangler.jsonc`: the two `routes` (the app as a custom domain, the shard
@@ -120,7 +127,31 @@ shard ttl page.html none              # clear the expiry
 shard rm page.html                    # stop serving it, keep the files
 shard restore page.html               # serve it again
 shard rm page.html --purge            # delete the files for good
+shard pull <link> [dir]               # someone else's shard into a folder, to work on it
+shard pull page.html                  # bring a local copy up to the latest version, merging
 ```
+
+A push from a copy older than the latest version is refused and merged into the local files,
+three ways like git: look at the result and push again. Lines both sides changed are left
+between conflict markers, and `--force` replaces the newer versions instead.
+
+### Proposals
+
+```bash
+shard push page.html --propose -m "Studio first" --resolves 3   # offer it to the team
+shard push page.html --propose 2 -m "Thinner border"           # update proposal 2
+shard proposals page.html             # open and decided proposals, with their links
+shard comments page.html --proposal 2 # the team's threads on proposal 2
+shard accept page.html 2              # publish it as the next version
+shard discard page.html 2 -m "Not now"
+```
+
+A proposal is a version the team looks at before the client does: it has its own link, its own
+threads (team only), and a comparison with the latest version in the review page. Accepting it
+publishes it and resolves the threads it answers; two proposals on the same thread are
+alternatives to choose from. When a newer version comes out, the server merges every open
+proposal onto it; one whose changes collide is marked as in conflict until whoever made it
+updates it. Guests and the plain link never see proposals.
 
 ### Comments
 
@@ -174,11 +205,28 @@ To hear about new comments elsewhere, set `WEBHOOK_URL` (and `WEBHOOK_SECRET` to
 `X-Webshard-Signature: sha256=<hmac>`) with `wrangler secret put`.
 
 The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
-fields `file:<path>`, plus optional `entry`, `label`, `ttl`, `message` and `resolves`
-(`1,3`); `GET`, `PATCH` and `DELETE` work on `/_api/mocks/<id>`. Under it, `comments` (`GET`,
-`DELETE` on one, `POST comments/<n>/replies`) and `reviewers` (`GET`, `POST {name}`, and
-`DELETE` on one to revoke). Next to them `team`, `activity` and `me`. All of them want
-`Authorization: Bearer <token>`, the owner's token or a member's key.
+fields `file:<path>`, plus optional `entry`, `label`, `ttl`, `message`, `resolves` (`1,3`),
+and on a push `base` and `force`; `GET`, `PATCH` and `DELETE` work on `/_api/mocks/<id>`. Under
+it, `comments` (`GET`, `DELETE` on one, `POST comments/<n>/replies`), `reviewers` (`GET`,
+`POST {name}`, and `DELETE` on one to revoke), `proposals` and the files of each version and
+proposal ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)). Next to them `team`,
+`activity` and `me`. All of them want `Authorization: Bearer <token>`, the owner's token or a
+member's key.
+
+### MCP
+
+`/mcp` serves the same work to Claude and any MCP client: list and read shards, read the
+comments, propose a version, publish one, comment and reply, and accept or discard a proposal
+when asked. A proposal over MCP sends only the text files it changes; the rest is kept from the
+version it starts from.
+
+- **claude.ai, Claude Desktop, mobile**: open `/_app/` in your browser once (an invite from the
+  owner), then add a custom connector with the URL `https://<your host>/mcp`. Connecting opens a
+  page on your host that asks to connect Claude as you; the connection stops working when you
+  leave the team.
+- **Claude Code**: `claude mcp add --transport http webshard https://<your host>/mcp --header
+"Authorization: Bearer <key>"`, with your member key, or without the header to go through the
+  same consent page.
 
 ### Team
 
@@ -197,9 +245,10 @@ team and purges.
 ### Management page
 
 `/_app/` on your domain is for the owner and the team members, not for reviewers: it lists the
-shards with their open threads (searchable, filtered, twenty to a page), shows each one with its
-versions, link, settings and guests, manages the team and reads the activity log. Dropping a file or a
-folder on it publishes a new shard, or a new version of the shard on screen. It signs in with a
+shards with their open threads and proposals (searchable, filtered, twenty to a page), shows each
+one with its versions, proposals, link, settings and guests, manages the team and reads the
+activity log. Dropping a file or a folder on it publishes a new shard, or a new version or a
+proposal for the shard on screen. It signs in with a
 one-time invite: `shard team link` makes one for a device of yours.
 
 ## Development
@@ -215,7 +264,7 @@ make logs       # live logs of the deployed Worker
 In daily use by its author to share design concepts and documents with clients and colleagues,
 on a single Cloudflare account. The review loop described in [docs/ROADMAP.md](docs/ROADMAP.md)
 is built and deployed: isolated origins, a team with roles, the management page, live updates
-and the cycle with an agent. What may come next is in [docs/BACKLOG.md](docs/BACKLOG.md).
+and the cycle with an agent. Proposals and the MCP server come after it. What may come next is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 Built for a small team: one owner token, a key per member device, no accounts.
 

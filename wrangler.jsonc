@@ -3,6 +3,10 @@
 	"name": "webshard",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-10-23",
+	// nodejs_als: AsyncLocalStorage (`node:async_hooks`), which the MCP handler of `agents` uses.
+	// global_fetch_strictly_public: a fetch never takes a shortcut through this zone, which the
+	// OAuth provider needs before it fetches the metadata document a client names (src/oauth.ts).
+	"compatibility_flags": ["nodejs_als", "global_fetch_strictly_public"],
 	"observability": {
 		"enabled": true,
 	},
@@ -33,6 +37,9 @@
 			"migrations_dir": "migrations",
 		},
 	],
+	// Where the OAuth provider of `/mcp` keeps its clients, grants and tokens (src/oauth.ts): only
+	// hashes of the tokens, and the props of each grant encrypted with a key the token wraps.
+	"kv_namespaces": [{ "binding": "OAUTH_KV", "id": "2c39b0dac6104822912905d7696e96cb" }],
 	// Writes of comments, per mock and client address. Approximate and per location by design.
 	"ratelimits": [
 		{ "name": "COMMENT_LIMITER", "namespace_id": "4630", "simple": { "limit": 20, "period": 60 } },

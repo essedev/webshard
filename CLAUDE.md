@@ -16,7 +16,12 @@ Everything a person reads (the management page, the CLI output, the READMEs) cal
 - `src/serve.ts`: the review page on the app origin, the mock's files with `frame.js` appended on
   its subdomain.
 - `src/api.ts`: `/_api` behind the owner's token or a member's key: mocks, team, activity.
-- `src/mocks.ts`: the R2 layout (one folder per version), ids, path validation, content types.
+- `src/mocks.ts`: the R2 layout (a directory per version and proposal), the conditional manifest
+  write (`mutate`), ids, path validation, content types.
+- `src/proposals.ts`: proposals, merged onto the latest version on the server with `src/merge.ts`
+  (the three-way merge the CLI uses too); `docs/features/PROPOSALS.md`.
+- `src/mcp.ts` and `src/oauth.ts`: the MCP server at `/mcp` on the same functions as `/_api`, with
+  a member key as bearer or OAuth for claude.ai (consent page `assets/authorize.js`).
 - `src/review.ts` and `src/comments.ts`: the public `/_c/` routes and the D1 side of comments
   and personal links (`migrations/`, `docs/DATABASE_SCHEMA.md`).
 - `src/team.ts`: members, their keys, one-time invites, the activity log; `src/crypto.ts`: key
@@ -52,7 +57,9 @@ typecheck, tests), `make deploy` (runs `check` first), `make logs`, `make skill`
   apex and the subdomains never match. Locally the mocks run on `<label>.localhost:4630`
   (`.dev.vars`).
 - The manifest decides what is served: a file in R2 without a live manifest, or outside the
-  versions it lists, never goes out. That is why `writeVersion` writes the files first, then the
-  manifest; a push never deletes files, only `rm --purge` does.
+  versions and proposals it lists, never goes out. Files go to a fresh directory first, then the
+  manifest names them through `mutate`, which writes only over the manifest it read: never a
+  plain `putManifest` on an existing shard. A push never deletes files, only `rm --purge` does.
+- `src/merge.ts` has no imports and stays erasable syntax: the CLI imports it from `../src/`.
 - The token is never printed: it reaches `wrangler secret put` and `shard login` through stdin.
 - The CLI has no default host on purpose: a token must never go to a server nobody chose.

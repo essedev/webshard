@@ -42,6 +42,8 @@ import {
 import { signal } from './live';
 import { claimLabel, origins } from './origins';
 import {
+	type CommentView,
+	type Identity,
 	createComment,
 	createReviewer,
 	deleteComment,
@@ -109,15 +111,20 @@ export async function handleApi(
 	return withErrors(() => route(request, env, url, actor, ctx));
 }
 
-// A member whose record says owner (the owner's own devices) counts as the owner.
-async function authenticate(request: Request, env: Env): Promise<Actor | null> {
+/** Who a request's bearer is: the owner by UPLOAD_TOKEN, a member by a key; null for anyone else. */
+export async function authenticate(request: Request, env: Env): Promise<Actor | null> {
 	if (await isAuthorized(request, env.UPLOAD_TOKEN)) {
 		return { kind: 'owner', member: await ownerMember(env.DB) };
 	}
 	const header = request.headers.get('Authorization') ?? '';
-	const key = header.startsWith('Bearer ') ? header.slice(7) : '';
+	return actorByKey(env.DB, header.startsWith('Bearer ') ? header.slice(7) : '');
+}
+
+// A member whose record says owner (the owner's own devices) counts as the owner.
+/** The actor behind a member key; null for a key that is malformed, unknown or revoked. */
+export async function actorByKey(db: D1Database, key: string): Promise<Actor | null> {
 	if (!/^[0-9A-Za-z]{22,64}$/.test(key)) return null;
-	const member = await memberByKey(env.DB, key);
+	const member = await memberByKey(db, key);
 	if (!member || member === 'revoked') return null;
 	return member.role === 'owner' ? { kind: 'owner', member } : { kind: 'member', member };
 }
@@ -218,69 +225,9 @@ async function route(
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
 			const up = await readUpload(request, false);
-			// Checked before anything is written: a typo in --resolves must not leave a version out.
-			const missing = await missingThreads(env.DB, current.id, up.resolves);
-			if (missing.length > 0) {
-				throw new BadRequest(`no thread numbered ${missing.join(', ')} on this mock`);
-			}
-			// A push made from an older version would undo the newer ones: it goes out only when
-			// forced. Checked before the upload is stored and again on the manifest it lands on.
-			const behind = (m: Manifest) => {
-				const top = latest(m).n;
-				if (up.base === null || up.base >= top || up.force) return;
-				throw new Conflict(`version ${top} came out after version ${up.base}, this push's base`, {
-					latest: top,
-					base: up.base,
-					since: since(m, up.base),
-				});
-			};
-			behind(current);
-			const stored = await versionFiles(bucket, current, up.files);
-			let done;
-			try {
-				done = await mutate(bucket, current.id, (m) => {
-					behind(m);
-					const version = {
-						n: latest(m).n + 1,
-						entry: up.entry,
-						files: stored.files,
-						createdAt: now.toISOString(),
-						...(up.message ? { message: up.message } : {}),
-						dir: stored.dir,
-						...(Object.keys(stored.from).length > 0 ? { from: stored.from } : {}),
-						by: actorName(actor),
-					};
-					const next: Manifest = {
-						...m,
-						label: up.label ?? m.label,
-						versions: [...m.versions, version],
-						updatedAt: now.toISOString(),
-						expiresAt:
-							up.ttl === undefined ? m.expiresAt : up.ttl === null ? null : expiry(now, up.ttl),
-					};
-					return { next, result: version };
-				});
-			} catch (e) {
-				await dropDir(bucket, current.id, stored.dir);
-				throw e;
-			}
-			if (!done) return json({ error: 'not found' }, 404);
-			const version = done.result;
-			await resolveThreads(env.DB, current.id, up.resolves, {
-				by: actorName(actor),
-				version: version.n,
-				note: up.message ?? null,
-			});
-			await log(env.DB, actor, 'mock.push', current.id, {
-				version: version.n,
-				...(up.resolves.length > 0 ? { resolves: up.resolves } : {}),
-				...(up.force && up.base !== null && up.base < version.n - 1 ? { forced: up.base } : {}),
-			});
-			// Open proposals move onto the new version, or are marked as in conflict with it.
-			await mergeOpen(env, ctx, current.id);
-			// Pages open on the mock learn there is a newer version.
-			signal(env, ctx, current.id);
-			return json(view((await getManifest(bucket, current.id)) ?? done.manifest, app, now));
+			const pushed = await pushVersion(env, ctx, actor, current, up, now);
+			if (!pushed) return json({ error: 'not found' }, 404);
+			return json(view(pushed, app, now));
 		}
 		case 'PATCH': {
 			const body = await readJson(request);
@@ -330,6 +277,88 @@ async function route(
 		default:
 			return methodNotAllowed('GET, PUT, PATCH, DELETE');
 	}
+}
+
+/** What an upload brings: the files and the fields of a push or a proposal. */
+export type Upload = Awaited<ReturnType<typeof readUpload>>;
+
+/**
+ * Publishes an upload as the next version of a mock, as `PUT /_api/mocks/<id>` and the MCP server
+ * do: refused when made from an older version unless forced. The manifest after it, or null when
+ * the mock is gone.
+ */
+export async function pushVersion(
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	current: Manifest,
+	up: Upload,
+	now = new Date(),
+): Promise<Manifest | null> {
+	const bucket = env.MOCKS;
+	// Checked before anything is written: a typo in --resolves must not leave a version out.
+	const missing = await missingThreads(env.DB, current.id, up.resolves);
+	if (missing.length > 0) {
+		throw new BadRequest(`no thread numbered ${missing.join(', ')} on this mock`);
+	}
+	// A push made from an older version would undo the newer ones: it goes out only when
+	// forced. Checked before the upload is stored and again on the manifest it lands on.
+	const behind = (m: Manifest) => {
+		const top = latest(m).n;
+		if (up.base === null || up.base >= top || up.force) return;
+		throw new Conflict(`version ${top} came out after version ${up.base}, this push's base`, {
+			latest: top,
+			base: up.base,
+			since: since(m, up.base),
+		});
+	};
+	behind(current);
+	const stored = await versionFiles(bucket, current, up.files);
+	let done;
+	try {
+		done = await mutate(bucket, current.id, (m) => {
+			behind(m);
+			const version = {
+				n: latest(m).n + 1,
+				entry: up.entry,
+				files: stored.files,
+				createdAt: now.toISOString(),
+				...(up.message ? { message: up.message } : {}),
+				dir: stored.dir,
+				...(Object.keys(stored.from).length > 0 ? { from: stored.from } : {}),
+				by: actorName(actor),
+			};
+			const next: Manifest = {
+				...m,
+				label: up.label ?? m.label,
+				versions: [...m.versions, version],
+				updatedAt: now.toISOString(),
+				expiresAt:
+					up.ttl === undefined ? m.expiresAt : up.ttl === null ? null : expiry(now, up.ttl),
+			};
+			return { next, result: version };
+		});
+	} catch (e) {
+		await dropDir(bucket, current.id, stored.dir);
+		throw e;
+	}
+	if (!done) return null;
+	const version = done.result;
+	await resolveThreads(env.DB, current.id, up.resolves, {
+		by: actorName(actor),
+		version: version.n,
+		note: up.message ?? null,
+	});
+	await log(env.DB, actor, 'mock.push', current.id, {
+		version: version.n,
+		...(up.resolves.length > 0 ? { resolves: up.resolves } : {}),
+		...(up.force && up.base !== null && up.base < version.n - 1 ? { forced: up.base } : {}),
+	});
+	// Open proposals move onto the new version, or are marked as in conflict with it.
+	await mergeOpen(env, ctx, current.id);
+	// Pages open on the mock learn there is a newer version.
+	signal(env, ctx, current.id);
+	return (await getManifest(bucket, current.id)) ?? done.manifest;
 }
 
 // The proposals of a mock: list and create, read and update one, accept or discard it, and read
@@ -447,7 +476,8 @@ async function snapshotFile(
 
 // With `inherit`, the files sent are only those that changed: the entry page may be one of the
 // base version's, checked once the two are put together.
-async function readUpload(request: Request, inherit: boolean) {
+/** The files and fields of a multipart upload, validated: what a push or a proposal is made of. */
+export async function readUpload(request: Request, inherit: boolean) {
 	const type = request.headers.get('Content-Type') ?? '';
 	if (!type.startsWith('multipart/form-data')) throw new BadRequest('expected multipart/form-data');
 	const form = await request.formData();
@@ -572,14 +602,24 @@ async function replyByNumber(
 	const thread = await threadByNumber(env.DB, m.id, Number(number));
 	if (!thread) return json({ error: `no thread numbered ${number}` }, 404);
 	const body = await readJson(request);
-	const member = await ensureOwnerMember(env.DB, actor, body.name);
-	const comment = await createComment(
-		env.DB,
-		m,
-		{ kind: 'member', keyHash: await hashKey(`member:${member.id}`), member },
-		{ parent: thread, body: body.body },
-	);
-	await log(env.DB, actor, 'comment.reply', m.id, { thread: Number(number) });
+	return json(await replyToThread(env, ctx, actor, m, Number(number), thread, body), 201);
+}
+
+/** A reply to thread `number` (whose id is `thread`) as the actor, logged and announced. */
+export async function replyToThread(
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	m: Manifest,
+	number: number,
+	thread: string,
+	body: Record<string, unknown>,
+): Promise<CommentView> {
+	const comment = await createComment(env.DB, m, await memberIdentity(env.DB, actor, body.name), {
+		parent: thread,
+		body: body.body,
+	});
+	await log(env.DB, actor, 'comment.reply', m.id, { thread: number });
 	signal(env, ctx, m.id);
 	notifyComment(
 		env,
@@ -587,7 +627,18 @@ async function replyByNumber(
 		{ id: m.id, label: m.label, url: `${origins(env).app}/${m.id}/` },
 		comment,
 	);
-	return json(comment, 201);
+	return comment;
+}
+
+// The owner holding only the token gets a member record named `name` the first time.
+/** The comments identity of an actor of the API: the member they are, verified. */
+export async function memberIdentity(
+	db: D1Database,
+	actor: Actor,
+	name: unknown,
+): Promise<Identity> {
+	const member = await ensureOwnerMember(db, actor, name);
+	return { kind: 'member', keyHash: await hashKey(`member:${member.id}`), member };
 }
 
 // The team: anyone on it reads the list; the owner adds, removes and invites. `me` is the caller:
@@ -634,9 +685,9 @@ async function routeTeam(
 	return json(removed);
 }
 
-// Threads still open, per mock: what the owner looks at first in the list. Team-only ones count:
-// only the team reads the API.
-async function openThreads(db: D1Database, mockId?: string): Promise<Map<string, number>> {
+// Team-only ones count: only the team reads the API.
+/** Threads still open, per mock: what the owner looks at first in the list. */
+export async function openThreads(db: D1Database, mockId?: string): Promise<Map<string, number>> {
 	const { results } = await db
 		.prepare(
 			`SELECT mock_id, COUNT(*) AS n FROM comments WHERE parent_id IS NULL
@@ -677,8 +728,9 @@ function expiry(now: Date, ttl: number): string {
 	return new Date(now.getTime() + ttl * 1000).toISOString();
 }
 
-// The mock as the CLI sees it: `entry` and `files` are those of the version `/<id>/` serves.
-function view(m: Manifest, app: string, now: Date) {
+// `entry` and `files` are those of the version `/<id>/` serves.
+/** The mock as the CLI sees it. */
+export function view(m: Manifest, app: string, now: Date) {
 	const { n, entry, files } = latest(m);
 	return {
 		...m,

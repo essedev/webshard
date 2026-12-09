@@ -37,7 +37,16 @@ webshard does not ask which, and serves and comments them the same way.
   `/_webshard/frame.js` on the mock's origin.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/webshard/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
-  of each file are kept in `with.json` next to it.
+  of each file are kept in `with.json` next to it, and in `bases.json` the version each local
+  copy came from, with the hashes of its files, so a push names its base and `shard pull` knows
+  whether the copy changed.
+- **MCP server** (`src/mcp.ts`, `src/oauth.ts`) at `/mcp` on the app origin, Streamable HTTP, on
+  the same functions as `/_api`: a bearer with the owner's token or a member key, or OAuth for
+  claude.ai through Cloudflare's Workers OAuth Provider, which keeps clients and grants in the
+  KV namespace `OAUTH_KV`. The consent page (`/authorize`, `assets/authorize.js`) connects
+  Claude as the member whose key the browser already holds from `/_app/`; the grant keeps that
+  key encrypted and every request checks it again, so removing the member or revoking the key
+  stops the connection at once.
 
 ## Key decisions
 
@@ -113,10 +122,14 @@ webshard does not ask which, and serves and comments them the same way.
   see team-only threads. Every change lands in the activity log with its author's name.
 - **Management page** (`/_app/`): a static page under the same strict policy as the review page,
   holding no data. It signs in with a member key from a one-time invite and calls the same
-  `/_api` routes as the CLI: mocks with their open threads, one mock with versions, settings,
-  guests and its log, the team, the activity log, and publishing a dropped file or folder (a
-  folder needs an `index.html`; a page that loads files from elsewhere is for the CLI, which
-  finds them). Without a key it shows only how to get in.
+  `/_api` routes as the CLI: mocks with their open threads and proposals, one mock with versions,
+  proposals, settings, guests and its log, the team, the activity log, and publishing or
+  proposing a dropped file or folder (a folder needs an `index.html`; a page that loads files
+  from elsewhere is for the CLI, which finds them). Without a key it shows only how to get in.
+- **Proposals** ([features/PROPOSALS.md](features/PROPOSALS.md)): versions offered to the team on
+  the same link, served at their own secret path until accepted. The three-way merge
+  (`src/merge.ts`) runs on the server for proposals and in the CLI for local copies, one
+  implementation for both.
 - **Guests and plain links**: a personal link (`/<id>/#r=<key>`) carries a key the owner
   issued for a name, so comments written with it show that name as verified, from any device
   that opens the link, until the owner revokes it. Anyone else with the plain link comments with

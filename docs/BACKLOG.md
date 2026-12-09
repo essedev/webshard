@@ -37,9 +37,8 @@ A mock is any static HTML, and the three common kinds ask different things of co
 
 ## Agents
 
-- **MCP server** on the same Worker, for clients without a shell: publish, list, read comments,
-  resolve, invite, on the same functions as `/_api`. To check first: how claude.ai connectors
-  authenticate; if they need OAuth it costs a full authorization flow in front of the keys.
+- **OAuth grants in the management page**: the connections each member gave Claude, and a way
+  to revoke one without removing the member or their browser key.
 - **Agents as labelled members**: a key of their own, shown as "agent of" a person in the review
   page and the activity log, revocable without touching the person's key.
 

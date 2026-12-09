@@ -7,6 +7,7 @@
 import { handleApi } from './api';
 import { PUBLIC_HEADERS, isNotFound, notFound } from './http';
 import { origins } from './origins';
+import { handleOAuth, isOAuthPath } from './oauth';
 import { language } from './pages';
 
 export { MockRoom } from './live';
@@ -34,6 +35,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 		return handleApi(request, env, url, ctx);
 	}
 	if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url, ctx);
+	// The MCP server and its OAuth endpoints (oauth.ts): fixed paths that no mock id can take.
+	if (onApp && isOAuthPath(url.pathname)) return handleOAuth(request, env, ctx, url);
 	if (onApp && (url.pathname === '/_app' || url.pathname.startsWith('/_app/'))) {
 		if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
 		if (url.pathname === '/_app') {
