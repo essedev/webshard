@@ -682,8 +682,12 @@ a.mrow:focus-visible {
 	.mopen {
 		grid-area: open;
 		display: inline-flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 6px;
+		gap: 4px 6px;
+	}
+	.mopen .threads {
+		white-space: nowrap;
 	}
 	.mexp {
 		grid-area: exp;
@@ -806,6 +810,19 @@ a.stretch:focus-visible {
 .empty svg {
 	width: 24px;
 	height: 24px;
+}
+/* A view that could not load: the sentence in ink, the server's words under it, Try again. */
+.empty.failed p {
+	color: var(--ink);
+}
+.empty.failed svg {
+	color: var(--danger);
+}
+.empty .detail {
+	overflow-wrap: anywhere;
+}
+.loading {
+	padding: 24px 0;
 }
 
 /* One mock: what it is on the left, what can be changed on the right. */
@@ -999,6 +1016,18 @@ a.stretch:focus-visible {
 .banner.error {
 	background: var(--danger-soft);
 	color: var(--danger);
+}
+.banner > svg {
+	align-self: flex-start;
+	margin-top: 2px;
+}
+.banner .detail {
+	display: block;
+	margin-top: 2px;
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
 }
 .banner.notice {
 	background: var(--ok-soft);

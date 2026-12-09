@@ -19,7 +19,7 @@
 	 *   versions: { n: number, entry: string, files: string[], createdAt: string, message?: string,
 	 *     by?: string, fromProposal?: number }[],
 	 *   proposals?: Proposal[], openProposals?: number,
-	 *   comments: boolean, files: string[], createdAt: string, updatedAt: string,
+	 *   comments: boolean, files: string[], entry: string, createdAt: string, updatedAt: string,
 	 *   expiresAt: string | null, deletedAt: string | null, live: boolean }} Mock
 	 */
 	/**
@@ -33,10 +33,12 @@
 	 *   rev: number, by: string, createdAt: string, updatedAt: string, expiresAt: string | null,
 	 *   deletedAt: string | null, live: boolean }} Board
 	 */
-	/** A version that came out after the one a push started from. @typedef {{ n: number, by: string | null, message: string | null, fromProposal: number | null }} Since */
+	/** A version that came out after the one a push started from. @typedef {{ n: number, by: string | null, message: string | null, fromProposal: number | null, proposedBy?: string | null }} Since */
 	/** An API failure with its status and JSON body: a 409 says what to do next. @typedef {Error & { status?: number, body?: Record<string, any> }} ApiError */
 	/** @typedef {{ id: string, name: string, role: string, created_at: string, revoked_at?: string | null, devices?: number }} Person */
 	/** @typedef {{ at: string, actor: string, action: string, mock_id: string | null, detail: Record<string, unknown> | null }} Activity */
+	/** A comment as /_api/mocks/<id>/comments lists it: only what the links to a thread need. @typedef {{ id: string, number: number | null, parentId: string | null, version: number, proposal: number | null, page: string }} Comment */
+	/** The latest version of a shard as this page last showed it. @typedef {{ version: number, files: string[], entry: string }} Shown */
 
 	const root = /** @type {HTMLElement} */ (document.getElementById('app'));
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
@@ -109,7 +111,7 @@
 			save(KEY, null);
 			state.me = null;
 			render();
-			throw new Error(T.signedOut);
+			throw said(T.signedOut);
 		}
 		if (!res.ok) {
 			/** @type {Record<string, any>} */
@@ -131,6 +133,8 @@
 		/** @type {{ name: string, role: string } | null} */
 		me: null,
 		error: '',
+		/** The server's own words behind an error the dictionaries do not know. */
+		detail: '',
 		notice: '',
 		/** The link just made (an invite), shown until the view changes. @type {{ label: string, url: string } | null} */
 		made: null,
@@ -139,26 +143,87 @@
 	};
 	/**
 	 * @typedef {{ id: string, entries: { path: string, file: File }[], base: number | null,
-	 *   message: string, step: 'choose' | 'behind' | 'force' | 'conflict', sending: boolean,
-	 *   since: Since[], latest: number, conflicts: string[] }} Pending
+	 *   entry: string, message: string, step: 'choose' | 'behind' | 'force' | 'conflict',
+	 *   sending: boolean, since: Since[], latest: number, conflicts: string[],
+	 *   author: string | null }} Pending
 	 */
 	// The latest version of each mock as this page last showed it: the base of what is dropped on
-	// it, so a push from a stale page cannot silently replace what came out meanwhile.
-	/** @type {Map<string, number>} */
+	// it, so a push from a stale page cannot silently replace what came out meanwhile, and the
+	// files it has, so a dropped page lands on the page it replaces.
+	/** @type {Map<string, Shown>} */
 	const loaded = new Map();
 
 	/** @param {() => Promise<void>} action */
 	// A notice stays until the next action, across the renders and the navigation it causes.
 	async function run(action) {
 		state.error = '';
+		state.detail = '';
 		state.notice = '';
 		try {
 			await action();
 		} catch (e) {
-			state.error = /** @type {Error} */ (e).message;
+			({ text: state.error, detail: state.detail } = explain(e));
 		}
 		render();
 	}
+
+	/** An error whose message is already a sentence of the dictionaries. @param {string} text */
+	function said(text) {
+		return Object.assign(new Error(text), { known: true });
+	}
+
+	// Errors from the server arrive in English. The ones a person can meet here become a sentence
+	// of the dictionaries; any other one becomes the generic sentence, with the server's words
+	// kept as a detail for whoever has to look into it.
+	/** @param {unknown} e @returns {{ text: string, detail: string }} */
+	function explain(e) {
+		const err = /** @type {ApiError & { known?: boolean }} */ (e);
+		if (err?.known) return { text: err.message, detail: '' };
+		const m = String(err?.message ?? '');
+		/** @type {[RegExp, (x: RegExpExecArray) => string][]} */
+		const known = [
+			[/invite was already used or has expired|^invalid invite$/, () => T.inviteUsed],
+			[/^too many (writes|attempts)/, () => T.tooMany],
+			[/^too many comments$/, () => T.tooManyComments],
+			[/^proposal (\d+) was already/, (x) => T.alreadyDecided(Number(x[1]))],
+			[/^proposal \d+ conflicts with version (\d+)/, (x) => T.conflictSentence(Number(x[1]), null)],
+			[/^conflict markers are still in (.+?): /, (x) => T.markers(x[1])],
+			[/^version (\d+) came out after version \d+/, (x) => T.behindError(Number(x[1]))],
+			[
+				/^(not found|deleted|no such shard|the shard was removed|no proposal \d+)$/,
+				() => T.notFound,
+			],
+			[/^the board was removed$/, () => T.boardGone],
+			[/^the board changed since revision/, () => T.boardChanged],
+			[/^"(.+)" is already in the team$/, (x) => T.nameTaken(x[1])],
+			[/^"(.+)" already has a personal link/, (x) => T.guestTaken(x[1])],
+			[/^name must be/, () => T.nameNeeded],
+			[/^title must be/, () => T.titleNeeded],
+			[/^invalid label$/, () => T.labelTooLong],
+			[/^only the owner can do this$/, () => T.ownerOnly],
+			[/^the owner cannot be removed$/, () => T.ownerStays],
+			[/^more than \d+ (files|bytes)$|^413$/, () => T.tooBig],
+			[/^invalid path: (.+)$/, (x) => T.badPath(x[1])],
+			[/^entry page is missing/, () => T.needIndex],
+			[/^a shard holds at most (\d+) open proposals$/, (x) => T.tooManyProposals(Number(x[1]))],
+			[/keeps changing: try again$/, () => T.busy],
+			[/^Failed to fetch$|NetworkError|^Load failed$/, () => T.offline],
+		];
+		for (const [re, say] of known) {
+			const x = re.exec(m);
+			if (x) return { text: say(x), detail: '' };
+		}
+		return { text: T.failed, detail: m };
+	}
+
+	/** Whether a name is the owner's placeholder: the owner who never gave a name. @param {string | null | undefined} name */
+	function unnamed(name) {
+		return !name || name === 'owner';
+	}
+	/** A person's name inside a sentence: "il proprietario" for the owner without one. @param {string | null | undefined} name */
+	const who = (name) => (unnamed(name) ? T.theOwner : /** @type {string} */ (name));
+	/** The same at the start of a line. @param {string | null | undefined} name */
+	const Who = (name) => (unnamed(name) ? T.TheOwner : /** @type {string} */ (name));
 
 	// Routes live in the hash: #/ (mocks), #/m/<id>, #/boards, #/b/<id>, #/team, #/activity.
 	function route() {
@@ -170,6 +235,7 @@
 	addEventListener('hashchange', () => {
 		state.made = null;
 		state.error = '';
+		state.detail = '';
 		state.pending = null;
 		if (/^#i=/.test(location.hash)) start();
 		else render();
@@ -193,7 +259,7 @@
 			try {
 				await join(invite[1]);
 			} catch (e) {
-				state.error = T.inviteError(/** @type {Error} */ (e).message);
+				({ text: state.error, detail: state.detail } = explain(e));
 			}
 		}
 		if (load(KEY)) {
@@ -206,15 +272,34 @@
 		render();
 	}
 
-	// One render per change: the view asks the API for what it shows.
+	// One render per change: the view asks the API for what it shows. A view that is not on screen
+	// yet says it is loading when the answer takes a moment, so a slow network is not a frozen
+	// page; a render after an action keeps the view in place until the new one is ready.
 	let generation = 0;
+	let onScreen = '';
 	async function render() {
 		const mine = ++generation;
 		if (!state.me) {
+			onScreen = '';
 			root.replaceChildren(gate());
 			return;
 		}
 		const { view, id } = route();
+		const where = `${view}/${id}`;
+		const wait =
+			where === onScreen
+				? 0
+				: setTimeout(() => {
+						if (mine !== generation) return;
+						root.replaceChildren(
+							topBar(view),
+							h(
+								'main',
+								{ class: 'main' },
+								h('p', { class: 'loading muted', role: 'status' }, T.loading),
+							),
+						);
+					}, 150);
 		let body;
 		try {
 			if (view === 'm' && id) body = await mockView(id);
@@ -224,16 +309,18 @@
 			else if (view === 'activity') body = await activityView();
 			else body = await listView();
 		} catch (e) {
-			body = banner('error', /** @type {Error} */ (e).message);
+			body = loadError(e, view);
 		}
+		clearTimeout(wait);
 		if (mine !== generation) return;
+		onScreen = where;
 		const pending = state.pending && view === 'm' && id === state.pending.id ? state.pending : null;
 		root.replaceChildren(
 			topBar(view),
 			h(
 				'main',
 				{ class: 'main' },
-				state.error ? banner('error', state.error) : null,
+				state.error ? banner('error', state.error, state.detail) : null,
 				state.notice ? banner('notice', state.notice) : null,
 				state.made ? madeLink(state.made) : null,
 				pending ? pendingPanel(pending) : null,
@@ -244,7 +331,8 @@
 		/** @type {HTMLElement | null} */ (root.querySelector('[data-autofocus]'))?.focus();
 	}
 
-	// Without a key the page has nothing to show but how to get one.
+	// Without a key the page has nothing to show but how to get one. An invite that did not work
+	// says what to do instead, so the general sentence would only repeat it.
 	function gate() {
 		return h(
 			'section',
@@ -254,9 +342,39 @@
 				{ class: 'card' },
 				h('span', { class: 'brand' }, mark(), 'webshard'),
 				h('h1', {}, T.gateTitle),
-				h('p', { class: 'muted' }, T.needInvite),
-				state.error ? banner('error', state.error) : null,
+				state.error
+					? banner('error', state.error, state.detail)
+					: h('p', { class: 'muted' }, T.needInvite),
 			),
+		);
+	}
+
+	// A view that could not load: a shard or a board that is not there says so and leads back to
+	// its list; anything else offers to try again, in place of the view.
+	/** @param {unknown} e @param {string} view */
+	function loadError(e, view) {
+		const status = /** @type {ApiError} */ (e).status;
+		const { text, detail } = explain(e);
+		if ((status === 404 || status === 410) && (view === 'm' || view === 'b')) {
+			return h(
+				'div',
+				{ class: 'empty card failed', role: 'alert' },
+				svg(ALERT),
+				h('p', {}, view === 'b' ? T.boardNotFound : T.shardNotFound),
+				h(
+					'a',
+					{ class: 'button secondary', href: view === 'b' ? '#/boards' : '#/' },
+					view === 'b' ? T.allBoards : T.allShards,
+				),
+			);
+		}
+		return h(
+			'div',
+			{ class: 'empty card failed', role: 'alert' },
+			svg(ALERT),
+			h('p', {}, text === T.failed ? T.loadFailed : text),
+			detail ? h('p', { class: 'muted small detail' }, detail) : null,
+			h('button', { class: 'secondary', type: 'button', onclick: () => render() }, T.retry),
 		);
 	}
 
@@ -282,20 +400,23 @@
 			h(
 				'span',
 				{ class: 'me' },
-				h('span', { class: 'av', 'aria-hidden': 'true' }, me.name.slice(0, 1).toUpperCase()),
-				h('span', { class: 'who' }, me.name),
-				h('span', { class: 'chip' }, me.role === 'owner' ? T.owner : T.member),
+				h('span', { class: 'av', 'aria-hidden': 'true' }, Who(me.name).slice(0, 1).toUpperCase()),
+				h('span', { class: 'who' }, Who(me.name)),
+				// The owner without a name already reads "Il proprietario": the role would repeat it.
+				unnamed(me.name)
+					? null
+					: h('span', { class: 'chip' }, me.role === 'owner' ? T.owner : T.member),
 			),
 		);
 	}
 
-	/** @param {'error' | 'notice'} kind @param {string} text */
-	function banner(kind, text) {
+	/** @param {'error' | 'notice'} kind @param {string} text @param {string} [detail] */
+	function banner(kind, text, detail) {
 		return h(
-			'p',
+			'div',
 			{ class: `banner ${kind}`, role: kind === 'error' ? 'alert' : 'status' },
 			svg(kind === 'error' ? ALERT : CHECK),
-			h('span', {}, text),
+			h('span', {}, text, detail ? h('small', { class: 'detail' }, T.detailOf(detail)) : null),
 		);
 	}
 
@@ -480,6 +601,40 @@
 		return { name, where: label };
 	}
 
+	// A board names a frame as the server does for whoever opens the board: the last part of the
+	// label without its extension, and the page when it is not the entry. The label is a local
+	// path, so the folders above never show.
+	/** @param {Mock} m @param {string | null} page */
+	function frameName(m, page) {
+		const parts = m.label.trim().split(/[\\/]/).filter(Boolean);
+		let last = parts.pop() ?? '';
+		if (/^index\.html?$/i.test(last) && parts.length > 0) last = parts.pop() ?? last;
+		const name = last.replace(/\.html?$/i, '') || m.id;
+		if (!page || page === m.entry) return name;
+		const base = (page.split('/').pop() ?? page).replace(/\.html?$/i, '');
+		return base === 'index' ? name : `${name} · ${base}`;
+	}
+
+	/** A file path as it goes in a link. @param {string} path */
+	const pathHref = (path) => path.split('/').map(encodeURIComponent).join('/');
+
+	// Where each thread of a shard opens: its page on the review page, at the version or the
+	// proposal it was written on, with the thread open (`#c=`), as the review page links them.
+	/** @param {Mock} m @param {Comment[]} comments @returns {Map<number, string>} */
+	function threadLinks(m, comments) {
+		/** @type {Map<number, string>} */
+		const links = new Map();
+		for (const c of comments) {
+			if (c.number === null || c.parentId !== null) continue;
+			const p = c.proposal === null ? null : m.proposals?.find((x) => x.n === c.proposal);
+			const at = p
+				? `${p.url}${p.files.includes(c.page) ? pathHref(c.page) : ''}`
+				: `${m.url}@${c.version}/${pathHref(c.page)}`;
+			links.set(c.number, `${at}#c=${c.id}`);
+		}
+		return links;
+	}
+
 	// Dates as people say them: the time today, "yesterday", the day; "in 3 days" for what is ahead.
 	const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 	/** @param {Date} d */
@@ -632,13 +787,14 @@
 						{ class: 'mrow headrow', role: 'row' },
 						h('span', { role: 'columnheader' }, T.mock),
 						h('span', { role: 'columnheader' }, T.version),
-						h('span', { role: 'columnheader' }, T.openThreads),
+						h('span', { role: 'columnheader' }, T.commentsAndProposals),
 						h('span', { role: 'columnheader' }, T.expires),
 						h('span', { role: 'columnheader' }, T.updated),
 					),
 					...slice.map((m) => {
 						const { name, where } = naming(m);
 						const proposals = m.openProposals ?? 0;
+						const conflicts = (m.proposals ?? []).filter((p) => p.state === 'conflict').length;
 						return h(
 							'a',
 							{
@@ -662,10 +818,17 @@
 									m.open > 0
 										? h('span', { class: 'count' }, String(m.open))
 										: h('span', { class: 'muted' }, '0'),
-									h('span', { class: 'only-narrow muted' }, ` ${T.openThreads.toLowerCase()}`),
+									h('span', { class: 'only-narrow muted' }, ` ${T.openComments(m.open)}`),
 								),
 								proposals > 0
 									? h('span', { class: 'chip accent' }, T.proposalsCount(proposals))
+									: null,
+								conflicts > 0
+									? h(
+											'span',
+											{ class: 'chip warn', title: T.conflictsTitle(conflicts) },
+											T.conflictMark,
+										)
 									: null,
 							),
 							h(
@@ -737,15 +900,17 @@
 	// changed (settings, guests, a new version). One column on a narrow screen.
 	/** @param {string} id */
 	async function mockView(id) {
-		const [m, { reviewers }, { activity }, { boards }] = await Promise.all([
+		const [m, { reviewers }, { activity }, { boards }, { comments }] = await Promise.all([
 			/** @type {Promise<Mock>} */ (api('GET', `/mocks/${id}`)),
 			/** @type {Promise<{ reviewers: Person[] }>} */ (api('GET', `/mocks/${id}/reviewers`)),
 			/** @type {Promise<{ activity: Activity[] }>} */ (
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
 			/** @type {Promise<{ boards: Board[] }>} */ (api('GET', '/boards')),
+			/** @type {Promise<{ comments: Comment[] }>} */ (api('GET', `/mocks/${id}/comments`)),
 		]);
-		loaded.set(id, m.version);
+		loaded.set(id, { version: m.version, files: m.files, entry: m.entry });
+		const threads = threadLinks(m, comments);
 		const showing = boards.filter((b) => b.frames.some((f) => f.shard === id));
 		const { name, where } = naming(m);
 		const label = /** @type {HTMLInputElement} */ (
@@ -862,7 +1027,7 @@
 												{},
 												[
 													ago(v.createdAt),
-													v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by) : v.by,
+													v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by) : who(v.by),
 													T.fileCount(v.files.length),
 												]
 													.filter(Boolean)
@@ -886,12 +1051,12 @@
 								),
 						),
 					),
-					proposalsCard(id, m),
+					proposalsCard(id, m, threads),
 					h(
 						'div',
 						{ class: 'card log' },
 						h('h2', {}, T.activity),
-						activityList(activity, false, {}),
+						activityList(activity, false, {}, threads),
 					),
 				),
 				h(
@@ -1009,21 +1174,7 @@
 													`${ago(r.created_at)}${r.revoked_at ? ` · ${T.revoked}` : ''}`,
 												),
 											),
-											r.revoked_at
-												? null
-												: h(
-														'button',
-														{
-															class: 'secondary',
-															type: 'button',
-															onclick: () =>
-																run(
-																	async () =>
-																		void (await api('DELETE', `/mocks/${id}/reviewers/${r.id}`)),
-																),
-														},
-														T.revoke,
-													),
+											r.revoked_at ? null : guestActions(id, r),
 										),
 									),
 								)
@@ -1035,11 +1186,56 @@
 		);
 	}
 
+	// Revoking a guest's personal link cannot be undone: it asks in the row, as removing a member
+	// does, with Cancel focused so Enter does not revoke.
+	/** @param {string} id @param {Person} r */
+	function guestActions(id, r) {
+		const actions = h('span', { class: 'actions' });
+		const button = () => {
+			const b = h('button', { class: 'secondary', type: 'button', onclick: ask }, T.revoke);
+			actions.replaceChildren(b);
+			return b;
+		};
+		const ask = () => {
+			const cancel = h(
+				'button',
+				{ class: 'secondary', type: 'button', onclick: () => button().focus() },
+				T.cancel,
+			);
+			actions.replaceChildren(
+				h(
+					'span',
+					{ class: 'confirm', role: 'alert' },
+					h('b', {}, T.revokeQuestion(r.name)),
+					' ',
+					h('span', { class: 'muted' }, T.revokeConsequence),
+				),
+				cancel,
+				h(
+					'button',
+					{
+						class: 'danger',
+						type: 'button',
+						onclick: () =>
+							run(async () => {
+								await api('DELETE', `/mocks/${id}/reviewers/${r.id}`);
+								state.notice = T.revokedLink(r.name);
+							}),
+					},
+					T.revoke,
+				),
+			);
+			cancel.focus();
+		};
+		button();
+		return actions;
+	}
+
 	// The proposals of a mock: the open ones to decide on, the decided ones quieter below. A proposal
-	// in conflict cannot be accepted until whoever made it updates it, so its Accept says why.
+	// in conflict cannot be accepted until whoever made it updates it, so it says so in the row.
 	const DECIDED = 5;
-	/** @param {string} id @param {Mock} m */
-	function proposalsCard(id, m) {
+	/** @param {string} id @param {Mock} m @param {Map<number, string>} threads */
+	function proposalsCard(id, m, threads) {
 		const all = (m.proposals ?? []).slice().sort((a, b) => b.n - a.n);
 		const waiting = all.filter((p) => p.state === 'open' || p.state === 'conflict');
 		const decided = all
@@ -1069,15 +1265,15 @@
 			{ class: 'card proposals' },
 			h('h2', {}, T.proposals),
 			waiting.length > 0
-				? h('ul', { class: 'rows' }, ...waiting.map((p) => proposalRow(id, m.version, p)))
+				? h('ul', { class: 'rows' }, ...waiting.map((p) => proposalRow(id, m.version, p, threads)))
 				: h('p', { class: 'muted' }, all.length > 0 ? T.noOpenProposals : T.noProposals),
 			decided.length > 0 ? h('h3', {}, T.decided) : null,
 			decided.length > 0 ? past : null,
 		);
 	}
 
-	/** @param {string} id @param {number} latest @param {Proposal} p */
-	function proposalRow(id, latest, p) {
+	/** @param {string} id @param {number} latest @param {Proposal} p @param {Map<number, string>} threads */
+	function proposalRow(id, latest, p, threads) {
 		const conflict = p.state === 'conflict';
 		const actions = h('span', { class: 'actions' });
 		const buttons = () => {
@@ -1098,16 +1294,17 @@
 				h(
 					'button',
 					{
+						class: 'primary',
 						type: 'button',
 						disabled: conflict,
-						title: conflict ? T.acceptBlocked(latest) : undefined,
+						title: conflict ? T.conflictSentence(latest, p.by) : undefined,
 						onclick: () =>
 							run(async () => {
 								try {
 									const r = await api('POST', `/mocks/${id}/proposals/${p.n}/accept`);
 									state.notice = T.accepted(p.n, r.version.n);
 								} catch (e) {
-									throw decideError(/** @type {ApiError} */ (e), p.n, latest);
+									throw decideError(/** @type {ApiError} */ (e), p, latest);
 								}
 							}),
 					},
@@ -1142,7 +1339,7 @@
 						});
 						state.notice = T.discarded(p.n);
 					} catch (e) {
-						throw decideError(/** @type {ApiError} */ (e), p.n, latest);
+						throw decideError(/** @type {ApiError} */ (e), p, latest);
 					}
 				});
 			actions.replaceChildren(
@@ -1173,17 +1370,15 @@
 				h(
 					'p',
 					{ class: 'muted' },
-					[p.by, ago(p.updatedAt), p.resolves.length > 0 ? T.resolvesThreads(p.resolves) : '']
-						.filter(Boolean)
-						.join(' · '),
+					`${who(p.by)} · ${ago(p.updatedAt)}`,
+					...(p.resolves.length > 0 ? [' · ', ...answers(p.resolves, threads)] : []),
 				),
 				conflict
 					? h(
 							'p',
 							{ class: 'conflicts' },
-							T.conflictOn(latest),
-							' ',
-							...p.conflicts.flatMap((c, i) => [i > 0 ? ', ' : '', h('code', {}, c)]),
+							T.conflictSentence(latest, p.by),
+							p.conflicts.length > 0 ? ` ${T.conflictPages(p.conflicts)}` : '',
 						)
 					: null,
 			),
@@ -1208,11 +1403,11 @@
 						'span',
 						{},
 						accepted
-							? T.acceptedAs(p.acceptedAs ?? 0, p.decidedBy ?? '')
-							: T.discardedBy(p.decidedBy ?? ''),
+							? T.acceptedAs(p.acceptedAs ?? 0, p.decidedBy ?? null)
+							: T.discardedBy(p.decidedBy ?? null),
 					),
 				),
-				p.message ? h('p', { class: 'muted' }, `${p.by}: ${p.message}`) : null,
+				p.message ? h('p', { class: 'muted' }, `${Who(p.by)}: ${p.message}`) : null,
 				!accepted && p.reason ? h('p', { class: 'muted' }, T.because(p.reason)) : null,
 			),
 			h('span', { class: 'time muted' }, p.decidedAt ? ago(p.decidedAt) : ''),
@@ -1220,11 +1415,30 @@
 	}
 
 	// A refused decision in words: someone else decided first, or the proposal is in conflict.
-	/** @param {ApiError} e @param {number} n @param {number} latest */
-	function decideError(e, n, latest) {
+	/** @param {ApiError} e @param {Proposal} p @param {number} latest */
+	function decideError(e, p, latest) {
 		if (e.status !== 409) return e;
-		if (e.body?.state === 'conflict') return new Error(T.acceptBlocked(e.body.latest ?? latest));
-		return new Error(T.alreadyDecided(n));
+		if (e.body?.state === 'conflict') {
+			return said(T.conflictSentence(Number(e.body.latest ?? latest), p.by));
+		}
+		return said(T.alreadyDecided(p.n));
+	}
+
+	// The threads a proposal answers, each a link to the thread open on the review page when the
+	// shard still lists it.
+	/** @param {number[]} numbers @param {Map<number, string>} threads */
+	function answers(numbers, threads) {
+		return [
+			`${T.answers} `,
+			...numbers.flatMap((n, i) => {
+				const href = threads.get(n);
+				const label = `#${n}`;
+				return [
+					i > 0 ? ', ' : '',
+					href ? h('a', { href, target: '_blank', rel: 'noopener' }, label) : label,
+				];
+			}),
+		];
 	}
 
 	/** A row of settings: what it is, what it does, and its control. @param {string} label @param {Node} control @param {string} [help] */
@@ -1353,7 +1567,7 @@
 			h(
 				'span',
 				{ class: 'bby', role: 'cell' },
-				h('span', { class: 'who' }, b.by),
+				h('span', { class: 'who' }, Who(b.by)),
 				h('span', { class: 'muted' }, ago(b.createdAt)),
 			),
 			h(
@@ -1383,7 +1597,8 @@
 
 	// One board: on the left its link, what it shows and what happened to it, on the right what
 	// can be changed here. The layout itself is read only: it is composed by the CLI, the MCP
-	// server or the API, which place the frames, and the page says so.
+	// server or the API, which place the frames, and the page says so. Each frame leads to its
+	// shard here and opens what it shows.
 	/** @param {string} id */
 	async function boardView(id) {
 		const [b, { mocks }, { activity }] = await Promise.all([
@@ -1393,7 +1608,7 @@
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
 		]);
-		const names = new Map(mocks.map((m) => [m.id, naming(m).name]));
+		const shards = new Map(mocks.map((m) => [m.id, m]));
 		const title = /** @type {HTMLInputElement} */ (
 			h('input', {
 				value: b.title,
@@ -1424,10 +1639,25 @@
 		);
 		/** @param {Board['notes'][number]} n */
 		const note = (n) =>
-			h('p', { class: 'note' }, n.text, n.by ? h('span', { class: 'muted' }, ` · ${n.by}`) : null);
+			h(
+				'p',
+				{ class: 'note' },
+				n.text,
+				n.by ? h('span', { class: 'muted' }, ` · ${who(n.by)}`) : null,
+			);
 		/** @param {BoardFrame} f */
 		const frameRow = (f) => {
-			const name = names.get(f.shard);
+			const m = shards.get(f.shard);
+			const p = m && f.proposal !== null ? m.proposals?.find((x) => x.n === f.proposal) : null;
+			const page = f.page ? pathHref(f.page) : '';
+			// What the frame shows, on its own: the proposal, the pinned version or the latest.
+			const href = !m
+				? null
+				: p
+					? `${p.url}${f.page && p.files.includes(f.page) ? page : ''}`
+					: f.version !== null
+						? `${m.url}@${f.version}/${page}`
+						: `${m.url}${page}`;
 			return h(
 				'li',
 				{},
@@ -1437,16 +1667,14 @@
 					h(
 						'span',
 						{ class: 'line' },
-						name
-							? h('a', { href: `#/m/${f.shard}` }, h('b', {}, name))
-							: h('b', { class: 'muted' }, T.goneShard),
-						f.title ? h('span', { class: 'muted' }, f.title) : null,
+						m
+							? h('a', { href: `#/m/${f.shard}` }, h('b', {}, f.title ?? frameName(m, f.page)))
+							: h('b', { class: 'muted' }, f.title ?? T.goneShard),
 					),
 					h(
 						'p',
 						{ class: 'muted' },
 						[
-							f.page ?? T.entryPage,
 							f.proposal !== null
 								? T.proposalOf(f.proposal)
 								: f.version !== null
@@ -1457,6 +1685,20 @@
 					),
 					...b.notes.filter((n) => n.near === f.id).map(note),
 				),
+				href
+					? h(
+							'a',
+							{
+								class: 'button secondary icon',
+								href,
+								target: '_blank',
+								rel: 'noopener',
+								title: T.openFrame,
+								'aria-label': T.openFrame,
+							},
+							svg(OUT),
+						)
+					: null,
 			);
 		};
 		const loose = b.notes.filter((n) => n.near === null);
@@ -1527,7 +1769,7 @@
 						loose.length > 0
 							? h('div', { class: 'bsection' }, h('h3', {}, T.notes), ...loose.map(note))
 							: null,
-						h('p', { class: 'muted help' }, ...withCode(T.layoutHelp)),
+						h('p', { class: 'muted help' }, T.layoutHelp),
 					),
 					h(
 						'div',
@@ -1705,14 +1947,18 @@
 						h(
 							'li',
 							{},
-							h('span', { class: 'av', 'aria-hidden': 'true' }, m.name.slice(0, 1).toUpperCase()),
+							h(
+								'span',
+								{ class: 'av', 'aria-hidden': 'true' },
+								Who(m.name).slice(0, 1).toUpperCase(),
+							),
 							h(
 								'div',
 								{ class: 'grow' },
 								h(
 									'span',
 									{ class: 'line' },
-									h('b', {}, m.name),
+									h('b', {}, Who(m.name)),
 									h('span', { class: 'chip' }, m.role === 'owner' ? T.owner : T.member),
 								),
 								h(
@@ -1821,7 +2067,7 @@
 						list.replaceWith(activityList(older, true, names));
 						if (next.length < 50) more.remove();
 					} catch (e) {
-						state.error = /** @type {Error} */ (e).message;
+						({ text: state.error, detail: state.detail } = explain(e));
 						render();
 					}
 				},
@@ -1837,8 +2083,12 @@
 		);
 	}
 
-	/** @param {Activity[]} entries @param {boolean} withMock @param {Record<string, string>} names */
-	function activityList(entries, withMock, names) {
+	/**
+	 * @param {Activity[]} entries @param {boolean} withMock @param {Record<string, string>} names
+	 * @param {Map<number, string>} [threads] where each thread of the shard opens, to link the
+	 *   entries about one
+	 */
+	function activityList(entries, withMock, names, threads) {
 		if (entries.length === 0) return h('p', { class: 'muted' }, T.noActivity);
 		const wrap = h('div', { class: 'days' });
 		let day = '';
@@ -1867,9 +2117,9 @@
 					h(
 						'span',
 						{ class: 'grow' },
-						h('b', {}, a.actor === 'owner' ? T.owner : a.actor),
+						h('b', {}, Who(a.actor)),
 						' ',
-						T.action(a.action, a.detail ?? {}),
+						threadLink(a, threads),
 						withMock && a.mock_id
 							? h(
 									'span',
@@ -1891,6 +2141,15 @@
 			);
 		}
 		return wrap;
+	}
+
+	// An entry about a thread links to it when the shard still lists it.
+	/** @param {Activity} a @param {Map<number, string>} [threads] */
+	function threadLink(a, threads) {
+		const text = T.action(a.action, a.detail ?? {});
+		const n = a.action === 'comment.reply' ? Number(a.detail?.thread) : NaN;
+		const href = threads?.get(n);
+		return href ? h('a', { href, target: '_blank', rel: 'noopener' }, text) : text;
 	}
 
 	// Publishing. A folder is taken whole and needs an index.html; a single HTML file becomes the
@@ -1935,7 +2194,8 @@
 
 	// Files dropped on the list make a new mock at once. Dropped on a mock they wait for a choice:
 	// publish (the link changes for everyone) or propose (the team decides), both from the version
-	// the page showed.
+	// the page showed. On a mock the drop changes only what it brings: the pages not dropped stay
+	// as the latest version has them (`inherit`), so one page fixed is not every other page gone.
 	/** @param {string | null} id @param {{ path: string, file: File }[]} picked */
 	function publish(id, picked) {
 		run(async () => {
@@ -1943,29 +2203,58 @@
 			// A folder arrives with its own name in front of every path: the mock starts inside it.
 			const tops = new Set(picked.map((p) => p.path.split('/')[0]));
 			const nested = tops.size === 1 && picked.every((p) => p.path.includes('/'));
-			let entries = picked.map((p) => ({
-				path: nested ? p.path.split('/').slice(1).join('/') : p.path,
-				file: p.file,
-			}));
-			entries = entries.filter((e) => !e.path.split('/').some((s) => s.startsWith('.')));
-			const pages = entries.filter((e) => /\.html?$/i.test(e.path));
-			if (!entries.some((e) => e.path === 'index.html')) {
-				if (pages.length !== 1) throw new Error(T.needIndex);
-				pages[0].path = pages[0].path.replace(/[^/]+$/, 'index.html');
-			}
+			/** @param {boolean} strip */
+			const entriesOf = (strip) =>
+				picked
+					.map((p) => ({
+						path: strip ? p.path.split('/').slice(1).join('/') : p.path,
+						file: p.file,
+					}))
+					.filter((e) => !e.path.split('/').some((s) => s.startsWith('.')));
+			const html = (/** @type {{ path: string }} */ e) => /\.html?$/i.test(e.path);
 			if (id) {
+				const shown = loaded.get(id);
+				const has = new Set(shown?.files ?? []);
+				/** @param {{ path: string }[]} list */
+				const matches = (list) => list.filter((e) => has.has(e.path)).length;
+				// A folder dropped on a shard is its root, or a folder of it when its own name
+				// makes the paths match more of the shard's files.
+				let entries = entriesOf(nested);
+				if (nested && matches(entriesOf(false)) > matches(entries)) entries = entriesOf(false);
+				const pages = entries.filter(html);
+				const shardPages = [...has].filter((path) => /\.html?$/i.test(path));
+				// One new page on a shard of one page replaces it, as a single page names the
+				// entry of a new shard; on a shard of several pages it is a page more.
+				if (
+					shown &&
+					entries.length > 0 &&
+					pages.length === 1 &&
+					!has.has(pages[0].path) &&
+					shardPages.length === 1
+				) {
+					pages[0].path = shown.entry;
+				}
+				if (entries.length === 0) throw said(T.nothingToSend);
 				state.pending = {
 					id,
 					entries,
-					base: loaded.get(id) ?? null,
+					base: shown?.version ?? null,
+					entry: shown?.entry ?? 'index.html',
 					message: '',
 					step: 'choose',
 					sending: false,
 					since: [],
 					latest: 0,
 					conflicts: [],
+					author: null,
 				};
 				return;
+			}
+			const entries = entriesOf(nested);
+			const pages = entries.filter(html);
+			if (!entries.some((e) => e.path === 'index.html')) {
+				if (pages.length !== 1) throw said(T.needIndex);
+				pages[0].path = pages[0].path.replace(/[^/]+$/, 'index.html');
 			}
 			const form = formOf(entries);
 			// A new mock is named after what was dropped, as the CLI names it after the local path.
@@ -1992,6 +2281,8 @@
 	function send(p, kind, force = false) {
 		run(async () => {
 			const form = formOf(p.entries);
+			form.append('inherit', '1');
+			form.append('entry', p.entry);
 			if (p.base !== null) form.append('base', String(p.base));
 			if (p.message.trim()) form.append('message', p.message.trim());
 			if (force) form.append('force', '1');
@@ -2020,6 +2311,12 @@
 					p.step = 'conflict';
 					p.conflicts = body.conflicts.map(String);
 					p.latest = Number(body.latest);
+					// Whoever wrote the lines that clash: the author of a version accepted from a
+					// proposal is who proposed it.
+					const top = Array.isArray(body.since)
+						? body.since.find((/** @type {any} */ v) => v.n === p.latest)
+						: null;
+					p.author = top ? (top.proposedBy ?? top.by ?? null) : null;
 				} else throw e;
 			}
 		});
@@ -2037,7 +2334,12 @@
 			render();
 		};
 		const names = p.entries.map((e) => e.path).sort();
-		const shown = names.slice(0, 4).join(', ');
+		// A file the shard does not have yet says so: the others replace the ones they name.
+		const has = new Set(loaded.get(p.id)?.files ?? []);
+		const shown = names
+			.slice(0, 4)
+			.map((n) => (has.size > 0 && !has.has(n) ? `${n} (${T.newFile})` : n))
+			.join(', ');
 		const files = h(
 			'p',
 			{ class: 'muted files' },
@@ -2060,6 +2362,7 @@
 			body = [
 				h('div', { class: 'row' }, message),
 				h('p', { class: 'muted' }, T.choiceHelp),
+				h('p', { class: 'muted' }, T.keepOthers),
 				h(
 					'div',
 					{ class: 'actions' },
@@ -2102,15 +2405,17 @@
 				),
 			];
 		} else {
+			// A member who works only in the browser cannot merge two versions here: the panel
+			// says who can, and on which pages.
 			body = [
+				h('p', {}, T.conflictAsk(p.latest, p.author)),
 				h(
 					'p',
-					{},
-					T.conflictWith(p.latest),
+					{ class: 'muted' },
+					T.conflictPagesLabel(p.conflicts.length),
 					' ',
-					...p.conflicts.flatMap((c, i) => [i > 0 ? ', ' : '', h('code', {}, c)]),
+					...p.conflicts.flatMap((c, i) => [i > 0 ? ', ' : '', h('b', {}, c)]),
 				),
-				h('p', { class: 'muted' }, T.conflictHelp),
 				h(
 					'div',
 					{ class: 'actions' },
@@ -2136,11 +2441,7 @@
 			h(
 				'div',
 				{ class: 'grow' },
-				h(
-					'span',
-					{},
-					v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by ?? undefined) : (v.by ?? ''),
-				),
+				h('span', {}, v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by) : who(v.by)),
 				v.message ? h('p', { class: 'muted' }, v.message) : null,
 			),
 		);
@@ -2190,6 +2491,10 @@
 	start();
 
 	function IT() {
+		/** Who did something, after "da": "dal proprietario" for the owner without a name. @param {string | null | undefined} by */
+		const da = (by) => (unnamed(by) ? 'dal proprietario' : `da ${by}`);
+		/** @param {number} n */
+		const frames = (n) => (n === 1 ? '1 riquadro' : `${n} riquadri`);
 		return {
 			mocks: 'Shard',
 			mock: 'Shard',
@@ -2197,23 +2502,26 @@
 			activity: 'Attività',
 			version: 'Versione',
 			versions: 'Versioni',
-			openThreads: 'Thread aperti',
+			commentsAndProposals: 'Commenti e proposte',
+			openComments: (/** @type {number} */ n) => (n === 1 ? 'commento aperto' : 'commenti aperti'),
+			conflictMark: 'in conflitto',
+			conflictsTitle: (/** @type {number} */ n) =>
+				n === 1 ? '1 proposta in conflitto' : `${n} proposte in conflitto`,
 			expires: 'Scadenza',
 			updated: 'Aggiornato',
 			removed: 'Rimosso',
 			expired: 'Scaduto',
-			live: 'Pubblico',
+			live: 'Attivo',
 			gateTitle: 'Pagina di gestione',
 			noMocks: 'Ancora nessuno shard. Trascina qui un file HTML o una cartella per pubblicarlo.',
 			noMatch: 'Nessuno shard corrisponde.',
 			needInvite:
-				"Per entrare serve un invito: chiedi all'owner un link (shard team add) e aprilo qui.",
-			inviteError: (/** @type {string} */ m) => `Invito non accettato (${m}).`,
+				'Per entrare serve un invito: chiedine uno al proprietario del team e aprilo in questo browser.',
 			signedOut: 'La chiave di questo browser non vale più: serve un nuovo invito.',
 			search: 'Cerca per nome o percorso',
 			filter: 'Quali shard',
-			filterLive: 'Pubblici',
-			filterOpen: 'Con thread aperti',
+			filterLive: 'Attivi',
+			filterOpen: 'Con commenti aperti',
 			filterProposals: 'Con proposte aperte',
 			filterAll: 'Tutti',
 			mocksSub: (
@@ -2221,7 +2529,7 @@
 				/** @type {number} */ open,
 				/** @type {number} */ proposals,
 			) =>
-				`${live === 1 ? '1 pubblico' : `${live} pubblici`}, ${open === 1 ? '1 con thread aperti' : `${open} con thread aperti`}${proposals > 0 ? `, ${proposals} con proposte aperte` : ''}`,
+				`${live === 1 ? '1 attivo' : `${live} attivi`}, ${open} con commenti aperti${proposals > 0 ? `, ${proposals} con proposte aperte` : ''}`,
 			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
 				`${a}–${b} di ${n}`,
 			previous: 'Pagina precedente',
@@ -2229,11 +2537,11 @@
 			link: 'Link',
 			name: 'Nome',
 			threadsOpen: (/** @type {number} */ n) =>
-				n === 1 ? '1 thread aperto' : `${n} thread aperti`,
-			openVersion: (/** @type {number} */ n) => `Apri la versione ${n}`,
+				n === 1 ? '1 commento aperto' : `${n} commenti aperti`,
+			openVersion: (/** @type {number} */ n) => `Apri la v${n}`,
 			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} file`),
-			versionFromProposal: (/** @type {number} */ p, /** @type {string | undefined} */ by) =>
-				by ? `dalla proposta ${p}, accettata da ${by}` : `dalla proposta ${p}`,
+			versionFromProposal: (/** @type {number} */ p, /** @type {string | null | undefined} */ by) =>
+				`dalla proposta ${p}, accettata ${da(by)}`,
 			proposals: 'Proposte',
 			proposal: (/** @type {number} */ n) => `Proposta ${n}`,
 			proposalsCount: (/** @type {number} */ n) => (n === 1 ? '1 proposta' : `${n} proposte`),
@@ -2246,56 +2554,56 @@
 			showAll: (/** @type {number} */ n) => `Mostra tutte (${n})`,
 			fromVersion: (/** @type {number} */ n) => `dalla v${n}`,
 			inConflict: 'In conflitto',
-			conflictOn: (/** @type {number} */ v) => `In conflitto con la v${v} su`,
-			resolvesThreads: (/** @type {number[]} */ t) => `risolve ${t.map((n) => `#${n}`).join(', ')}`,
+			conflictSentence: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				`In conflitto con la v${v}: ${by === null ? "chi l'ha proposta" : unnamed(by) ? 'il proprietario' : by} deve aggiornarla prima che si possa accettare.`,
+			conflictPages: (/** @type {string[]} */ pages) =>
+				`${pages.length === 1 ? 'Pagina' : 'Pagine'}: ${pages.join(', ')}.`,
+			answers: 'risponde a',
 			openProposal: (/** @type {number} */ n) => `Apri la proposta ${n}`,
 			accept: 'Accetta',
 			discard: 'Scarta',
-			acceptBlocked: (/** @type {number} */ v) =>
-				`Non si può accettare: è in conflitto con la v${v}, e chi l'ha proposta deve aggiornarla.`,
 			discardQuestion: (/** @type {number} */ n) => `Scartare la proposta ${n}?`,
 			reasonPlaceholder: 'Motivo, facoltativo',
 			accepted: (/** @type {number} */ p, /** @type {number} */ v) =>
-				`Proposta ${p} pubblicata come versione ${v}.`,
+				`Proposta ${p} pubblicata come v${v}.`,
 			discarded: (/** @type {number} */ p) => `Proposta ${p} scartata.`,
 			alreadyDecided: (/** @type {number} */ p) =>
 				`Qualcun altro ha già deciso sulla proposta ${p}.`,
-			acceptedAs: (/** @type {number} */ v, /** @type {string} */ by) =>
-				`accettata come v${v} da ${by}`,
-			discardedBy: (/** @type {string} */ by) => `scartata da ${by}`,
+			acceptedAs: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				`accettata come v${v} ${da(by)}`,
+			discardedBy: (/** @type {string | null} */ by) => `scartata ${da(by)}`,
 			because: (/** @type {string} */ r) => `Motivo: ${r}`,
 			boards: 'Board',
 			board: 'Board',
-			boardLive: 'Pubblica',
+			boardLive: 'Attiva',
 			boardRemoved: 'Rimossa',
 			boardExpired: 'Scaduta',
 			boardsSub: (/** @type {number} */ live, /** @type {number} */ off) =>
-				`${live === 1 ? '1 pubblica' : `${live} pubbliche`}${off === 0 ? '' : off === 1 ? ', 1 rimossa o scaduta' : `, ${off} rimosse o scadute`}`,
+				`${live === 1 ? '1 attiva' : `${live} attive`}${off === 0 ? '' : off === 1 ? ', 1 rimossa o scaduta' : `, ${off} rimosse o scadute`}`,
 			boardSearch: 'Cerca per titolo',
 			boardFilter: 'Quali board',
-			boardFilterLive: 'Pubbliche',
+			boardFilterLive: 'Attive',
 			boardFilterAll: 'Tutte',
 			noBoards:
-				'Ancora nessuna board: se ne compone una da terminale con `shard board add`, o dal server MCP.',
+				'Ancora nessuna board: se ne compone una con Claude, o dal terminale con `shard board new`.',
 			noBoardMatch: 'Nessuna board corrisponde.',
 			frames: 'Riquadri',
 			sections: 'Sezioni',
 			composedBy: 'Composta da',
 			actions: 'Azioni',
 			openBoard: 'Apri la board',
-			frameCount: (/** @type {number} */ n) => (n === 1 ? '1 riquadro' : `${n} riquadri`),
+			openFrame: 'Apri quello che mostra il riquadro',
+			frameCount: frames,
 			sectionCount: (/** @type {number} */ n) => (n === 1 ? '1 sezione' : `${n} sezioni`),
-			composedByOn: (/** @type {string} */ who, /** @type {string} */ when) =>
-				`composta da ${who}, ${when}`,
+			composedByOn: (/** @type {string} */ by, /** @type {string} */ when) =>
+				`composta ${da(by)}, ${when}`,
 			boardUpdated: (/** @type {string} */ when) => `aggiornata ${when}`,
 			sectionN: (/** @type {number} */ n) => `Sezione ${n}`,
-			entryPage: 'pagina iniziale',
 			latestVersion: 'ultima versione',
 			proposalOf: (/** @type {number} */ n) => `proposta ${n}`,
 			goneShard: 'Shard eliminato',
 			notes: 'Note',
-			layoutHelp:
-				'La disposizione si cambia da terminale (`shard board add`, `shard board push`), dal server MCP o con le API, non da questa pagina.',
+			layoutHelp: 'La disposizione la decide chi compone la board, con Claude o dal terminale.',
 			title: 'Titolo',
 			boardRemoveHelp:
 				'Il link della board smette di funzionare, gli shard restano; si può ripristinare.',
@@ -2317,8 +2625,8 @@
 			since: (/** @type {string} */ d) => `dal ${d}`,
 			activitySub: 'Chi ha fatto cosa, dal più recente.',
 			today: 'Oggi',
-			copy: 'Copia',
-			copied: 'Copiato',
+			copy: 'Copia link',
+			copied: 'Link copiato',
 			copyFailed: 'Copia non riuscita',
 			openIt: 'Apri',
 			save: 'Salva',
@@ -2337,12 +2645,18 @@
 			guestLink: (/** @type {string} */ n) => `Link personale di ${n}`,
 			revoked: 'revocato',
 			revoke: 'Revoca',
+			revokeQuestion: (/** @type {string} */ n) => `Revocare il link di ${n}?`,
+			revokeConsequence: 'Non potrà più scrivere; i commenti restano.',
+			revokedLink: (/** @type {string} */ n) => `Link di ${n} revocato.`,
 			memberName: 'Nome del membro',
 			addMember: 'Aggiungi',
 			addDevice: 'Aggiungi un mio dispositivo',
 			deviceLink: 'Invito monouso per un tuo dispositivo',
-			memberLink: (/** @type {string} */ n) => `Invito monouso per ${n}`,
-			owner: 'owner',
+			memberLink: (/** @type {string} */ n) =>
+				`Invito monouso per ${unnamed(n) ? 'il proprietario' : n}`,
+			owner: 'proprietario',
+			theOwner: 'il proprietario',
+			TheOwner: 'Il proprietario',
 			member: 'membro',
 			devices: (/** @type {number} */ n) => (n === 1 ? '1 dispositivo' : `${n} dispositivi`),
 			newInvite: 'Nuovo invito',
@@ -2351,18 +2665,56 @@
 			removeConsequence: 'Le sue chiavi smettono di funzionare, i commenti restano.',
 			more: 'Carica altre',
 			noActivity: 'Ancora niente.',
+			loading: 'Caricamento…',
+			retry: 'Riprova',
+			loadFailed: 'Non è stato possibile caricare questa pagina: riprova.',
+			shardNotFound: "Questo shard non c'è: è stato eliminato, o il link è sbagliato.",
+			boardNotFound: "Questa board non c'è: è stata eliminata, o il link è sbagliato.",
+			allShards: 'Tutti gli shard',
+			allBoards: 'Tutte le board',
+			failed: 'Non è andato a buon fine: riprova.',
+			detailOf: (/** @type {string} */ d) => `Dettaglio: ${d}`,
+			inviteUsed:
+				'Questo invito è già stato usato o è scaduto: chiedine uno nuovo a chi ti ha invitato.',
+			tooMany: 'Troppe modifiche in poco tempo: riprova fra un minuto.',
+			tooManyComments: 'Questo shard ha raggiunto il numero massimo di commenti.',
+			markers: (/** @type {string} */ path) =>
+				`${path} contiene ancora i segni di un conflitto: va sistemato prima di inviarlo.`,
+			behindError: (/** @type {number} */ v) =>
+				`Nel frattempo è uscita la v${v}: ricarica la pagina e riprova.`,
+			notFound: "Non c'è più: forse è stato rimosso nel frattempo.",
+			boardGone: 'La board è stata rimossa: ripristinala prima di cambiarla.',
+			boardChanged: 'La board è cambiata nel frattempo: ricarica la pagina e riprova.',
+			nameTaken: (/** @type {string} */ n) => `Nel team c'è già ${n}: scegli un altro nome.`,
+			guestTaken: (/** @type {string} */ n) =>
+				`${n} ha già un link personale per questo shard: revocalo prima di crearne uno nuovo.`,
+			nameNeeded: 'Serve un nome, di al massimo 60 caratteri.',
+			titleNeeded: 'Serve un titolo, di al massimo 200 caratteri.',
+			labelTooLong: 'Il nome è troppo lungo.',
+			ownerOnly: 'Questo lo può fare solo il proprietario.',
+			ownerStays: 'Il proprietario non si può togliere dal team.',
+			tooBig: 'Troppi file, o file troppo grandi, per una versione sola.',
+			badPath: (/** @type {string} */ p) =>
+				`Il nome del file ${p} non va bene: rinominalo e riprova.`,
+			tooManyProposals: (/** @type {number} */ n) =>
+				`Questo shard ha già ${n} proposte aperte: prima ne va accettata o scartata qualcuna.`,
+			busy: 'Lo shard sta cambiando proprio ora: riprova.',
+			offline: 'Il server non risponde: controlla la connessione e riprova.',
+			nothingToSend: "Non c'è nessun file da inviare.",
 			dropNew: 'o trascina qui un file o una cartella',
 			dropVersion: 'o trascina qui i file della nuova versione',
 			pickFiles: 'File…',
 			pickFolder: 'Cartella…',
 			needIndex: 'Serve un index.html, o una sola pagina HTML.',
 			publishing: 'Pubblicazione in corso…',
-			published: (/** @type {number} */ v) => `Pubblicata la versione ${v}.`,
+			published: (/** @type {number} */ v) => `Pubblicata la v${v}.`,
 			readyFiles: (/** @type {number} */ n) => (n === 1 ? '1 file pronto' : `${n} file pronti`),
 			andMore: (/** @type {number} */ n) => `e altri ${n}`,
+			newFile: 'nuovo',
 			messagePlaceholder: 'Cosa cambia, facoltativo',
 			choiceHelp:
 				'Pubblica mostra subito la versione nuova a chiunque abbia il link. Proponi la fa vedere solo al team, che decide se accettarla.',
+			keepOthers: 'Le pagine che non trascini restano come sono.',
 			publish: 'Pubblica',
 			propose: 'Proponi',
 			proposeInstead: 'Proponi invece',
@@ -2380,22 +2732,26 @@
 			forceConsequence: (/** @type {number} */ base) =>
 				`Quello che è cambiato dopo la v${base} sparisce dal link; le versioni restano nell'elenco.`,
 			replace: 'Sostituisci',
-			conflictWith: (/** @type {number} */ v) =>
-				`La v${v} ha cambiato gli stessi punti di questi file:`,
-			conflictHelp:
-				'Il server non riesce a unirli da solo. Da terminale, shard pull porta le due versioni nel file con i segni del conflitto; sistemato quello, si propone di nuovo.',
+			conflictAsk: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				by === null
+					? `Le stesse righe sono cambiate nella v${v}: chiedi a chi gestisce lo shard di unire le due versioni.`
+					: unnamed(by)
+						? `Le stesse righe sono cambiate nella v${v} del proprietario: chiedi al proprietario di unire le due versioni.`
+						: `Le stesse righe sono cambiate nella v${v} di ${by}: chiedi ${/^a/i.test(by) ? 'ad' : 'a'} ${by} o a chi gestisce lo shard di unire le due versioni.`,
+			conflictPagesLabel: (/** @type {number} */ n) =>
+				n === 1 ? 'Pagina in conflitto:' : 'Pagine in conflitto:',
 			close: 'Chiudi',
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
 					'mock.create': 'ha pubblicato uno shard',
 					'mock.push':
 						typeof d.forced === 'number'
-							? `ha pubblicato la versione ${d.version} partendo dalla ${d.forced}, e ha sostituito ${
+							? `ha pubblicato la v${d.version} partendo dalla v${d.forced}, e ha sostituito ${
 									d.forced + 1 === Number(d.version) - 1
-										? `la ${d.forced + 1}`
-										: `le versioni dalla ${d.forced + 1} alla ${Number(d.version) - 1}`
+										? `la v${d.forced + 1}`
+										: `le versioni dalla v${d.forced + 1} alla v${Number(d.version) - 1}`
 								}`
-							: `ha pubblicato la versione ${d.version}`,
+							: `ha pubblicato la v${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
@@ -2417,22 +2773,22 @@
 					'mock.purge': 'ha eliminato per sempre uno shard',
 					'guest.invite': `ha invitato ${d.name}`,
 					'guest.revoke': `ha revocato il link di ${d.name}`,
-					'comment.delete': 'ha cancellato un commento',
-					'comment.reply': `ha risposto al thread #${d.thread}`,
+					'comment.delete': 'ha eliminato un commento',
+					'comment.reply': `ha risposto al commento #${d.thread}`,
 					'team.add': `ha aggiunto ${d.name} al team`,
 					'team.remove': `ha tolto ${d.name} dal team`,
-					'team.invite': `ha creato un invito per ${d.name === 'owner' ? "l'owner" : d.name}`,
-					'team.join': `è entrato da ${d.device === 'cli' ? 'terminale' : 'browser'}`,
+					'team.invite': `ha creato un invito per ${unnamed(/** @type {string} */ (d.name)) ? 'il proprietario' : d.name}`,
+					'team.join': `ha collegato ${d.device === 'cli' ? 'il terminale' : 'un browser'}`,
 					'proposal.create': `ha aperto la proposta ${d.proposal}${
 						d.mergedFrom ? `, partita dalla v${d.mergedFrom} e unita alla v${d.base}` : ''
 					}`,
 					'proposal.update': `ha aggiornato la proposta ${d.proposal}${
 						d.mergedFrom ? `, partita dalla v${d.mergedFrom} e unita alla v${d.base}` : ''
 					}`,
-					'proposal.accept': `ha accettato la proposta ${d.proposal} come versione ${d.version}`,
+					'proposal.accept': `ha accettato la proposta ${d.proposal} come v${d.version}`,
 					'proposal.discard': `ha scartato la proposta ${d.proposal}${d.reason ? `: «${d.reason}»` : ''}`,
-					'board.create': `ha composto la board${typeof d.frames === 'number' ? ` con ${d.frames === 1 ? '1 riquadro' : `${d.frames} riquadri`}` : ''}`,
-					'board.update': `ha cambiato la disposizione della board${typeof d.rev === 'number' ? ` (revisione ${d.rev}${typeof d.frames === 'number' ? `, ${d.frames === 1 ? '1 riquadro' : `${d.frames} riquadri`}` : ''})` : ''}`,
+					'board.create': `ha composto la board${typeof d.frames === 'number' ? ` con ${frames(d.frames)}` : ''}`,
+					'board.update': `ha cambiato la disposizione della board${typeof d.rev === 'number' ? ` (revisione ${d.rev}${typeof d.frames === 'number' ? `, ${frames(d.frames)}` : ''})` : ''}`,
 					'board.edit':
 						Object.keys(d)
 							.map((k) =>
@@ -2454,6 +2810,10 @@
 	}
 
 	function EN() {
+		/** Who did something, after "by": "the owner" for the owner without a name. @param {string | null | undefined} by */
+		const byWhom = (by) => (unnamed(by) ? 'by the owner' : `by ${by}`);
+		/** @param {number} n */
+		const frames = (n) => (n === 1 ? '1 frame' : `${n} frames`);
 		return {
 			mocks: 'Shards',
 			mock: 'Shard',
@@ -2461,7 +2821,11 @@
 			activity: 'Activity',
 			version: 'Version',
 			versions: 'Versions',
-			openThreads: 'Open threads',
+			commentsAndProposals: 'Comments and proposals',
+			openComments: (/** @type {number} */ n) => (n === 1 ? 'open comment' : 'open comments'),
+			conflictMark: 'in conflict',
+			conflictsTitle: (/** @type {number} */ n) =>
+				n === 1 ? '1 proposal in conflict' : `${n} proposals in conflict`,
 			expires: 'Expiry',
 			updated: 'Updated',
 			removed: 'Removed',
@@ -2471,13 +2835,12 @@
 			noMocks: 'No shards yet. Drop an HTML file or a folder here to publish it.',
 			noMatch: 'No shard matches.',
 			needInvite:
-				'You need an invite to get in: ask the owner for a link (shard team add) and open it here.',
-			inviteError: (/** @type {string} */ m) => `Invite not accepted (${m}).`,
+				'You need an invite to get in: ask the owner of the team for one and open it in this browser.',
 			signedOut: 'The key of this browser is no longer valid: you need a new invite.',
 			search: 'Search by name or path',
 			filter: 'Which shards',
 			filterLive: 'Live',
-			filterOpen: 'With open threads',
+			filterOpen: 'With open comments',
 			filterProposals: 'With open proposals',
 			filterAll: 'All',
 			mocksSub: (
@@ -2485,18 +2848,18 @@
 				/** @type {number} */ open,
 				/** @type {number} */ proposals,
 			) =>
-				`${live} live, ${open} with open threads${proposals > 0 ? `, ${proposals} with open proposals` : ''}`,
+				`${live} live, ${open} with open comments${proposals > 0 ? `, ${proposals} with open proposals` : ''}`,
 			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
 				`${a}–${b} of ${n}`,
 			previous: 'Previous page',
 			next: 'Next page',
 			link: 'Link',
 			name: 'Name',
-			threadsOpen: (/** @type {number} */ n) => (n === 1 ? '1 open thread' : `${n} open threads`),
-			openVersion: (/** @type {number} */ n) => `Open version ${n}`,
+			threadsOpen: (/** @type {number} */ n) => (n === 1 ? '1 open comment' : `${n} open comments`),
+			openVersion: (/** @type {number} */ n) => `Open v${n}`,
 			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} files`),
-			versionFromProposal: (/** @type {number} */ p, /** @type {string | undefined} */ by) =>
-				by ? `from proposal ${p}, accepted by ${by}` : `from proposal ${p}`,
+			versionFromProposal: (/** @type {number} */ p, /** @type {string | null | undefined} */ by) =>
+				`from proposal ${p}, accepted ${byWhom(by)}`,
 			proposals: 'Proposals',
 			proposal: (/** @type {number} */ n) => `Proposal ${n}`,
 			proposalsCount: (/** @type {number} */ n) => (n === 1 ? '1 proposal' : `${n} proposals`),
@@ -2509,23 +2872,23 @@
 			showAll: (/** @type {number} */ n) => `Show all (${n})`,
 			fromVersion: (/** @type {number} */ n) => `from v${n}`,
 			inConflict: 'In conflict',
-			conflictOn: (/** @type {number} */ v) => `In conflict with v${v} on`,
-			resolvesThreads: (/** @type {number[]} */ t) =>
-				`resolves ${t.map((n) => `#${n}`).join(', ')}`,
+			conflictSentence: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				`Conflicts with v${v}: ${by === null ? 'whoever made it' : unnamed(by) ? 'the owner' : by} has to update it before it can be accepted.`,
+			conflictPages: (/** @type {string[]} */ pages) =>
+				`${pages.length === 1 ? 'Page' : 'Pages'}: ${pages.join(', ')}.`,
+			answers: 'answers',
 			openProposal: (/** @type {number} */ n) => `Open proposal ${n}`,
 			accept: 'Accept',
 			discard: 'Discard',
-			acceptBlocked: (/** @type {number} */ v) =>
-				`It cannot be accepted: it conflicts with v${v}, and whoever made it has to update it.`,
 			discardQuestion: (/** @type {number} */ n) => `Discard proposal ${n}?`,
 			reasonPlaceholder: 'Reason, optional',
 			accepted: (/** @type {number} */ p, /** @type {number} */ v) =>
-				`Proposal ${p} published as version ${v}.`,
+				`Proposal ${p} published as v${v}.`,
 			discarded: (/** @type {number} */ p) => `Proposal ${p} discarded.`,
 			alreadyDecided: (/** @type {number} */ p) => `Someone else already decided on proposal ${p}.`,
-			acceptedAs: (/** @type {number} */ v, /** @type {string} */ by) =>
-				`accepted as v${v} by ${by}`,
-			discardedBy: (/** @type {string} */ by) => `discarded by ${by}`,
+			acceptedAs: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				`accepted as v${v} ${byWhom(by)}`,
+			discardedBy: (/** @type {string | null} */ by) => `discarded ${byWhom(by)}`,
 			because: (/** @type {string} */ r) => `Reason: ${r}`,
 			boards: 'Boards',
 			board: 'Board',
@@ -2539,26 +2902,25 @@
 			boardFilterLive: 'Live',
 			boardFilterAll: 'All',
 			noBoards:
-				'No boards yet: compose one from a terminal with `shard board add`, or from the MCP server.',
+				'No boards yet: compose one with Claude, or from a terminal with `shard board new`.',
 			noBoardMatch: 'No board matches.',
 			frames: 'Frames',
 			sections: 'Sections',
 			composedBy: 'Composed by',
 			actions: 'Actions',
 			openBoard: 'Open the board',
-			frameCount: (/** @type {number} */ n) => (n === 1 ? '1 frame' : `${n} frames`),
+			openFrame: 'Open what the frame shows',
+			frameCount: frames,
 			sectionCount: (/** @type {number} */ n) => (n === 1 ? '1 section' : `${n} sections`),
-			composedByOn: (/** @type {string} */ who, /** @type {string} */ when) =>
-				`composed by ${who}, ${when}`,
+			composedByOn: (/** @type {string} */ by, /** @type {string} */ when) =>
+				`composed ${byWhom(by)}, ${when}`,
 			boardUpdated: (/** @type {string} */ when) => `updated ${when}`,
 			sectionN: (/** @type {number} */ n) => `Section ${n}`,
-			entryPage: 'entry page',
 			latestVersion: 'latest version',
 			proposalOf: (/** @type {number} */ n) => `proposal ${n}`,
 			goneShard: 'Deleted shard',
 			notes: 'Notes',
-			layoutHelp:
-				'The layout changes from a terminal (`shard board add`, `shard board push`), the MCP server or the API, not from this page.',
+			layoutHelp: 'The layout is up to whoever composes the board, with Claude or from a terminal.',
 			title: 'Title',
 			boardRemoveHelp: 'The link of the board stops working, the shards stay; it can be restored.',
 			boardRemovedHelp: 'The link of the board answers as if it never existed; it can be restored.',
@@ -2579,8 +2941,8 @@
 			since: (/** @type {string} */ d) => `since ${d}`,
 			activitySub: 'Who did what, newest first.',
 			today: 'Today',
-			copy: 'Copy',
-			copied: 'Copied',
+			copy: 'Copy link',
+			copied: 'Link copied',
 			copyFailed: 'Copy failed',
 			openIt: 'Open',
 			save: 'Save',
@@ -2599,12 +2961,18 @@
 			guestLink: (/** @type {string} */ n) => `Personal link of ${n}`,
 			revoked: 'revoked',
 			revoke: 'Revoke',
+			revokeQuestion: (/** @type {string} */ n) => `Revoke the link of ${n}?`,
+			revokeConsequence: 'They can no longer write; their comments stay.',
+			revokedLink: (/** @type {string} */ n) => `Link of ${n} revoked.`,
 			memberName: 'Member name',
 			addMember: 'Add',
 			addDevice: 'Add a device of mine',
 			deviceLink: 'One-time invite for a device of yours',
-			memberLink: (/** @type {string} */ n) => `One-time invite for ${n}`,
+			memberLink: (/** @type {string} */ n) =>
+				`One-time invite for ${unnamed(n) ? 'the owner' : n}`,
 			owner: 'owner',
+			theOwner: 'the owner',
+			TheOwner: 'The owner',
 			member: 'member',
 			devices: (/** @type {number} */ n) => (n === 1 ? '1 device' : `${n} devices`),
 			newInvite: 'New invite',
@@ -2613,18 +2981,56 @@
 			removeConsequence: 'Their keys stop working, their comments stay.',
 			more: 'Load more',
 			noActivity: 'Nothing yet.',
+			loading: 'Loading…',
+			retry: 'Try again',
+			loadFailed: 'This page could not be loaded: try again.',
+			shardNotFound: 'This shard is not here: it was deleted, or the link is wrong.',
+			boardNotFound: 'This board is not here: it was deleted, or the link is wrong.',
+			allShards: 'All shards',
+			allBoards: 'All boards',
+			failed: 'That did not work: try again.',
+			detailOf: (/** @type {string} */ d) => `Detail: ${d}`,
+			inviteUsed:
+				'This invite was already used or has expired: ask whoever invited you for a new one.',
+			tooMany: 'Too many changes in a short time: try again in a minute.',
+			tooManyComments: 'This shard has reached the most comments it can hold.',
+			markers: (/** @type {string} */ path) =>
+				`${path} still holds the marks of a conflict: fix it before sending it.`,
+			behindError: (/** @type {number} */ v) =>
+				`v${v} came out meanwhile: reload the page and try again.`,
+			notFound: 'It is no longer here: it may have been removed meanwhile.',
+			boardGone: 'The board was removed: restore it before changing it.',
+			boardChanged: 'The board changed meanwhile: reload the page and try again.',
+			nameTaken: (/** @type {string} */ n) => `${n} is already on the team: pick another name.`,
+			guestTaken: (/** @type {string} */ n) =>
+				`${n} already has a personal link to this shard: revoke it before making a new one.`,
+			nameNeeded: 'A name is needed, of at most 60 characters.',
+			titleNeeded: 'A title is needed, of at most 200 characters.',
+			labelTooLong: 'The name is too long.',
+			ownerOnly: 'Only the owner can do this.',
+			ownerStays: 'The owner cannot be removed from the team.',
+			tooBig: 'Too many files, or files too large, for one version.',
+			badPath: (/** @type {string} */ p) =>
+				`The file name ${p} does not work: rename it and try again.`,
+			tooManyProposals: (/** @type {number} */ n) =>
+				`This shard already has ${n} open proposals: accept or discard some first.`,
+			busy: 'The shard is changing right now: try again.',
+			offline: 'The server does not answer: check the connection and try again.',
+			nothingToSend: 'There is no file to send.',
 			dropNew: 'or drop a file or a folder here',
 			dropVersion: 'or drop the files of the new version here',
 			pickFiles: 'Files…',
 			pickFolder: 'Folder…',
 			needIndex: 'An index.html is needed, or a single HTML page.',
 			publishing: 'Publishing…',
-			published: (/** @type {number} */ v) => `Published version ${v}.`,
+			published: (/** @type {number} */ v) => `Published v${v}.`,
 			readyFiles: (/** @type {number} */ n) => (n === 1 ? '1 file ready' : `${n} files ready`),
 			andMore: (/** @type {number} */ n) => `and ${n} more`,
+			newFile: 'new',
 			messagePlaceholder: 'What changes, optional',
 			choiceHelp:
 				'Publish shows the new version at once to whoever has the link. Propose shows it to the team only, who decide whether to accept it.',
+			keepOthers: 'Pages you do not drop stay as they are.',
 			publish: 'Publish',
 			propose: 'Propose',
 			proposeInstead: 'Propose instead',
@@ -2640,21 +3046,26 @@
 			forceConsequence: (/** @type {number} */ base) =>
 				`What changed after v${base} disappears from the link; the versions stay in the list.`,
 			replace: 'Replace',
-			conflictWith: (/** @type {number} */ v) => `v${v} changed the same places in these files:`,
-			conflictHelp:
-				'The server cannot merge them by itself. From a terminal, shard pull brings both sides into the file with conflict markers; once that is fixed, propose again.',
+			conflictAsk: (/** @type {number} */ v, /** @type {string | null} */ by) =>
+				by === null
+					? `The same lines changed in v${v}: ask whoever manages the shard to merge the two versions.`
+					: unnamed(by)
+						? `The same lines changed in v${v} by the owner: ask the owner to merge the two versions.`
+						: `The same lines changed in v${v} by ${by}: ask ${by} or whoever manages the shard to merge the two versions.`,
+			conflictPagesLabel: (/** @type {number} */ n) =>
+				n === 1 ? 'Page in conflict:' : 'Pages in conflict:',
 			close: 'Close',
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
 					'mock.create': 'published a shard',
 					'mock.push':
 						typeof d.forced === 'number'
-							? `published version ${d.version} from version ${d.forced}, replacing ${
+							? `published v${d.version} from v${d.forced}, replacing ${
 									d.forced + 1 === Number(d.version) - 1
-										? `version ${d.forced + 1}`
-										: `versions ${d.forced + 1} to ${Number(d.version) - 1}`
+										? `v${d.forced + 1}`
+										: `versions v${d.forced + 1} to v${Number(d.version) - 1}`
 								}`
-							: `published version ${d.version}`,
+							: `published v${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
@@ -2673,25 +3084,25 @@
 						)
 						.join(', '),
 					'mock.remove': 'removed the shard',
-					'mock.purge': 'purged a shard',
+					'mock.purge': 'deleted a shard for good',
 					'guest.invite': `invited ${d.name}`,
 					'guest.revoke': `revoked the link of ${d.name}`,
 					'comment.delete': 'deleted a comment',
-					'comment.reply': `replied to thread #${d.thread}`,
+					'comment.reply': `replied to comment #${d.thread}`,
 					'team.add': `added ${d.name} to the team`,
 					'team.remove': `removed ${d.name} from the team`,
-					'team.invite': `created an invite for ${d.name === 'owner' ? 'the owner' : d.name}`,
-					'team.join': `joined from ${d.device === 'cli' ? 'a terminal' : 'a browser'}`,
+					'team.invite': `created an invite for ${unnamed(/** @type {string} */ (d.name)) ? 'the owner' : d.name}`,
+					'team.join': `connected ${d.device === 'cli' ? 'a terminal' : 'a browser'}`,
 					'proposal.create': `opened proposal ${d.proposal}${
 						d.mergedFrom ? `, made from v${d.mergedFrom} and merged onto v${d.base}` : ''
 					}`,
 					'proposal.update': `updated proposal ${d.proposal}${
 						d.mergedFrom ? `, made from v${d.mergedFrom} and merged onto v${d.base}` : ''
 					}`,
-					'proposal.accept': `accepted proposal ${d.proposal} as version ${d.version}`,
+					'proposal.accept': `accepted proposal ${d.proposal} as v${d.version}`,
 					'proposal.discard': `discarded proposal ${d.proposal}${d.reason ? `: "${d.reason}"` : ''}`,
-					'board.create': `composed the board${typeof d.frames === 'number' ? ` with ${d.frames === 1 ? '1 frame' : `${d.frames} frames`}` : ''}`,
-					'board.update': `changed the layout of the board${typeof d.rev === 'number' ? ` (revision ${d.rev}${typeof d.frames === 'number' ? `, ${d.frames === 1 ? '1 frame' : `${d.frames} frames`}` : ''})` : ''}`,
+					'board.create': `composed the board${typeof d.frames === 'number' ? ` with ${frames(d.frames)}` : ''}`,
+					'board.update': `changed the layout of the board${typeof d.rev === 'number' ? ` (revision ${d.rev}${typeof d.frames === 'number' ? `, ${frames(d.frames)}` : ''})` : ''}`,
 					'board.edit':
 						Object.keys(d)
 							.map((k) =>
