@@ -168,3 +168,6 @@ dist
 
 # Working documents in Italian (concepts, presentations): local only.
 docs/concepts/
+
+# macOS folder metadata.
+.DS_Store
