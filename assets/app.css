@@ -701,6 +701,89 @@ a.mrow:focus-visible {
 		display: inline;
 	}
 }
+/* The list of boards, on the grid of the mocks': the title is the link and covers the row, so the
+   buttons that open or copy the board's own link sit above it. */
+.brow {
+	position: relative;
+	/* Every row is its own grid: the actions column has a fixed width, or the header, which has no
+	   buttons, would put its columns elsewhere. */
+	grid-template-columns: minmax(0, 1fr) 72px 72px 168px 140px 136px;
+}
+a.stretch {
+	overflow: hidden;
+	color: inherit;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	text-decoration: none;
+}
+a.stretch::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+}
+a.stretch:focus-visible {
+	outline: none;
+}
+.brow:not(.headrow):hover {
+	background: var(--sunk);
+}
+.brow:has(.stretch:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.bby {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.bby .who {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.bby .muted {
+	font-size: 12px;
+	line-height: 16px;
+}
+.bact {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+/* On a narrow list the buttons stay at the top right and the rest wraps under the title, so a
+   long author or expiry never squeezes the others. */
+@container (max-width: 640px) {
+	.brow {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 12px;
+	}
+	.brow .mname {
+		flex-basis: 100%;
+		justify-content: center;
+		min-height: 32px;
+		padding-right: 124px;
+	}
+	.bby {
+		flex-direction: row;
+		gap: 6px;
+	}
+	.bby .muted {
+		font-size: inherit;
+		line-height: inherit;
+	}
+	.bact {
+		position: absolute;
+		top: 12px;
+		right: 16px;
+	}
+	.only-wide {
+		display: none;
+	}
+}
 .pager {
 	display: flex;
 	align-items: center;
@@ -715,6 +798,10 @@ a.mrow:focus-visible {
 	padding: 40px 16px;
 	color: var(--muted);
 	text-align: center;
+}
+.empty code,
+.help code {
+	white-space: nowrap;
 }
 .empty svg {
 	width: 24px;
@@ -836,6 +923,51 @@ a.mrow:focus-visible {
 .actions .ask {
 	flex-basis: 100%;
 	font-size: 13px;
+}
+
+/* One board: its sections with their frames and notes, read only. */
+.layout .rows li {
+	align-items: flex-start;
+}
+.layout .rows .grow {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.layout .line {
+	flex-wrap: wrap;
+	gap: 0 8px;
+}
+.layout .line a,
+.rows li a.grow {
+	text-decoration: none;
+}
+.layout .line a:hover,
+.rows li a.grow:hover {
+	text-decoration: underline;
+}
+.rows li a.grow {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.note {
+	margin-top: 4px;
+	padding: 6px 10px;
+	border-radius: var(--r);
+	background: var(--sunk);
+	font-size: 13px;
+	line-height: 18px;
+	overflow-wrap: anywhere;
+}
+.bsection > .note + .note {
+	margin-top: 6px;
+}
+.small {
+	font-size: 12px;
+}
+/* Deleting for good asks in the row: the question and its buttons take a line of their own. */
+.setting.asking {
+	flex-wrap: wrap;
 }
 
 /* Files dropped on a mock, waiting for Publish or Propose. */

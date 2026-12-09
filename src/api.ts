@@ -431,7 +431,18 @@ async function routeBoards(
 				return { next, result: next };
 			});
 			if (!done) return json({ error: 'not found' }, 404);
-			await log(env.DB, actor, body.restore === true ? 'board.restore' : 'board.edit', id);
+			// What changed, as `mock.update` logs it, so the log can say "renamed" or "expiry".
+			const changed = {
+				...('title' in body ? { title: done.board.title } : {}),
+				...('ttl' in body ? { ttl: done.board.expiresAt } : {}),
+			};
+			await log(
+				env.DB,
+				actor,
+				body.restore === true ? 'board.restore' : 'board.edit',
+				id,
+				Object.keys(changed).length > 0 ? changed : null,
+			);
 			signal(env, ctx, id);
 			return json(boardView(done.board));
 		}

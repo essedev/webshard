@@ -1,7 +1,8 @@
 // @ts-check
 // The management page of webshard, at /_app/ on the app origin: the mocks with their open threads
-// and expiry, one mock with its versions, proposals, link and guests, the team, the activity log,
-// and publishing or proposing by dropping a file or a folder. It calls the same /_api routes as the CLI, with the
+// and expiry, one mock with its versions, proposals, link and guests, the boards that lay mocks out
+// side by side, the team, the activity log, and publishing or proposing by dropping a file or a
+// folder. It calls the same /_api routes as the CLI, with the
 // member key this browser got from a one-time invite (`#i=<code>`). Text from the API is always
 // set through textContent.
 
@@ -20,6 +21,17 @@
 	 *   proposals?: Proposal[], openProposals?: number,
 	 *   comments: boolean, files: string[], createdAt: string, updatedAt: string,
 	 *   expiresAt: string | null, deletedAt: string | null, live: boolean }} Mock
+	 */
+	/**
+	 * @typedef {{ id: string, shard: string, version: number | null, proposal: number | null,
+	 *   page: string | null, title: string | null, section: string | null, w: number }} BoardFrame
+	 */
+	/**
+	 * @typedef {{ id: string, url: string, title: string,
+	 *   sections: { id: string, title: string, note: string | null }[], frames: BoardFrame[],
+	 *   notes: { id: string, text: string, by: string | null, near: string | null }[],
+	 *   rev: number, by: string, createdAt: string, updatedAt: string, expiresAt: string | null,
+	 *   deletedAt: string | null, live: boolean }} Board
 	 */
 	/** A version that came out after the one a push started from. @typedef {{ n: number, by: string | null, message: string | null, fromProposal: number | null }} Since */
 	/** An API failure with its status and JSON body: a 409 says what to do next. @typedef {Error & { status?: number, body?: Record<string, any> }} ApiError */
@@ -148,7 +160,7 @@
 		render();
 	}
 
-	// Routes live in the hash: #/ (mocks), #/m/<id>, #/team, #/activity.
+	// Routes live in the hash: #/ (mocks), #/m/<id>, #/boards, #/b/<id>, #/team, #/activity.
 	function route() {
 		const [, view = '', id = ''] = location.hash.replace(/^#/, '').split('/');
 		return { view, id };
@@ -206,6 +218,8 @@
 		let body;
 		try {
 			if (view === 'm' && id) body = await mockView(id);
+			else if (view === 'boards') body = await boardsView();
+			else if (view === 'b' && id) body = await boardView(id);
 			else if (view === 'team') body = await teamView();
 			else if (view === 'activity') body = await activityView();
 			else body = await listView();
@@ -246,7 +260,7 @@
 		);
 	}
 
-	/** The bar on top, like the review page's: the mark, the three views, who is signed in. @param {string} view */
+	/** The bar on top, like the review page's: the mark, the four views, who is signed in. @param {string} view */
 	function topBar(view) {
 		/** @param {string} href @param {string} label @param {boolean} on */
 		const tab = (href, label, on) =>
@@ -260,6 +274,7 @@
 				'nav',
 				{ class: 'tabs' },
 				tab('#/', T.mocks, view === '' || view === 'm'),
+				tab('#/boards', T.boards, view === 'boards' || view === 'b'),
 				tab('#/team', T.team, view === 'team'),
 				tab('#/activity', T.activity, view === 'activity'),
 			),
@@ -345,6 +360,8 @@
 	const RIGHT = '<path d="M6 3.5L10.5 8 6 12.5"/>';
 	const OUT = '<path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/>';
 	const UPLOAD = '<path d="M8 10.5V3M4.5 6.5L8 3l3.5 3.5M3 13h10"/>';
+	const BOARD =
+		'<rect x="2" y="3" width="5" height="10" rx="1.5"/><rect x="9" y="3" width="5" height="6" rx="1.5"/>';
 
 	// A button that opens a list of choices under it, in place of a native select: arrows move,
 	// Enter picks, Esc or a click elsewhere closes, and the focus goes back to the button.
@@ -483,13 +500,17 @@
 	const ahead = (iso) =>
 		rtf.format(Math.round((dayOf(new Date(iso)) - dayOf(new Date())) / 86400000), 'day');
 
-	/** Where a mock stands: removed, expired or live, as a chip. @param {Mock} m */
-	const status = (m) =>
+	/**
+	 * Where a mock or a board stands: removed, expired or live, as a chip. Italian says it of a
+	 * board in the feminine.
+	 * @param {{ deletedAt: string | null, live: boolean }} m @param {boolean} [board]
+	 */
+	const status = (m, board = false) =>
 		m.deletedAt
-			? h('span', { class: 'chip' }, T.removed)
+			? h('span', { class: 'chip' }, board ? T.boardRemoved : T.removed)
 			: !m.live
-				? h('span', { class: 'chip warn' }, T.expired)
-				: h('span', { class: 'chip ok' }, T.live);
+				? h('span', { class: 'chip warn' }, board ? T.boardExpired : T.expired)
+				: h('span', { class: 'chip ok' }, board ? T.boardLive : T.live);
 
 	/** The head of a view: its title and what it says beside it, and its actions. @param {string} title @param {Node | string | null} sub @param {Node | null} actions */
 	const pageHead = (title, sub, actions) =>
@@ -499,6 +520,74 @@
 			h('div', { class: 'grow' }, h('h1', {}, title), sub ? h('p', { class: 'sub' }, sub) : null),
 			actions,
 		);
+
+	/**
+	 * The filter of a list: buttons in one control, each with its count, the current one pressed.
+	 * @param {string} label @param {[string, string, number][]} items
+	 * @param {string} current @param {(key: string) => void} pick
+	 */
+	function segmented(label, items, current, pick) {
+		const seg = h('span', { class: 'seg', role: 'group', 'aria-label': label });
+		seg.append(
+			...items.map(([key, text, count]) =>
+				h(
+					'button',
+					{
+						type: 'button',
+						'aria-pressed': String(current === key),
+						onclick: (/** @type {Event} */ e) => {
+							for (const b of seg.children) {
+								b.setAttribute('aria-pressed', String(b === e.currentTarget));
+							}
+							pick(key);
+						},
+					},
+					text,
+					h('em', {}, String(count)),
+				),
+			),
+		);
+		return seg;
+	}
+
+	/**
+	 * Where a list is, and the buttons to the pages around it; nothing when it fits one page.
+	 * @param {number} page @param {number} total @param {(page: number) => void} go
+	 */
+	function pager(page, total, go) {
+		const pages = Math.max(1, Math.ceil(total / PAGE));
+		if (pages === 1) return '';
+		const from = page * PAGE;
+		return h(
+			'div',
+			{ class: 'pager' },
+			h('span', { class: 'muted' }, T.range(from + 1, Math.min(from + PAGE, total), total)),
+			h(
+				'button',
+				{
+					class: 'secondary icon',
+					type: 'button',
+					'aria-label': T.previous,
+					title: T.previous,
+					disabled: page === 0,
+					onclick: () => go(page - 1),
+				},
+				svg(LEFT),
+			),
+			h(
+				'button',
+				{
+					class: 'secondary icon',
+					type: 'button',
+					'aria-label': T.next,
+					title: T.next,
+					disabled: page >= pages - 1,
+					onclick: () => go(page + 1),
+				},
+				svg(RIGHT),
+			),
+		);
+	}
 
 	// The list of mocks: a search, a filter, twenty at a time. Filtering and paging happen here,
 	// on what the API gave, so typing in the search keeps its focus.
@@ -591,41 +680,7 @@
 						);
 					}),
 				),
-				pages > 1
-					? h(
-							'div',
-							{ class: 'pager' },
-							h(
-								'span',
-								{ class: 'muted' },
-								T.range(from + 1, Math.min(from + PAGE, shown.length), shown.length),
-							),
-							h(
-								'button',
-								{
-									class: 'secondary icon',
-									type: 'button',
-									'aria-label': T.previous,
-									title: T.previous,
-									disabled: listState.page === 0,
-									onclick: () => (listState.page--, draw()),
-								},
-								svg(LEFT),
-							),
-							h(
-								'button',
-								{
-									class: 'secondary icon',
-									type: 'button',
-									'aria-label': T.next,
-									title: T.next,
-									disabled: listState.page >= pages - 1,
-									onclick: () => (listState.page++, draw()),
-								},
-								svg(RIGHT),
-							),
-						)
-					: '',
+				pager(listState.page, shown.length, (page) => ((listState.page = page), draw())),
 			);
 		};
 		const search = /** @type {HTMLInputElement} */ (
@@ -647,32 +702,21 @@
 			proposals: mocks.filter((m) => m.live && !m.deletedAt && (m.openProposals ?? 0) > 0).length,
 			all: mocks.length,
 		};
-		const seg = h('span', { class: 'seg', role: 'group', 'aria-label': T.filter });
-		const segButtons = /** @type {[keyof typeof counts, string][]} */ ([
-			['live', T.filterLive],
-			['open', T.filterOpen],
-			['proposals', T.filterProposals],
-			['all', T.filterAll],
-		]).map(([key, label]) =>
-			h(
-				'button',
-				{
-					type: 'button',
-					'aria-pressed': String(listState.filter === key),
-					onclick: () => {
-						listState.filter = key;
-						listState.page = 0;
-						for (const b of seg.children) b.setAttribute('aria-pressed', String(b === button(key)));
-						draw();
-					},
-				},
-				label,
-				h('em', {}, String(counts[key])),
-			),
+		const seg = segmented(
+			T.filter,
+			[
+				['live', T.filterLive, counts.live],
+				['open', T.filterOpen, counts.open],
+				['proposals', T.filterProposals, counts.proposals],
+				['all', T.filterAll, counts.all],
+			],
+			listState.filter,
+			(key) => {
+				listState.filter = key;
+				listState.page = 0;
+				draw();
+			},
 		);
-		/** @param {string} key */
-		const button = (key) => segButtons[['live', 'open', 'proposals', 'all'].indexOf(key)];
-		seg.append(...segButtons);
 		draw();
 		return h(
 			'section',
@@ -693,14 +737,16 @@
 	// changed (settings, guests, a new version). One column on a narrow screen.
 	/** @param {string} id */
 	async function mockView(id) {
-		const [m, { reviewers }, { activity }] = await Promise.all([
+		const [m, { reviewers }, { activity }, { boards }] = await Promise.all([
 			/** @type {Promise<Mock>} */ (api('GET', `/mocks/${id}`)),
 			/** @type {Promise<{ reviewers: Person[] }>} */ (api('GET', `/mocks/${id}/reviewers`)),
 			/** @type {Promise<{ activity: Activity[] }>} */ (
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
+			/** @type {Promise<{ boards: Board[] }>} */ (api('GET', '/boards')),
 		]);
 		loaded.set(id, m.version);
+		const showing = boards.filter((b) => b.frames.some((f) => f.shard === id));
 		const { name, where } = naming(m);
 		const label = /** @type {HTMLInputElement} */ (
 			h('input', { value: m.label, maxLength: 200, 'aria-label': T.name })
@@ -724,20 +770,6 @@
 				}),
 		);
 		const guests = reviewers.filter((r) => r.role === 'reviewer');
-		/** @param {string} label @param {Node} control @param {string} [help] */
-		const setting = (label, control, help) =>
-			h(
-				'div',
-				{ class: 'setting' },
-				h(
-					'div',
-					{ class: 'grow' },
-					h('b', {}, label),
-					help ? h('p', { class: 'muted' }, help) : null,
-				),
-				control,
-			);
-
 		return h(
 			'section',
 			{},
@@ -784,6 +816,29 @@
 							copyButton(m.url),
 						),
 					),
+					showing.length > 0
+						? h(
+								'div',
+								{ class: 'card' },
+								h('h2', {}, T.inBoards(showing.length)),
+								h(
+									'ul',
+									{ class: 'rows' },
+									...showing.map((b) =>
+										h(
+											'li',
+											{},
+											h('a', { class: 'grow', href: `#/b/${b.id}` }, b.title),
+											h(
+												'span',
+												{ class: 'muted small' },
+												T.frameCount(b.frames.filter((f) => f.shard === id).length),
+											),
+										),
+									),
+								),
+							)
+						: null,
 					h(
 						'div',
 						{ class: 'card' },
@@ -1172,6 +1227,428 @@
 		return new Error(T.alreadyDecided(n));
 	}
 
+	/** A row of settings: what it is, what it does, and its control. @param {string} label @param {Node} control @param {string} [help] */
+	const setting = (label, control, help) =>
+		h(
+			'div',
+			{ class: 'setting' },
+			h(
+				'div',
+				{ class: 'grow' },
+				h('b', {}, label),
+				help ? h('p', { class: 'muted' }, help) : null,
+			),
+			control,
+		);
+
+	/** A sentence of the dictionaries with commands between backticks, the commands as code. @param {string} text */
+	const withCode = (text) => text.split('`').map((part, i) => (i % 2 ? h('code', {}, part) : part));
+
+	// The list of boards, like the list of mocks: a search, live or all, twenty at a time. The title
+	// opens the board here; the buttons beside it open the board's own link or copy it, so the row
+	// is not one link as a mock's is.
+	const boardsState = { query: '', filter: 'live', page: 0 };
+	async function boardsView() {
+		const { boards } = /** @type {{ boards: Board[] }} */ (await api('GET', '/boards?all=1'));
+		const live = boards.filter((b) => b.live);
+		const results = h('div', { class: 'results' });
+		const draw = () => {
+			if (boards.length === 0) {
+				results.replaceChildren(
+					h('div', { class: 'empty card' }, svg(BOARD), h('p', {}, ...withCode(T.noBoards))),
+				);
+				return;
+			}
+			const q = boardsState.query.trim().toLowerCase();
+			const shown = (boardsState.filter === 'live' ? live : boards).filter(
+				(b) => !q || `${b.title} ${b.id}`.toLowerCase().includes(q),
+			);
+			if (shown.length === 0) {
+				results.replaceChildren(h('div', { class: 'empty card' }, h('p', {}, T.noBoardMatch)));
+				return;
+			}
+			boardsState.page = Math.min(boardsState.page, Math.ceil(shown.length / PAGE) - 1);
+			const from = boardsState.page * PAGE;
+			results.replaceChildren(
+				h(
+					'div',
+					{ class: 'mocks card', role: 'table', 'aria-label': T.boards },
+					h(
+						'div',
+						{ class: 'mrow brow headrow', role: 'row' },
+						h('span', { role: 'columnheader' }, T.board),
+						h('span', { role: 'columnheader' }, T.frames),
+						h('span', { role: 'columnheader' }, T.sections),
+						h('span', { role: 'columnheader' }, T.composedBy),
+						h('span', { role: 'columnheader' }, T.expires),
+						h('span', { role: 'columnheader', 'aria-label': T.actions }),
+					),
+					...shown.slice(from, from + PAGE).map(boardRow),
+				),
+				pager(boardsState.page, shown.length, (page) => ((boardsState.page = page), draw())),
+			);
+		};
+		const search = h('input', {
+			type: 'search',
+			placeholder: T.boardSearch,
+			'aria-label': T.boardSearch,
+			value: boardsState.query,
+			oninput: (/** @type {Event} */ e) => {
+				boardsState.query = /** @type {HTMLInputElement} */ (e.target).value;
+				boardsState.page = 0;
+				draw();
+			},
+		});
+		const seg = segmented(
+			T.boardFilter,
+			[
+				['live', T.boardFilterLive, live.length],
+				['all', T.boardFilterAll, boards.length],
+			],
+			boardsState.filter,
+			(key) => {
+				boardsState.filter = key;
+				boardsState.page = 0;
+				draw();
+			},
+		);
+		draw();
+		return h(
+			'section',
+			{},
+			pageHead(
+				T.boards,
+				boards.length > 0 ? T.boardsSub(live.length, boards.length - live.length) : null,
+				null,
+			),
+			boards.length > 0
+				? h('div', { class: 'toolbar' }, h('label', { class: 'search' }, svg(SEARCH), search), seg)
+				: null,
+			results,
+		);
+	}
+
+	/** @param {Board} b */
+	function boardRow(b) {
+		return h(
+			'div',
+			{ class: `mrow brow${b.live ? '' : ' off'}`, role: 'row' },
+			h(
+				'span',
+				{ class: 'mname', role: 'cell' },
+				h('a', { class: 'stretch', href: `#/b/${b.id}` }, h('b', {}, b.title)),
+			),
+			h(
+				'span',
+				{ class: 'bframes', role: 'cell' },
+				h('span', { class: 'only-wide' }, String(b.frames.length)),
+				h('span', { class: 'only-narrow' }, T.frameCount(b.frames.length)),
+			),
+			h(
+				'span',
+				{ class: 'bsections muted', role: 'cell' },
+				h('span', { class: 'only-wide' }, String(b.sections.length)),
+				h('span', { class: 'only-narrow' }, T.sectionCount(b.sections.length)),
+			),
+			h(
+				'span',
+				{ class: 'bby', role: 'cell' },
+				h('span', { class: 'who' }, b.by),
+				h('span', { class: 'muted' }, ago(b.createdAt)),
+			),
+			h(
+				'span',
+				{ class: !b.live || b.expiresAt ? 'mexp' : 'mexp never', role: 'cell' },
+				!b.live ? status(b, true) : b.expiresAt ? ahead(b.expiresAt) : T.never,
+			),
+			h(
+				'span',
+				{ class: 'bact', role: 'cell' },
+				h(
+					'a',
+					{
+						class: 'button secondary icon',
+						href: b.url,
+						target: '_blank',
+						rel: 'noopener',
+						title: T.openBoard,
+						'aria-label': T.openBoard,
+					},
+					svg(OUT),
+				),
+				copyButton(b.url),
+			),
+		);
+	}
+
+	// One board: on the left its link, what it shows and what happened to it, on the right what
+	// can be changed here. The layout itself is read only: it is composed by the CLI, the MCP
+	// server or the API, which place the frames, and the page says so.
+	/** @param {string} id */
+	async function boardView(id) {
+		const [b, { mocks }, { activity }] = await Promise.all([
+			/** @type {Promise<Board>} */ (api('GET', `/boards/${id}`)),
+			/** @type {Promise<{ mocks: Mock[] }>} */ (api('GET', '/mocks?all=1')),
+			/** @type {Promise<{ activity: Activity[] }>} */ (
+				api('GET', `/activity?mock=${id}&limit=20`)
+			),
+		]);
+		const names = new Map(mocks.map((m) => [m.id, naming(m).name]));
+		const title = /** @type {HTMLInputElement} */ (
+			h('input', {
+				value: b.title,
+				maxLength: 200,
+				'aria-label': T.title,
+				onkeydown: (/** @type {KeyboardEvent} */ e) => e.key === 'Enter' && saveTitle(),
+			})
+		);
+		const saveTitle = () =>
+			run(async () => {
+				await api('PATCH', `/boards/${id}`, { title: title.value });
+				state.notice = T.saved;
+			});
+		const ttl = menuButton(
+			b.expiresAt ? T.expiresOn(ago(b.expiresAt)) : T.noExpiry,
+			T.expires,
+			[
+				{ value: '7', label: T.days(7) },
+				{ value: '30', label: T.days(30) },
+				{ value: '90', label: T.days(90) },
+				{ value: 'none', label: T.noExpiry, current: !b.expiresAt },
+			],
+			(v) =>
+				run(async () => {
+					await api('PATCH', `/boards/${id}`, { ttl: v === 'none' ? null : Number(v) * 86400 });
+					state.notice = T.saved;
+				}),
+		);
+		/** @param {Board['notes'][number]} n */
+		const note = (n) =>
+			h('p', { class: 'note' }, n.text, n.by ? h('span', { class: 'muted' }, ` · ${n.by}`) : null);
+		/** @param {BoardFrame} f */
+		const frameRow = (f) => {
+			const name = names.get(f.shard);
+			return h(
+				'li',
+				{},
+				h(
+					'div',
+					{ class: 'grow' },
+					h(
+						'span',
+						{ class: 'line' },
+						name
+							? h('a', { href: `#/m/${f.shard}` }, h('b', {}, name))
+							: h('b', { class: 'muted' }, T.goneShard),
+						f.title ? h('span', { class: 'muted' }, f.title) : null,
+					),
+					h(
+						'p',
+						{ class: 'muted' },
+						[
+							f.page ?? T.entryPage,
+							f.proposal !== null
+								? T.proposalOf(f.proposal)
+								: f.version !== null
+									? `v${f.version}`
+									: T.latestVersion,
+							`${f.w} px`,
+						].join(' · '),
+					),
+					...b.notes.filter((n) => n.near === f.id).map(note),
+				),
+			);
+		};
+		const loose = b.notes.filter((n) => n.near === null);
+		const owner = state.me?.role === 'owner';
+
+		return h(
+			'section',
+			{},
+			h('a', { class: 'back', href: '#/boards' }, svg(LEFT), T.boards),
+			pageHead(
+				b.title,
+				h(
+					'span',
+					{ class: 'meta' },
+					status(b, true),
+					h('span', {}, T.frameCount(b.frames.length)),
+					h('span', {}, T.sectionCount(b.sections.length)),
+					h('span', {}, T.composedByOn(b.by, ago(b.createdAt))),
+					b.updatedAt !== b.createdAt ? h('span', {}, T.boardUpdated(ago(b.updatedAt))) : null,
+				),
+				h(
+					'a',
+					{ class: 'button primary', href: b.url, target: '_blank', rel: 'noopener' },
+					T.openIt,
+					svg(OUT),
+				),
+			),
+			h(
+				'div',
+				{ class: 'columns' },
+				h(
+					'div',
+					{ class: 'col' },
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.link),
+						h(
+							'div',
+							{ class: 'row' },
+							h('input', {
+								readOnly: true,
+								value: b.url,
+								'aria-label': T.link,
+								onfocus: (/** @type {Event} */ e) =>
+									/** @type {HTMLInputElement} */ (e.target).select(),
+							}),
+							copyButton(b.url),
+						),
+					),
+					h(
+						'div',
+						{ class: 'card layout' },
+						h('h2', {}, T.sections),
+						...b.sections.map((s, i) =>
+							h(
+								'div',
+								{ class: 'bsection' },
+								h('h3', {}, s.title || T.sectionN(i + 1)),
+								s.note ? h('p', { class: 'muted' }, s.note) : null,
+								h(
+									'ul',
+									{ class: 'rows' },
+									...b.frames.filter((f) => f.section === s.id).map(frameRow),
+								),
+							),
+						),
+						loose.length > 0
+							? h('div', { class: 'bsection' }, h('h3', {}, T.notes), ...loose.map(note))
+							: null,
+						h('p', { class: 'muted help' }, ...withCode(T.layoutHelp)),
+					),
+					h(
+						'div',
+						{ class: 'card log' },
+						h('h2', {}, T.activity),
+						activityList(activity, false, {}),
+					),
+				),
+				h(
+					'div',
+					{ class: 'col side' },
+					h(
+						'div',
+						{ class: 'card' },
+						h('h2', {}, T.settings),
+						h(
+							'div',
+							{ class: 'setting stack' },
+							h('b', {}, T.title),
+							h(
+								'div',
+								{ class: 'row' },
+								title,
+								h('button', { class: 'secondary', type: 'button', onclick: saveTitle }, T.save),
+							),
+						),
+						setting(T.expires, ttl),
+						b.deletedAt
+							? setting(
+									T.boardRemoved,
+									h(
+										'button',
+										{
+											class: 'secondary',
+											type: 'button',
+											onclick: () =>
+												run(
+													async () => void (await api('PATCH', `/boards/${id}`, { restore: true })),
+												),
+										},
+										T.restore,
+									),
+									T.boardRemovedHelp,
+								)
+							: setting(
+									T.remove,
+									h(
+										'button',
+										{
+											class: 'secondary danger',
+											type: 'button',
+											onclick: () => run(async () => void (await api('DELETE', `/boards/${id}`))),
+										},
+										T.remove,
+									),
+									T.boardRemoveHelp,
+								),
+						owner ? purgeSetting(b) : null,
+					),
+				),
+			),
+		);
+	}
+
+	// Deleting a board for good asks in place, as removing a member does: the question, Cancel and
+	// Delete take the place of the button, and Cancel has the focus, so Enter does not delete.
+	/** @param {Board} b */
+	function purgeSetting(b) {
+		const row = setting(T.purge, h('span'), T.purgeHelp);
+		/** @param {HTMLElement} control */
+		const swap = (control) => /** @type {Element} */ (row.lastElementChild).replaceWith(control);
+		const button = () => {
+			row.classList.remove('asking');
+			const ask = h(
+				'button',
+				{ class: 'secondary danger', type: 'button', onclick: confirm },
+				T.purge,
+			);
+			swap(ask);
+			return ask;
+		};
+		const confirm = () => {
+			const cancel = h(
+				'button',
+				{ class: 'secondary', type: 'button', onclick: () => button().focus() },
+				T.cancel,
+			);
+			const asking = h(
+				'span',
+				{ class: 'actions' },
+				h(
+					'span',
+					{ class: 'confirm', role: 'alert' },
+					h('b', {}, T.purgeQuestion(b.title)),
+					' ',
+					h('span', { class: 'muted' }, T.purgeConsequence),
+				),
+				cancel,
+				h(
+					'button',
+					{
+						class: 'danger',
+						type: 'button',
+						onclick: () =>
+							run(async () => {
+								await api('DELETE', `/boards/${b.id}?purge=1`);
+								state.notice = T.boardPurged(b.title);
+								location.hash = '#/boards';
+							}),
+					},
+					T.purge,
+				),
+			);
+			swap(asking);
+			row.classList.add('asking');
+			cancel.focus();
+		};
+		button();
+		return row;
+	}
+
 	async function teamView() {
 		const { members } = /** @type {{ members: Person[] }} */ (await api('GET', '/team'));
 		const owner = state.me?.role === 'owner';
@@ -1312,16 +1789,20 @@
 		return actions;
 	}
 
-	// The log of everything, by day, with the name of the mock each entry is about.
+	// The log of everything, by day, with the name of the mock or the board each entry is about.
 	/** @type {Activity[]} */
 	let older = [];
 	async function activityView() {
-		const [{ activity }, { mocks }] = await Promise.all([
+		const [{ activity }, { mocks }, { boards }] = await Promise.all([
 			/** @type {Promise<{ activity: Activity[] }>} */ (api('GET', '/activity?limit=50')),
 			/** @type {Promise<{ mocks: Mock[] }>} */ (api('GET', '/mocks?all=1')),
+			/** @type {Promise<{ boards: Board[] }>} */ (api('GET', '/boards?all=1')),
 		]);
 		/** @type {Record<string, string>} */
-		const names = Object.fromEntries(mocks.map((m) => [m.id, naming(m).name]));
+		const names = Object.fromEntries([
+			...mocks.map((m) => [m.id, naming(m).name]),
+			...boards.map((b) => [b.id, b.title]),
+		]);
 		older = activity;
 		const list = activityList(activity, true, names);
 		const more = h(
@@ -1394,10 +1875,14 @@
 									'span',
 									{},
 									' · ',
+									// Board entries carry the board's id where a mock's go; a purged
+									// board is named by the title its entry kept.
 									h(
 										'a',
-										{ href: `#/m/${a.mock_id}` },
-										names[a.mock_id] ?? `${a.mock_id.slice(0, 8)}…`,
+										{ href: `#/${a.action.startsWith('board.') ? 'b' : 'm'}/${a.mock_id}` },
+										names[a.mock_id] ??
+											(typeof a.detail?.title === 'string' ? a.detail.title : null) ??
+											`${a.mock_id.slice(0, 8)}…`,
 									),
 								)
 							: null,
@@ -1779,6 +2264,48 @@
 				`accettata come v${v} da ${by}`,
 			discardedBy: (/** @type {string} */ by) => `scartata da ${by}`,
 			because: (/** @type {string} */ r) => `Motivo: ${r}`,
+			boards: 'Board',
+			board: 'Board',
+			boardLive: 'Pubblica',
+			boardRemoved: 'Rimossa',
+			boardExpired: 'Scaduta',
+			boardsSub: (/** @type {number} */ live, /** @type {number} */ off) =>
+				`${live === 1 ? '1 pubblica' : `${live} pubbliche`}${off === 0 ? '' : off === 1 ? ', 1 rimossa o scaduta' : `, ${off} rimosse o scadute`}`,
+			boardSearch: 'Cerca per titolo',
+			boardFilter: 'Quali board',
+			boardFilterLive: 'Pubbliche',
+			boardFilterAll: 'Tutte',
+			noBoards:
+				'Ancora nessuna board: se ne compone una da terminale con `shard board add`, o dal server MCP.',
+			noBoardMatch: 'Nessuna board corrisponde.',
+			frames: 'Riquadri',
+			sections: 'Sezioni',
+			composedBy: 'Composta da',
+			actions: 'Azioni',
+			openBoard: 'Apri la board',
+			frameCount: (/** @type {number} */ n) => (n === 1 ? '1 riquadro' : `${n} riquadri`),
+			sectionCount: (/** @type {number} */ n) => (n === 1 ? '1 sezione' : `${n} sezioni`),
+			composedByOn: (/** @type {string} */ who, /** @type {string} */ when) =>
+				`composta da ${who}, ${when}`,
+			boardUpdated: (/** @type {string} */ when) => `aggiornata ${when}`,
+			sectionN: (/** @type {number} */ n) => `Sezione ${n}`,
+			entryPage: 'pagina iniziale',
+			latestVersion: 'ultima versione',
+			proposalOf: (/** @type {number} */ n) => `proposta ${n}`,
+			goneShard: 'Shard eliminato',
+			notes: 'Note',
+			layoutHelp:
+				'La disposizione si cambia da terminale (`shard board add`, `shard board push`), dal server MCP o con le API, non da questa pagina.',
+			title: 'Titolo',
+			boardRemoveHelp:
+				'Il link della board smette di funzionare, gli shard restano; si può ripristinare.',
+			boardRemovedHelp: 'Il link della board risponde come se non esistesse; si può ripristinare.',
+			purge: 'Elimina per sempre',
+			purgeHelp: 'La board e il suo link spariscono senza ritorno; gli shard non cambiano.',
+			purgeQuestion: (/** @type {string} */ t) => `Eliminare per sempre «${t}»?`,
+			purgeConsequence: 'Il link smette di funzionare e non si può più ripristinare.',
+			boardPurged: (/** @type {string} */ t) => `Board «${t}» eliminata per sempre.`,
+			inBoards: (/** @type {number} */ n) => `In ${n} board`,
 			settings: 'Impostazioni',
 			commentsHelp: 'Chi ha il link può commentare.',
 			removedTitle: 'Rimosso',
@@ -1904,6 +2431,24 @@
 					}`,
 					'proposal.accept': `ha accettato la proposta ${d.proposal} come versione ${d.version}`,
 					'proposal.discard': `ha scartato la proposta ${d.proposal}${d.reason ? `: «${d.reason}»` : ''}`,
+					'board.create': `ha composto la board${typeof d.frames === 'number' ? ` con ${d.frames === 1 ? '1 riquadro' : `${d.frames} riquadri`}` : ''}`,
+					'board.update': `ha cambiato la disposizione della board${typeof d.rev === 'number' ? ` (revisione ${d.rev}${typeof d.frames === 'number' ? `, ${d.frames === 1 ? '1 riquadro' : `${d.frames} riquadri`}` : ''})` : ''}`,
+					'board.edit':
+						Object.keys(d)
+							.map((k) =>
+								k === 'title'
+									? `ha rinominato la board in «${d.title}»`
+									: k === 'ttl'
+										? d.ttl
+											? 'ha cambiato la scadenza della board'
+											: 'ha tolto la scadenza della board'
+										: '',
+							)
+							.filter(Boolean)
+							.join(', ') || 'ha modificato la board',
+					'board.remove': 'ha rimosso la board',
+					'board.restore': 'ha ripristinato la board',
+					'board.purge': 'ha eliminato per sempre la board',
 				})[a] ?? a,
 		};
 	}
@@ -1982,6 +2527,47 @@
 				`accepted as v${v} by ${by}`,
 			discardedBy: (/** @type {string} */ by) => `discarded by ${by}`,
 			because: (/** @type {string} */ r) => `Reason: ${r}`,
+			boards: 'Boards',
+			board: 'Board',
+			boardLive: 'Live',
+			boardRemoved: 'Removed',
+			boardExpired: 'Expired',
+			boardsSub: (/** @type {number} */ live, /** @type {number} */ off) =>
+				`${live} live${off > 0 ? `, ${off} removed or expired` : ''}`,
+			boardSearch: 'Search by title',
+			boardFilter: 'Which boards',
+			boardFilterLive: 'Live',
+			boardFilterAll: 'All',
+			noBoards:
+				'No boards yet: compose one from a terminal with `shard board add`, or from the MCP server.',
+			noBoardMatch: 'No board matches.',
+			frames: 'Frames',
+			sections: 'Sections',
+			composedBy: 'Composed by',
+			actions: 'Actions',
+			openBoard: 'Open the board',
+			frameCount: (/** @type {number} */ n) => (n === 1 ? '1 frame' : `${n} frames`),
+			sectionCount: (/** @type {number} */ n) => (n === 1 ? '1 section' : `${n} sections`),
+			composedByOn: (/** @type {string} */ who, /** @type {string} */ when) =>
+				`composed by ${who}, ${when}`,
+			boardUpdated: (/** @type {string} */ when) => `updated ${when}`,
+			sectionN: (/** @type {number} */ n) => `Section ${n}`,
+			entryPage: 'entry page',
+			latestVersion: 'latest version',
+			proposalOf: (/** @type {number} */ n) => `proposal ${n}`,
+			goneShard: 'Deleted shard',
+			notes: 'Notes',
+			layoutHelp:
+				'The layout changes from a terminal (`shard board add`, `shard board push`), the MCP server or the API, not from this page.',
+			title: 'Title',
+			boardRemoveHelp: 'The link of the board stops working, the shards stay; it can be restored.',
+			boardRemovedHelp: 'The link of the board answers as if it never existed; it can be restored.',
+			purge: 'Delete for good',
+			purgeHelp: 'The board and its link are gone for good; the shards do not change.',
+			purgeQuestion: (/** @type {string} */ t) => `Delete "${t}" for good?`,
+			purgeConsequence: 'The link stops working and cannot be restored.',
+			boardPurged: (/** @type {string} */ t) => `Board "${t}" deleted for good.`,
+			inBoards: (/** @type {number} */ n) => (n === 1 ? 'In 1 board' : `In ${n} boards`),
 			settings: 'Settings',
 			commentsHelp: 'Whoever has the link can comment.',
 			removedTitle: 'Removed',
@@ -2104,6 +2690,24 @@
 					}`,
 					'proposal.accept': `accepted proposal ${d.proposal} as version ${d.version}`,
 					'proposal.discard': `discarded proposal ${d.proposal}${d.reason ? `: "${d.reason}"` : ''}`,
+					'board.create': `composed the board${typeof d.frames === 'number' ? ` with ${d.frames === 1 ? '1 frame' : `${d.frames} frames`}` : ''}`,
+					'board.update': `changed the layout of the board${typeof d.rev === 'number' ? ` (revision ${d.rev}${typeof d.frames === 'number' ? `, ${d.frames === 1 ? '1 frame' : `${d.frames} frames`}` : ''})` : ''}`,
+					'board.edit':
+						Object.keys(d)
+							.map((k) =>
+								k === 'title'
+									? `renamed the board to "${d.title}"`
+									: k === 'ttl'
+										? d.ttl
+											? 'changed the expiry of the board'
+											: 'removed the expiry of the board'
+										: '',
+							)
+							.filter(Boolean)
+							.join(', ') || 'edited the board',
+					'board.remove': 'removed the board',
+					'board.restore': 'restored the board',
+					'board.purge': 'deleted the board for good',
 				})[a] ?? a,
 		};
 	}
