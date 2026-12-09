@@ -39,8 +39,30 @@ export function count(n: number, noun: string): string {
 	return `${n} ${noun}${n === 1 ? '' : 's'}`;
 }
 
+/** A date as `YYYY-MM-DD HH:MM` in the local time zone of whoever runs the CLI; `-` for none. */
 export function formatDate(iso: string | null): string {
-	return iso ? iso.slice(0, 16).replace('T', ' ') : '-';
+	if (!iso) return '-';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso;
+	const two = (n: number) => String(n).padStart(2, '0');
+	return (
+		`${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` +
+		` ${two(d.getHours())}:${two(d.getMinutes())}`
+	);
+}
+
+/**
+ * A shard's name for people: the last part of its label without the extension, as the server
+ * names it on boards. Labels pushed before the CLI defaulted to a name are local paths, and the
+ * folders they name are nobody else's business.
+ */
+export function shardName(label: string): string {
+	const trimmed = label.trim();
+	const parts = trimmed.split(/[\\/]/).filter(Boolean);
+	let last = parts.pop() ?? trimmed;
+	// An index page is named after its folder, as the server and the management page name it.
+	if (/^index\.html?$/i.test(last) && parts.length > 0) last = parts.pop()!;
+	return last.replace(/\.html?$/i, '') || trimmed;
 }
 
 /** A comment as `/_api/mocks/<id>/comments` returns it. */
@@ -73,7 +95,7 @@ export function formatComments(
 	latest: number,
 	comments: Comment[],
 	all = false,
-	options: { proposals?: Proposal[]; only?: number } = {},
+	options: { proposals?: Proposal[]; only?: number; propose?: boolean } = {},
 ): string {
 	const proposals = options.proposals ?? [];
 	const replies = new Map<string, Comment[]>();
@@ -109,9 +131,12 @@ export function formatComments(
 			? [
 					`# Comments on ${url}`,
 					'',
-					`The link serves version ${latest}. Threads are numbered: push the fix with` +
-						' `shard push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out' +
-						' with `shard reply <file> <n> -m "<why>"`.',
+					`The link serves version ${latest}. Threads are numbered: ` +
+						(options.propose
+							? 'propose the fix with `shard push <file> --propose --resolves <n> -m "<what changed>"`' +
+								' (the latest version is not yours: the team decides what reaches the client)'
+							: 'push the fix with `shard push <file> --resolves <n> -m "<what changed>"`') +
+						', or answer one you leave out with `shard reply <file> <n> -m "<why>"`.',
 				]
 			: [
 					`# Comments on proposal ${options.only} of ${url}`,
@@ -196,21 +221,116 @@ export interface Activity {
 	detail: Record<string, unknown> | null;
 }
 
-// One line per entry, oldest at the bottom like the API's order: when, who, what, on which mock.
+/** What an entry of the activity log did, in words; an action this CLI does not know, as it is. */
+export function describeAction(action: string, detail: Record<string, unknown> | null): string {
+	const d = detail ?? {};
+	const resolving = (list: unknown) =>
+		Array.isArray(list) && list.length > 0
+			? `, resolving ${list.map((t) => `#${t}`).join(', ')}`
+			: '';
+	const merged = d.mergedFrom
+		? `, made on version ${d.mergedFrom} and merged onto version ${d.base}`
+		: '';
+	const frames = typeof d.frames === 'number' ? `, ${count(d.frames, 'frame')}` : '';
+	switch (action) {
+		case 'mock.create':
+			return 'published the shard';
+		case 'mock.push':
+			return (
+				`pushed version ${d.version}` +
+				(typeof d.forced === 'number' ? `, made on version ${d.forced} and forced` : '') +
+				resolving(d.resolves)
+			);
+		case 'mock.update':
+			return (
+				Object.keys(d)
+					.map((k) =>
+						k === 'label'
+							? `renamed the shard to "${shardName(String(d.label))}"`
+							: k === 'ttl'
+								? d.ttl
+									? 'changed the expiry'
+									: 'removed the expiry'
+								: k === 'comments'
+									? d.comments
+										? 'turned comments on'
+										: 'turned comments off'
+									: k === 'restore'
+										? 'restored the shard'
+										: `changed ${k}`,
+					)
+					.join(', ') || 'changed the shard'
+			);
+		case 'mock.remove':
+			return 'removed the shard';
+		case 'mock.purge':
+			return 'deleted a shard for good';
+		case 'proposal.create':
+			return `made proposal ${d.proposal}${merged}`;
+		case 'proposal.update':
+			return `updated proposal ${d.proposal}${merged}`;
+		case 'proposal.accept':
+			return `accepted proposal ${d.proposal} as version ${d.version}`;
+		case 'proposal.discard':
+			return `discarded proposal ${d.proposal}${d.reason ? `: "${d.reason}"` : ''}`;
+		case 'comment.reply':
+			return `replied to #${d.thread}`;
+		case 'comment.delete':
+			return 'deleted a comment';
+		case 'guest.invite':
+			return `gave ${d.name} a personal link`;
+		case 'guest.revoke':
+			return `revoked the personal link of ${d.name}`;
+		case 'team.add':
+			return `added ${d.name} to the team`;
+		case 'team.remove':
+			return `removed ${d.name} from the team`;
+		case 'team.invite':
+			return `made an invite for ${d.name === 'owner' ? 'the owner' : d.name}`;
+		case 'team.join':
+			return `connected ${d.device === 'cli' ? 'a terminal' : 'a browser'}`;
+		case 'board.create':
+			return `composed the board${frames}`;
+		case 'board.update':
+			return `changed the layout of the board${typeof d.rev === 'number' ? `, rev ${d.rev}` : ''}${frames}`;
+		case 'board.edit':
+			return 'title' in d
+				? `renamed the board to "${d.title}"`
+				: 'ttl' in d
+					? d.ttl
+						? 'changed the expiry of the board'
+						: 'removed the expiry of the board'
+					: 'edited the board';
+		case 'board.remove':
+			return 'removed the board';
+		case 'board.restore':
+			return 'restored the board';
+		case 'board.purge':
+			return 'deleted a board for good';
+		default: {
+			const rest = Object.entries(d)
+				.map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+				.join(' ');
+			return rest ? `${action} ${rest}` : action;
+		}
+	}
+}
+
+// One line per entry, newest first like the API's order: when, who, what, on which shard or board.
 /** The activity log as plain lines. */
 export function formatActivity(entries: Activity[]): string {
 	if (entries.length === 0) return 'no activity';
 	return entries
-		.map((e) => {
-			const detail = e.detail
-				? Object.entries(e.detail)
-						.map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
-						.join(' ')
-				: '';
-			return [formatDate(e.at), e.actor, e.action, e.mock_id ?? '', detail]
+		.map((e) =>
+			[
+				formatDate(e.at),
+				e.actor === 'owner' ? 'the owner' : e.actor,
+				describeAction(e.action, e.detail),
+				e.mock_id ?? '',
+			]
 				.filter(Boolean)
-				.join('  ');
-		})
+				.join('  '),
+		)
 		.join('\n');
 }
 
@@ -228,6 +348,7 @@ export interface VersionInfo {
 	message?: string;
 	by?: string;
 	fromProposal?: number;
+	proposedBy?: string;
 }
 
 /** A proposal as the API returns it, with the link of its preview. */
@@ -301,6 +422,9 @@ function proposalState(p: Proposal): string {
 	}
 }
 
+/** What goes under every proposal preview link the CLI prints: the link reaches the team only. */
+export const TEAM_PREVIEW = 'team preview: do not send it to the client';
+
 /**
  * The proposals of a shard: the open ones first, oldest first, then the decided ones, newest
  * first. Each says who made it, its state, the threads it answers, its message and its preview.
@@ -324,7 +448,7 @@ export function formatProposals(list: Proposal[]): string {
 			}
 			if (p.message) lines.push(`  "${p.message}"`);
 			if (p.state === 'discarded' && p.reason) lines.push(`  why discarded: "${p.reason}"`);
-			if (waiting(p)) lines.push(`  ${p.url}`);
+			if (waiting(p)) lines.push(`  ${p.url}`, `  ${TEAM_PREVIEW}`);
 			return lines.join('\n');
 		})
 		.join('\n');
@@ -448,26 +572,23 @@ export function parseSize(value: string): Size {
 		: { width: Number(match[1]) };
 }
 
-const TITLE_MAX = 200;
-const clip = (text: string) =>
-	text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 3)}...` : text;
-
 /** A shard named on the command line, with what `board new` needs to know of it. */
 export interface QuickShard {
 	id: string;
 	// The proposal the link named (`?p=<n>`): that frame shows it instead of the latest version.
 	proposal: number | null;
 	// The open proposals of the shard, for --proposals.
-	open: { n: number; by: string; message: string | null }[];
-	// Its pages, the entry first, for --pages.
+	open: { n: number }[];
+	// Its pages, in the order `boardPages` gives, for --pages.
 	pages: string[];
 }
 
 /**
  * The layout `shard board new` sends: one section with a frame per shard, or one section per
  * width when several are asked for. With `proposals` each shard's open proposals follow its
- * latest version, so the server draws a fork to each; with `pages` each page of a shard gets a
- * frame, so the links between them become arrows.
+ * latest version, so the server draws a fork to each; they carry no title, since the server names
+ * a proposal frame for the team and a stored title is what a guest could still read. With `pages`
+ * each page of a shard gets a frame, so the links between them become arrows.
  */
 export function quickBoard(
 	title: string,
@@ -482,10 +603,7 @@ export function quickBoard(
 			const on = page !== null && i > 0 ? { page } : {};
 			if (opts.proposals) {
 				frames.push({ shard: s.id, ...on });
-				for (const p of s.open) {
-					const what = `Proposal ${p.n} by ${p.by}${p.message ? `: ${p.message}` : ''}`;
-					frames.push({ shard: s.id, proposal: p.n, ...on, title: clip(what) });
-				}
+				for (const p of s.open) frames.push({ shard: s.id, proposal: p.n, ...on });
 			} else {
 				frames.push({
 					shard: s.id,
@@ -640,7 +758,8 @@ export function describeBoard(b: Board): string {
 		`  ${state}, rev ${b.rev}, ${count(b.frames.length, 'frame')}` +
 			(b.sections.length > 1 ? ` in ${b.sections.length} sections` : '') +
 			`, "${b.title}"`,
-		`  updated ${formatDate(b.updatedAt)} by ${b.by}, expires ${formatDate(b.expiresAt)}`,
+		`  updated ${formatDate(b.updatedAt)} by ${b.by === 'owner' ? 'the owner' : b.by},` +
+			` expires ${formatDate(b.expiresAt)}`,
 	].join('\n');
 }
 
@@ -658,13 +777,12 @@ export interface BoardShard {
  */
 export function formatBoard(b: Board, shards: Record<string, BoardShard>): string {
 	const out = [describeBoard(b), '', 'Shards:'];
-	const name = (id: string) => shards[id]?.label || id;
+	const name = (id: string) =>
+		shards[id] ? (shards[id].label ? shardName(shards[id].label) : id) : `${id} (gone)`;
 	for (const id of new Set(b.frames.map((f) => f.shard))) {
 		const s = shards[id];
 		out.push(
-			s
-				? `- ${name(id)}: ${s.url}${s.state === 'live' ? '' : ` (${s.state})`}`
-				: `- ${id}: deleted`,
+			s ? `- ${name(id)}: ${s.url}${s.state === 'live' ? '' : ` (${s.state})`}` : `- ${name(id)}`,
 		);
 	}
 	for (const s of b.sections) {
@@ -707,8 +825,47 @@ export function formatBoard(b: Board, shards: Record<string, BoardShard>): strin
 	return out.join('\n');
 }
 
-/** The pages of a shard a board can show, its entry first, then the others by path. */
-export function boardPages(entry: string, files: string[]): string[] {
-	const others = files.filter((f) => f !== entry && /\.html?$/i.test(f)).sort();
-	return [entry, ...others];
+const isPage = (path: string) => /\.html?$/i.test(path);
+
+/**
+ * The pages of a shard a board can show, in the order a visitor meets them: the entry, then the
+ * pages its links reach, breadth first, then the pages no link reaches, by path. `links` holds the
+ * pages each page links to, in the order they appear on it (`pageLinks`).
+ */
+export function boardPages(
+	entry: string,
+	files: string[],
+	links: Map<string, string[]> = new Map(),
+): string[] {
+	const pages = new Set(files.filter(isPage));
+	const seen = [entry];
+	for (let i = 0; i < seen.length; i++) {
+		for (const next of links.get(seen[i]) ?? []) {
+			if (pages.has(next) && !seen.includes(next)) seen.push(next);
+		}
+	}
+	return [...seen, ...[...pages].filter((p) => !seen.includes(p)).sort()];
+}
+
+/**
+ * The pages of a shard a page links to, as paths of the shard, in the order they appear: its
+ * relative links resolved against its folder, a link to a folder taken as its index.html.
+ */
+export function pageLinks(page: string, html: string, files: string[]): string[] {
+	const known = new Set(files.filter(isPage));
+	const out: string[] = [];
+	for (const ref of localRefs(html)) {
+		const target = ref.endsWith('/') ? `${ref}index.html` : ref;
+		if (!isPage(target)) continue;
+		const parts = page.split('/').slice(0, -1);
+		let inside = true;
+		for (const seg of target.split('/')) {
+			if (seg === '' || seg === '.') continue;
+			if (seg === '..') inside = parts.pop() !== undefined && inside;
+			else parts.push(seg);
+		}
+		const path = parts.join('/');
+		if (inside && known.has(path) && path !== page && !out.includes(path)) out.push(path);
+	}
+	return out;
 }

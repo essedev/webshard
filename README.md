@@ -15,7 +15,7 @@ publishes the next version.
 ```text
 $ shard push pricing.html --comments
 https://webshard.example/1551V8egh8RAsGSRKcSARK/
-  live, version 1, 23 files, comments on, "~/projects/app/pricing.html"
+  live, version 1, 23 files, comments on, "pricing"
   updated 2026-12-09 19:41, expires -
   link copied
 ```
@@ -109,17 +109,20 @@ reaches the screen:
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
 make deploy                       # runs the checks first
-printf %s "$TOKEN" | shard login --url https://webshard.example
+printf %s "$TOKEN" | shard login --url https://webshard.example --name "Your name"
 unset TOKEN
 ```
 
 The CLI saves the host and the token in `~/.config/webshard/config.json` with mode 600;
-`WEBSHARD_URL` and `WEBSHARD_TOKEN` override it.
+`WEBSHARD_URL` and `WEBSHARD_TOKEN` override it. `--name` is how the owner appears to the team and
+to guests, on versions, replies and the activity log; without it the CLI takes git's
+`user.name`, and with neither the owner reads "owner". The first name given stays; to give it
+later without the token again, `shard login --name "Your name" < /dev/null`.
 
 ## Usage
 
 ```bash
-shard push page.html                  # upload, print the link, copy it
+shard push page.html                  # upload, print the link (copied at a terminal)
 shard push page.html                  # again: same link, a new version
 shard versions page.html              # every version, each at its own /<id>/@<n>/ link
 shard push page.html --new            # a fresh link for the same file
@@ -129,20 +132,28 @@ shard ls                              # live shards (--all: removed and expired 
 shard ttl page.html none              # clear the expiry
 shard rm page.html                    # stop serving it, keep the files
 shard restore page.html               # serve it again
-shard rm page.html --purge            # delete the files for good
-shard pull <link> [dir]               # someone else's shard into a folder, to work on it
+shard rm page.html --purge            # delete it for good, after asking (--yes in a script)
+shard pull <link> [dir]               # someone else's shard into a folder, to propose from
 shard pull page.html                  # bring a local copy up to the latest version, merging
 ```
 
+A shard is labelled with the file's or folder's name (`pricing.html`, `flow`), never its local
+path, since the label shows on boards; `--label` gives another. The link goes to the clipboard
+only when a person runs the CLI at a terminal, never under an agent or a script (`--no-copy`:
+never); a proposal's preview link and a team invite are only printed.
+
 A push from a copy older than the latest version is refused and merged into the local files,
 three ways like git: look at the result and push again. Lines both sides changed are left
-between conflict markers, and `--force` replaces the newer versions instead.
+between conflict markers, and `--force` replaces the newer versions instead. A copy pulled from
+a shard whose latest version is someone else's proposes: a plain push there is refused, since it
+would reach the client at once, and `--publish` publishes anyway.
 
 ### Proposals
 
 ```bash
 shard push page.html --propose -m "Studio first" --resolves 3   # offer it to the team
 shard push page.html --propose 2 -m "Thinner border"           # update proposal 2
+shard push page.html --propose new -m "Cards instead"          # another one from the same copy
 shard proposals page.html             # open and decided proposals, with their links
 shard comments page.html --proposal 2 # the team's threads on proposal 2
 shard accept page.html 2              # publish it as the next version
@@ -154,7 +165,9 @@ threads (team only), and a comparison with the latest version in the review page
 publishes it and resolves the threads it answers; two proposals on the same thread are
 alternatives to choose from. When a newer version comes out, the server merges every open
 proposal onto it; one whose changes collide is marked as in conflict until whoever made it
-updates it. Guests and the plain link never see proposals.
+updates it; `shard pull <dir> --proposal <n>` of a proposal in conflict merges it here, markers
+included, to resolve and propose again. Guests and the plain link never see proposals: a
+proposal's preview link is for the team, never for the client.
 
 ### Comments
 
@@ -168,7 +181,7 @@ shard turns them on:
 ```bash
 shard push page.html --comments       # turn them on: anyone with the link comments
 shard invite page.html Mario          # a personal link: Mario's comments show as verified
-shard open page.html                  # open it with your own personal link
+shard open page.html                  # open it in the browser as you, a team member
 shard comments page.html              # open comments as Markdown, ready for an agent
 shard revoke page.html Mario          # Mario's link can no longer write
 shard comments page.html off          # hide the overlay again, comments are kept
@@ -223,6 +236,7 @@ shard board new "Varianti" pricing.html --proposals   # the latest version and e
 shard board new "Flusso" app/ --pages --at 390 --at 1440   # every page, on a phone and on a desktop
 shard board add <board> checkout.html --page pay.html --at 390
 shard board push board.json           # any layout, declared in JSON; again: same link
+shard board pull <board> board.json   # the current layout as JSON, to change and push again
 shard board show <board>              # sections, frames, notes, order
 shard board ls                        # the boards (--all: removed too)
 ```
@@ -231,7 +245,10 @@ A board is composed, by you or an agent, and the server places it: sections in r
 to the frame they are about, arrows from the links between its pages. In the browser you move
 around it and zoom, click a frame to use it (comment, open a proposal, follow its links) and play
 it in order when it has one. It shows each shard live: a new version appears on the board unless
-the frame pins a version. A frame holding a proposal stays empty for whoever is not on the team.
+the frame pins a version. A frame holding a proposal, with its notes and arrows, is left out for
+whoever is not on the team, so a board for a client does not rely on them; every other note is
+read by everyone with the link. A board file pushed again is refused when someone changed the
+board since it was pushed or pulled: `shard board pull` gets the current layout.
 
 ### MCP
 

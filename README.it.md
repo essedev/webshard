@@ -15,7 +15,7 @@ pubblica la versione successiva.
 ```text
 $ shard push pricing.html --comments
 https://webshard.example/1551V8egh8RAsGSRKcSARK/
-  live, version 1, 23 files, comments on, "~/projects/app/pricing.html"
+  live, version 1, 23 files, comments on, "pricing"
   updated 2026-12-09 19:41, expires -
   link copied
 ```
@@ -111,17 +111,21 @@ a schermo:
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
 make deploy                       # prima lancia i controlli
-printf %s "$TOKEN" | shard login --url https://webshard.example
+printf %s "$TOKEN" | shard login --url https://webshard.example --name "Il tuo nome"
 unset TOKEN
 ```
 
 La CLI salva host e token in `~/.config/webshard/config.json` con permessi 600;
-`WEBSHARD_URL` e `WEBSHARD_TOKEN` hanno la precedenza.
+`WEBSHARD_URL` e `WEBSHARD_TOKEN` hanno la precedenza. `--name` è il nome con cui il
+proprietario compare al team e agli ospiti, su versioni, risposte e registro delle attività;
+senza, la CLI prende lo `user.name` di git, e senza nessuno dei due il proprietario resta
+"owner". Il primo nome dato resta; per darlo più tardi senza ripassare il token,
+`shard login --name "Il tuo nome" < /dev/null`.
 
 ## Uso
 
 ```bash
-shard push page.html                  # carica, stampa il link, lo copia
+shard push page.html                  # carica, stampa il link (copiato se sei al terminale)
 shard push page.html                  # di nuovo: stesso link, una versione nuova
 shard versions page.html              # ogni versione, ciascuna al suo link /<id>/@<n>/
 shard push page.html --new            # un link nuovo per lo stesso file
@@ -131,20 +135,30 @@ shard ls                              # gli shard attivi (--all: anche rimossi e
 shard ttl page.html none              # toglie la scadenza
 shard rm page.html                    # smette di servirlo, tiene i file
 shard restore page.html               # lo serve di nuovo
-shard rm page.html --purge            # elimina i file per sempre
-shard pull <link> [cartella]          # lo shard di qualcun altro in una cartella, per lavorarci
+shard rm page.html --purge            # lo elimina per sempre, dopo averlo chiesto (--yes in uno script)
+shard pull <link> [cartella]          # lo shard di qualcun altro in una cartella, per proporre da lì
 shard pull page.html                  # porta una copia locale all'ultima versione, unendo
 ```
 
+Uno shard prende come etichetta il nome del file o della cartella (`pricing.html`, `flow`), mai
+il percorso locale, perché l'etichetta compare sulle board; `--label` ne dà un'altra. Il link
+finisce negli appunti solo quando una persona usa la CLI al terminale, mai sotto un agent o uno
+script (`--no-copy`: mai); il link di anteprima di una proposta e un invito al team vengono
+soltanto stampati.
+
 Un push da una copia più vecchia dell'ultima versione viene rifiutato e unito ai file locali, a
 tre vie come fa git: guarda il risultato e ripubblica. Le righe cambiate da entrambe le parti
-restano fra i marcatori di conflitto, e `--force` sostituisce invece le versioni più nuove.
+restano fra i marcatori di conflitto, e `--force` sostituisce invece le versioni più nuove. Una
+copia presa con pull da uno shard la cui ultima versione è di qualcun altro propone: lì un push
+semplice viene rifiutato, perché arriverebbe subito al cliente, e `--publish` pubblica lo
+stesso.
 
 ### Proposte
 
 ```bash
 shard push page.html --propose -m "Prima Studio" --resolves 3   # la offre al team
 shard push page.html --propose 2 -m "Bordo più sottile"        # aggiorna la proposta 2
+shard push page.html --propose new -m "Card invece"            # un'altra dalla stessa copia
 shard proposals page.html             # le proposte aperte e decise, con i loro link
 shard comments page.html --proposal 2 # i thread del team sulla proposta 2
 shard accept page.html 2              # la pubblica come versione successiva
@@ -155,8 +169,10 @@ Una proposta è una versione che il team guarda prima del cliente: ha un suo lin
 (solo team) e, nella review page, il confronto con l'ultima versione. Accettarla la pubblica e
 risolve i thread a cui risponde; due proposte sullo stesso thread sono alternative fra cui
 scegliere. Quando esce una versione nuova, il server ci unisce ogni proposta aperta; quella le
-cui modifiche si scontrano resta segnata in conflitto finché chi l'ha fatta non la aggiorna. Gli
-ospiti e il link normale non vedono mai le proposte.
+cui modifiche si scontrano resta segnata in conflitto finché chi l'ha fatta non la aggiorna;
+`shard pull <cartella> --proposal <n>` di una proposta in conflitto la unisce qui, marcatori
+compresi, da risolvere e riproporre. Gli ospiti e il link normale non vedono mai le proposte: il
+link di anteprima di una proposta è per il team, mai per il cliente.
 
 ### Commenti
 
@@ -170,7 +186,7 @@ commenti sono spenti finché uno shard non li accende:
 ```bash
 shard push page.html --comments       # li accende: chiunque abbia il link commenta
 shard invite page.html Mario          # un link personale: i commenti di Mario risultano verificati
-shard open page.html                  # lo apre con il tuo link personale
+shard open page.html                  # lo apre nel browser come te, membro del team
 shard comments page.html              # i commenti aperti in Markdown, pronti per un agent
 shard revoke page.html Mario          # il link di Mario non può più scrivere
 shard comments page.html off          # nasconde di nuovo l'overlay, i commenti restano
@@ -226,16 +242,20 @@ shard board new "Varianti" pricing.html --proposals   # l'ultima versione e ogni
 shard board new "Flusso" app/ --pages --at 390 --at 1440   # ogni pagina, su telefono e su desktop
 shard board add <board> checkout.html --page pay.html --at 390
 shard board push board.json           # qualunque disposizione, dichiarata in JSON; di nuovo: stesso link
-shard board show <board>              # sezioni, frame, note, ordine
+shard board pull <board> board.json   # la disposizione attuale in JSON, da cambiare e ripubblicare
+shard board show <board>              # sezioni, riquadri, note, ordine
 shard board ls                        # le board (--all: anche quelle rimosse)
 ```
 
 Una board si compone, da te o da un agent, e il server la dispone: le sezioni in righe, le note
-accanto al frame di cui parlano, le frecce dai link fra le sue pagine. Nel browser ti sposti e fai
-zoom, clicchi un frame per usarlo (commentare, aprire una proposta, seguire i suoi link) e la
-riproduci in ordine quando ne ha uno. Mostra ogni shard dal vivo: una versione nuova compare sulla
-board, a meno che il frame non ne fissi una. Un frame con una proposta resta vuoto per chi non è
-nel team.
+accanto al riquadro di cui parlano, le frecce dai link fra le sue pagine. Nel browser ti sposti e
+fai zoom, clicchi un riquadro per usarlo (commentare, aprire una proposta, seguire i suoi link) e
+la riproduci in ordine quando ne ha uno. Mostra ogni shard dal vivo: una versione nuova compare
+sulla board, a meno che il riquadro non ne fissi una. Un riquadro con una proposta, con le sue
+note e frecce, non c'è per chi non è nel team, quindi una board per un cliente non ci conta; ogni
+altra nota la legge chiunque abbia il link. Un file di board ripubblicato viene rifiutato quando
+qualcuno ha cambiato la board dopo il push o il pull: `shard board pull` prende la disposizione
+attuale.
 
 ### MCP
 

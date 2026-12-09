@@ -15,7 +15,8 @@ import {
 	writeFile,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { type Files, type Labels, isText, mergeFiles } from '../src/merge.ts';
 import {
@@ -49,8 +50,11 @@ import {
 	parseShardLink,
 	parseSize,
 	boardPages,
+	pageLinks,
 	quickBoard,
 	resolveFrames,
+	shardName,
+	TEAM_PREVIEW,
 } from './lib.ts';
 
 const CONFIG_DIR = join(homedir(), '.config', 'webshard');
@@ -75,23 +79,27 @@ const BOARDS_FILE = join(CONFIG_DIR, 'boards.json');
 const HELP = `shard - self-hosted artifacts for any HTML, on webshard
 
   shard push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
-            [--comments] [-m "what changed"] [--resolves 1,2] [--force]
-      Uploads a shard as a new version and prints its link. A file already pushed goes back to
-      the same link; --new gives it a fresh one. A single HTML file brings along the relative
-      files it uses. --with adds files or folders the page loads from JavaScript; they are
-      remembered. --comments turns comments on. -m gives the version a message; --resolves
+            [--comments] [-m "what changed"] [--resolves 1,2] [--force] [--publish]
+      Uploads a shard as a new version and prints its link: everyone with the link sees it at
+      once. A file already pushed goes back to the same link; --new gives it a fresh one. The
+      label defaults to the file's or folder's name. A single HTML file brings along the
+      relative files it uses. --with adds files or folders the page loads from JavaScript; they
+      are remembered. --comments turns comments on. -m gives the version a message; --resolves
       resolves those threads with the new version and that message. A push made from an older
       version than the latest is refused: the newer one is merged into the local files instead,
       to look at and push again (exit 2 when conflicts are left to resolve, 1 otherwise).
-      --force publishes the local files anyway, replacing what came out meanwhile.
-  shard push <file.html|dir> --propose [n] [-m "what changed"] [--resolves 1,2]
+      --force publishes the local files anyway, replacing what came out meanwhile. A pulled copy
+      whose latest version is someone else's is proposed, not pushed: --publish pushes it anyway.
+  shard push <file.html|dir> --propose [n|new] [-m "what changed"] [--resolves 1,2]
       Offers the local files to the team as a proposal on the same link, without publishing
-      them; with n, updates proposal n. A proposal made from an older version is merged onto
-      the latest one by the server; on a conflict the marked files are written here (exit 2).
+      them; with n, updates proposal n (a copy holding a proposal needs n, or new for another).
+      A proposal made from an older version is merged onto the latest one by the server; on a
+      conflict the marked files are written here (exit 2). Its preview link is for the team.
   shard pull <link|id|path> [dir] [--proposal n]
-      A shard's latest version into a new folder (default: named after the shard, here), to push
-      or propose from. On a path already pushed or pulled, brings it to the latest version,
-      merging local changes (exit 2 on conflicts). --proposal n takes that proposal instead.
+      A shard's latest version into a new folder (default: named after the shard, here), to
+      propose or push from. On a path already pushed or pulled, brings it to the latest version,
+      merging local changes (exit 2 on conflicts). --proposal n takes that proposal instead,
+      merged here with the latest version when it is in conflict with it.
   shard proposals <id|path>        The proposals, open ones first, with their preview links
   shard accept <id|path> <n>       Publishes proposal n as the next version
   shard discard <id|path> <n> [-m "why"]  Closes proposal n without publishing it
@@ -99,7 +107,8 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
   shard info <id|path>             Details of one shard
   shard versions <id|path>         Every version pushed, each with its own link
   shard ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
-  shard rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
+  shard rm <id|path> [--purge [--yes]]  Stops serving it (--purge: deletes it for good, after
+                                   asking, or with --yes when no one is at the terminal)
   shard restore <id|path>          Serves a removed shard again
   shard comments <id|path> [--all] [--proposal n]
       Open comments as Markdown, for you or an agent (--all: resolved too; --proposal: only the
@@ -109,13 +118,15 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
   shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
   shard reviewers <id|path>        Who has a personal link, revoked ones included
   shard revoke <id|path> <name>    Stops the personal link of that name from writing
-  shard open <id|path>             Opens the shard in the browser as yourself, a member of the team
+  shard open <id|path>             Opens the shard in the browser as you, a team member
   shard team [ls]                  The team, with the devices of each member
   shard team add <name>            Adds a member and prints their one-time invite (owner)
   shard team link [<name>]         Another one-time invite, for a member or for yourself
   shard team rm <name>             Removes a member: their keys stop, their comments stay (owner)
   shard log [<id|path>] [--limit n] Who did what, newest first
-  shard login [--url https://host]  Saves the server and the token, or a team invite (from stdin)
+  shard login [--url https://host] [--name "Your name"]
+      Saves the server and the token, or a team invite, read from stdin. With the owner's token
+      it names the owner (--name, or git's user.name), so the team and guests see that name.
 
 Boards lay pages of shards side by side at one link: the variants of a proposal, the screens of
 a flow, one page at two widths. They show the shards live; a pinned version stays pinned.
@@ -123,13 +134,18 @@ a flow, one page at two widths. They show the shards live; a pinned version stay
   shard board new "<title>" <shard>... [--proposals] [--pages] [--at 390|1440|WxH]...
             [--section "title"] [--order] [--ttl 30d] [--no-copy]
       One section with a frame per shard, and prints the link. --proposals puts each open
-      proposal next to the latest version; --pages shows every page of each shard, so the links
-      between them become arrows; each --at is a width, in a section of its own when there are
-      several; --order makes the frames a sequence to play.
+      proposal next to the latest version (the team sees those frames, guests do not); --pages
+      shows every page of each shard in the order its links reach them, so the links become
+      arrows; each --at is a width, in a section of its own when there are several; --order
+      makes the frames a sequence to play.
   shard board push <board.json> [--ttl 30d] [--new] [--force]
       The board a JSON layout describes (docs/features/BOARDS.md), at the same link when that
       file was pushed before. A frame's "shard" may be a path pushed, relative to the file, or a
-      link. Refused when the board changed since it was last read; --force replaces it anyway.
+      link. Refused when the board changed since the file was pushed or pulled; --force
+      replaces it anyway.
+  shard board pull <board> [file.json]
+      The board's current layout into a JSON file (default: the file it was pushed from, or one
+      named after its title), to change and push again.
   shard board add <board> <shard> [--page p] [--version n | --proposal n] [--at W[xH]]
             [--section "title"] [--title "..."]
       One more frame, at the end of that section (a new one when no section has that title) or
@@ -137,8 +153,11 @@ a flow, one page at two widths. They show the shards live; a pinned version stay
   shard board show <board>         Sections and frames with their ids, notes, order and arrows
   shard board ls [--all]           Live boards (--all: also removed and expired)
   shard board title <board> "<title>"  Renames it
-  shard board rm <board> [--purge]  Stops serving it (--purge: deletes it for good)
+  shard board rm <board> [--purge [--yes]]  Stops serving it (--purge: deletes it for good)
   shard board restore <board>      Serves a removed board again
+
+A link printed at a terminal is also copied to the clipboard (--no-copy: never); a proposal's
+preview link and a team invite are only printed.
 
 Config: WEBSHARD_URL and WEBSHARD_TOKEN, or ${CONFIG_FILE}.`;
 
@@ -227,6 +246,18 @@ async function api(method: string, path: string, body?: FormData | object): Prom
 async function getMock(id: string): Promise<Mock> {
 	return (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
 }
+
+type Me = { name: string; role: 'owner' | 'member' };
+let whoami: Promise<Me> | undefined;
+
+/** Who the saved key or token is: the name the server logs actions under, and the role. */
+function me(): Promise<Me> {
+	whoami ??= api('GET', '/me').then((res) => res.json() as Promise<Me>);
+	return whoami;
+}
+
+/** A person as the CLI names them: "the owner" for an owner who never gave a name. */
+const person = (name: string) => (name === 'owner' ? 'the owner' : name);
 
 interface Bundle {
 	files: Map<string, string>; // path inside the mock -> file on disk
@@ -371,6 +402,9 @@ interface Local {
 	// The proposal the files hold, when they were pulled or proposed as one, and its revision.
 	proposal?: number;
 	rev?: number;
+	// Made by `shard pull`: the shard may be someone else's, so a plain push refuses to publish
+	// over a latest version that is not yours.
+	pulled?: boolean;
 	entry: string;
 	// Shard path to the SHA-256 of that file in the version or proposal last synced: local
 	// changes are told apart from it without asking the server.
@@ -386,8 +420,10 @@ async function readState() {
 
 async function saveLocal(key: string, local: Local): Promise<void> {
 	const { registry, bases } = await readState();
+	// A pulled copy stays one through every later sync of the same shard.
+	const pulled = local.pulled ?? (bases[key]?.id === local.id && bases[key]?.pulled);
 	registry[key] = local.id;
-	bases[key] = local;
+	bases[key] = { ...local, ...(pulled ? { pulled: true } : {}) };
 	await writePrivate(REGISTRY_FILE, registry);
 	await writePrivate(BASES_FILE, bases);
 }
@@ -434,19 +470,47 @@ function describe(m: Mock): string {
 		m.url,
 		`  ${state}, version ${m.version}, ${count(m.files.length, 'file')}${m.comments ? ', comments on' : ''}` +
 			(m.openProposals ? `, ${count(m.openProposals, 'open proposal')}` : '') +
-			(m.label ? `, "${m.label}"` : ''),
+			(m.label ? `, "${shardName(m.label)}"` : ''),
 		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
 	].join('\n');
 }
 
-function copy(text: string): boolean {
-	if (process.platform !== 'darwin') return false;
+// The clipboard is the user's: a link goes in only when a person reads this output at a terminal,
+// never when an agent or a script runs the CLI, and never a credential (a team invite) or a link
+// meant for the team only (a proposal's preview), which are printed instead.
+/** Copies a link for the person at the terminal, and says so only when it did. */
+function offerCopy(url: string, values: Record<string, unknown>): void {
+	if (values['no-copy'] || !process.stdout.isTTY || process.platform !== 'darwin') return;
 	try {
-		execFileSync('pbcopy', { input: text });
-		return true;
+		execFileSync('pbcopy', { input: url, stdio: ['pipe', 'ignore', 'ignore'] });
 	} catch {
-		return false;
+		return;
 	}
+	console.log('  link copied');
+}
+
+/**
+ * Asks before something that cannot be undone. Without a person at the terminal it is refused
+ * unless `--yes` says the caller means it.
+ */
+async function confirm(question: string, values: Record<string, unknown>): Promise<void> {
+	if (values.yes) return;
+	if (!process.stdin.isTTY || !process.stdout.isTTY) {
+		throw new Error(`${question}: nobody is at the terminal to answer, add --yes to go ahead`);
+	}
+	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	try {
+		// Ctrl-D closes the question: the same as no.
+		const answer = await rl.question(`${question}? [y/N] `).catch(() => '');
+		if (!/^y(es)?$/i.test(answer.trim())) throw new Error('nothing was deleted');
+	} finally {
+		rl.close();
+	}
+}
+
+/** A word for a shell command line, quoted when it needs to be. */
+function quote(word: string): string {
+	return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -601,7 +665,10 @@ function report(out: Synced, theirs: string, then: string): void {
 	);
 }
 
-async function push(target: string, values: Record<string, unknown>, proposalArg?: number) {
+/** `--propose` alone, `--propose n` or `--propose new`, as `main` reads it. */
+type ProposeArg = number | 'new' | undefined;
+
+async function push(target: string, values: Record<string, unknown>, proposalArg?: ProposeArg) {
 	if (!existsSync(target)) throw new Error(`${target} does not exist`);
 	const found = await registered(target);
 	const key = found?.key ?? (await realpath(target));
@@ -621,12 +688,29 @@ async function push(target: string, values: Record<string, unknown>, proposalArg
 	}
 	if (values.propose)
 		return proposeFrom(target, key, known, local, bundle, files, values, proposalArg);
+	let current: Mock | undefined;
 	if (local?.proposal !== undefined) {
-		const p = (await getMock(local.id)).proposals.find((x) => x.n === local.proposal);
+		current = await getMock(local.id);
+		const p = current.proposals.find((x) => x.n === local.proposal);
 		if (p && (p.state === 'open' || p.state === 'conflict')) {
 			throw new Error(
-				`${target} holds proposal ${p.n}: update it with "shard push ${target} --propose ${p.n}",` +
-					` or publish it with "shard accept ${target} ${p.n}"`,
+				`${target} holds proposal ${p.n}: update it with "shard push ${quote(target)} --propose ${p.n}",` +
+					` or publish it with "shard accept ${quote(target)} ${p.n}"`,
+			);
+		}
+	}
+	// A copy pulled from someone else's shard proposes by default: a push would reach everyone
+	// with the link, the client included, over a version its author still owns.
+	if (local?.pulled && !values.publish) {
+		current ??= await getMock(local.id);
+		const top = current.versions.find((v) => v.n === current!.version);
+		const by = top?.by;
+		const mine = (await me()).name;
+		// A version accepted from my own proposal is mine to build on, whoever accepted it.
+		if (by && by !== mine && top?.proposedBy !== mine) {
+			throw new Error(
+				`the latest version is ${person(by)}'s: propose it with --propose, or publish anyway` +
+					' with --publish',
 			);
 		}
 	}
@@ -648,15 +732,19 @@ async function push(target: string, values: Record<string, unknown>, proposalArg
 			mock = (await (await api('PUT', `/mocks/${known}`, form)).json()) as Mock;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 409 && typeof e.body.latest === 'number') {
-				return behind(target, key, local!, bundle, e.body);
+				return behind(target, key, local!, bundle, e.body, values);
 			}
 			if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 410)) throw e;
 			console.warn('the previous link was removed: this push gets a new one');
 		}
 	}
 	if (!mock) {
-		const home = homedir();
-		const label = opts.label ?? (isInside(home, key) ? `~/${relative(home, key)}` : key);
+		// The file's or folder's name, never the path: the label reaches guests on boards, and the
+		// folders above it are the publisher's own business.
+		// The file's or the folder's name, never the local path; an index page takes its folder's.
+		const label =
+			opts.label ??
+			(/^index\.html?$/i.test(basename(key)) ? basename(dirname(key)) : basename(key));
 		if (opts.resolves) throw new Error('--resolves needs a shard that already has threads');
 		mock = (await (
 			await api('POST', '/mocks', upload(files, bundle.entry, { ...opts, label }))
@@ -675,7 +763,32 @@ async function push(target: string, values: Record<string, unknown>, proposalArg
 	console.log(describe(mock));
 	if (!mock.live)
 		console.warn('  not served: it has expired, set a new expiry with --ttl or "shard ttl"');
-	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
+	if (opts.resolves) {
+		console.log(`  resolved ${threadList(opts.resolves)} with version ${mock.version}`);
+	}
+	reportConflicts(mock);
+	offerCopy(mock.url, values);
+}
+
+/** `1,2` as `#1, #2`. */
+const threadList = (resolves: string) =>
+	resolves
+		.split(',')
+		.map((t) => t.trim())
+		.filter(Boolean)
+		.map((t) => `#${t}`)
+		.join(', ');
+
+// After a new version (a push or an accepted proposal) the server merges every open proposal onto
+// it: the ones it could not merge are named, since their authors have to update them.
+function reportConflicts(m: Mock): void {
+	for (const p of m.proposals ?? []) {
+		if (p.state !== 'conflict') continue;
+		console.log(
+			`  proposal ${p.n} by ${person(p.by)} now conflicts with version ${m.version}:` +
+				` ${person(p.by)} has to update it before it can be accepted`,
+		);
+	}
 }
 
 // A push refused because newer versions came out after its base: they are merged into the local
@@ -686,7 +799,8 @@ async function behind(
 	local: Local,
 	bundle: Bundle,
 	body: Record<string, unknown>,
-	propose?: { n?: number },
+	values: Record<string, unknown>,
+	propose?: { n: ProposeArg },
 ): Promise<void> {
 	const m = await getMock(local.id);
 	const what = propose ? `this proposal` : 'this push';
@@ -697,7 +811,11 @@ async function behind(
 	const top = versionOf(m, m.version);
 	const base = await fetchSnapshot(m.id, 'versions', local.base, versionOf(m, local.base).files);
 	const theirs = await fetchSnapshot(m.id, 'versions', top.n, top.files);
-	const mine = propose ? (propose.n ? `proposal ${propose.n}` : 'proposal') : 'local';
+	const mine = propose
+		? typeof propose.n === 'number'
+			? `proposal ${propose.n}`
+			: 'proposal'
+		: 'local';
 	const out = await sync(
 		key,
 		bundle,
@@ -711,9 +829,16 @@ async function behind(
 			...(local.proposal !== undefined ? { proposal: local.proposal, rev: local.rev } : {}),
 		},
 	);
-	const again = propose
-		? `shard push ${target} --propose${propose.n ? ` ${propose.n}` : ''} -m "<what changed>"`
-		: `shard push ${target}`;
+	// The same command again, with the message and the threads it was given: nothing to retype.
+	const message = values.message as string | undefined;
+	const resolves = values.resolves as string | undefined;
+	const again = [
+		`shard push ${quote(target)}`,
+		propose ? ` --propose${propose.n !== undefined ? ` ${propose.n}` : ''}` : '',
+		!propose && values.publish ? ' --publish' : '',
+		message !== undefined ? ` -m ${quote(message)}` : propose ? ' -m "<what changed>"' : '',
+		resolves !== undefined ? ` --resolves ${quote(resolves)}` : '',
+	].join('');
 	if (out.conflicts.length === 0) {
 		console.log(`\nversion ${top.n} merged cleanly into ${target}: look at it, then: ${again}`);
 		report(out, `version ${top.n}`, `push again: ${again}`);
@@ -746,12 +871,23 @@ async function proposeFrom(
 	bundle: Bundle,
 	files: Files,
 	values: Record<string, unknown>,
-	n: number | undefined,
+	arg: ProposeArg,
 ): Promise<void> {
 	if (!known) throw new Error(`${target} has no shard yet: push it first, or pull the shard`);
-	for (const flag of ['ttl', 'label', 'comments', 'new', 'force']) {
+	for (const flag of ['ttl', 'label', 'comments', 'new', 'force', 'publish']) {
 		if (values[flag] !== undefined) throw new Error(`--${flag} belongs to a push, not a proposal`);
 	}
+	// A copy holding a proposal that is still open would otherwise make a second one, the same
+	// change twice for the team to tell apart: the author says which they mean.
+	if (arg === undefined && local?.proposal !== undefined) {
+		const held = (await getMock(known)).proposals.find((p) => p.n === local.proposal);
+		if (held && (held.state === 'open' || held.state === 'conflict')) {
+			throw new Error(
+				`this copy holds proposal ${held.n}: --propose ${held.n} updates it, --propose new makes another`,
+			);
+		}
+	}
+	const n = typeof arg === 'number' ? arg : undefined;
 	const form = upload(files, bundle.entry, {
 		message: values.message as string | undefined,
 		resolves: values.resolves as string | undefined,
@@ -765,7 +901,7 @@ async function proposeFrom(
 		p = (await res.json()) as Proposal;
 	} catch (e) {
 		if (e instanceof ApiError && e.status === 409 && typeof e.body.latest === 'number' && local) {
-			return behind(target, key, local, bundle, e.body, { n });
+			return behind(target, key, local, bundle, e.body, values, { n: arg });
 		}
 		throw e;
 	}
@@ -777,15 +913,16 @@ async function proposeFrom(
 		const merged = await fetchSnapshot(known, 'proposals', p.n, p.files);
 		const out = await sync(key, bundle, null, merged, { mine: '', theirs: '' }, next);
 		console.log(`proposal ${p.n}, ${p.state}: ${p.url}`);
+		console.log(`  ${TEAM_PREVIEW}`);
 		console.log(`  merged onto version ${p.base}: the local files now hold the merged result`);
 		report(out, `proposal ${p.n}`, '');
 	} else {
 		await saveLocal(key, { ...next, files: hashes(files) });
 		console.log(`proposal ${p.n}, ${p.state}, on version ${p.base}: ${p.url}`);
+		console.log(`  ${TEAM_PREVIEW}`);
 	}
 	if (p.resolves.length > 0) console.log(`  answers ${p.resolves.map((t) => `#${t}`).join(', ')}`);
 	console.log('  the link keeps serving the latest version until the proposal is accepted');
-	if (!values['no-copy'] && copy(p.url)) console.log('  link copied');
 }
 
 // `shard pull`: a shard into a new folder, or a path already here brought to the latest version
@@ -819,6 +956,40 @@ async function pull(target: string, dir: string | undefined, proposalOpt: number
 	return fresh(id, dir, proposal);
 }
 
+/**
+ * The files of a proposal in conflict, merged here with the latest version the same way a
+ * refused push is: the markers land in the files, for whoever updates the proposal to resolve.
+ */
+async function mergeConflicted(
+	m: Mock,
+	p: Proposal,
+	files: Files,
+): Promise<{ files: Files; conflicts: string[]; top: VersionInfo; theirs: Files }> {
+	const top = versionOf(m, m.version);
+	const base = await fetchSnapshot(m.id, 'versions', p.base, versionOf(m, p.base).files);
+	const theirs = await fetchSnapshot(m.id, 'versions', top.n, top.files);
+	const merged = await mergeFiles(base, files, theirs, {
+		mine: `proposal ${p.n}`,
+		theirs: `version ${top.n}`,
+	});
+	return { files: merged.files, conflicts: merged.conflicts, top, theirs };
+}
+
+// What to run next in a copy of a proposal merged with the latest version.
+function conflictNext(shown: string, p: Proposal, top: number, conflicts: string[]): void {
+	if (conflicts.length === 0) {
+		console.log(
+			`  merged cleanly with version ${top}: look at it, then update the proposal with` +
+				` "shard push ${quote(shown)} --propose ${p.n}"`,
+		);
+		return;
+	}
+	console.log(`  in conflict with version ${top}: resolve the markers in`);
+	for (const path of conflicts) console.log(`    ${join(shown, ...path.split('/'))}`);
+	console.log(`  then shard push ${quote(shown)} --propose ${p.n}`);
+	process.exitCode = EXIT_CONFLICTS;
+}
+
 async function fresh(id: string, dir: string | undefined, proposal: number | undefined) {
 	const m = await getMock(id);
 	const p = proposal === undefined ? null : undecided(proposalOf(m, proposal));
@@ -830,37 +1001,53 @@ async function fresh(id: string, dir: string | undefined, proposal: number | und
 			throw new Error(`${folder} is not empty: pass a new or empty folder`);
 		}
 	}
-	const files = p
+	let files = p
 		? await fetchSnapshot(id, 'proposals', p.n, p.files)
 		: await fetchSnapshot(id, 'versions', snapshot.n, snapshot.files);
+	// The files the local copy counts its changes from, and the version they start from.
+	let synced = files;
+	let base = p ? p.base : snapshot.n;
+	let entry = snapshot.entry;
+	const merged = p?.state === 'conflict' ? await mergeConflicted(m, p, files) : null;
+	if (merged) {
+		files = merged.files;
+		synced = merged.theirs;
+		base = merged.top.n;
+		if (!files.has(entry)) entry = merged.top.entry;
+	}
 	await mkdir(folder, { recursive: true });
 	const key = await realpath(folder);
 	for (const [path, bytes] of files) {
+		if (!isSafePath(path)) throw new Error(`the shard has a file at an unsafe path: ${path}`);
 		const full = join(key, ...path.split('/'));
 		await mkdir(dirname(full), { recursive: true });
 		await writeFile(full, bytes);
 	}
 	await saveLocal(key, {
 		id,
-		base: p ? p.base : snapshot.n,
+		base,
 		...(p ? { proposal: p.n, rev: p.rev } : {}),
-		entry: snapshot.entry,
-		files: hashes(files),
+		entry,
+		files: hashes(synced),
+		pulled: true,
 	});
 	const shown = relative(process.cwd(), key) || '.';
 	console.log(
 		p
-			? `proposal ${p.n} by ${p.by} (made on version ${p.base}) of ${m.url} in ${shown}/`
+			? `proposal ${p.n} by ${person(p.by)} (made on version ${p.base}) of ${m.url} in ${shown}/`
 			: `version ${snapshot.n} of ${m.url} in ${shown}/`,
 	);
-	console.log(`  ${count(files.size, 'file')}, the page is ${join(shown, snapshot.entry)}`);
-	if (p?.state === 'conflict') {
+	console.log(`  ${count(files.size, 'file')}, the page is ${join(shown, entry)}`);
+	if (merged) return conflictNext(shown, p!, merged.top.n, merged.conflicts);
+	if (p)
+		return console.log(`  update the proposal with "shard push ${quote(shown)} --propose ${p.n}"`);
+	const by = snapshot.by;
+	if (by && by !== (await me()).name) {
 		console.log(
-			`  it conflicts with version ${m.version}: "shard push ${shown} --propose ${p.n}" merges it` +
-				' here and shows what to resolve',
+			`  propose your changes with "shard push ${quote(shown)} --propose": the version is` +
+				` ${person(by)}'s, and --publish would show yours to everyone with the link at once`,
 		);
-	} else if (p) console.log(`  update the proposal with "shard push ${shown} --propose ${p.n}"`);
-	else console.log(`  push it with "shard push ${shown}", or propose it with --propose`);
+	} else console.log(`  push it with "shard push ${quote(shown)}", or propose it with --propose`);
 }
 
 function undecided(p: Proposal): Proposal {
@@ -911,6 +1098,19 @@ async function update(
 			);
 		}
 		const theirs = await fetchSnapshot(m.id, 'proposals', p.n, p.files);
+		// Untouched here and in conflict on the server: the copy gets the proposal merged with the
+		// latest version, markers and all, as a fresh pull does.
+		if (p.state === 'conflict' && !changed) {
+			const merged = await mergeConflicted(m, p, theirs);
+			const entry = nextEntry(bundle, merged.files.has(p.entry) ? p : merged.top);
+			const next = { id: m.id, base: merged.top.n, proposal: p.n, rev: p.rev, entry };
+			const out = await sync(key, bundle, null, merged.files, { mine: '', theirs: '' }, next);
+			// What the copy counts its changes from is the latest version, not the merged files.
+			await saveLocal(key, { ...next, files: hashes(merged.theirs) });
+			console.log(`${target} holds proposal ${p.n} by ${person(p.by)}, made on version ${p.base}`);
+			report(out, `proposal ${p.n}`, '');
+			return conflictNext(target, p, merged.top.n, merged.conflicts);
+		}
 		const base = changed
 			? await fetchSnapshot(m.id, 'versions', local.base, versionOf(m, local.base).files)
 			: null;
@@ -923,8 +1123,18 @@ async function update(
 			{ mine: 'local', theirs: `proposal ${p.n}` },
 			next,
 		);
-		console.log(`${target} holds proposal ${p.n} by ${p.by}, made on version ${p.base}`);
-		report(out, `proposal ${p.n}`, `update the proposal: shard push ${target} --propose ${p.n}`);
+		console.log(`${target} holds proposal ${p.n} by ${person(p.by)}, made on version ${p.base}`);
+		report(
+			out,
+			`proposal ${p.n}`,
+			`update the proposal: shard push ${quote(target)} --propose ${p.n}`,
+		);
+		if (p.state === 'conflict') {
+			console.log(
+				`  it is in conflict with version ${m.version}: "shard push ${quote(target)} --propose ${p.n}"` +
+					' merges it here and shows what to resolve',
+			);
+		}
 		if (out.conflicts.length > 0) process.exitCode = EXIT_CONFLICTS;
 		return;
 	}
@@ -960,10 +1170,13 @@ async function update(
 		{ mine: 'local', theirs: `version ${top.n}` },
 		next,
 	);
+	const someoneElse = top.by !== undefined && top.by !== (await me()).name;
 	const then =
 		held !== undefined
-			? `update the proposal: shard push ${target} --propose ${held}`
-			: `push it: shard push ${target} (or --propose)`;
+			? `update the proposal: shard push ${quote(target)} --propose ${held}`
+			: someoneElse
+				? `propose it: shard push ${quote(target)} --propose`
+				: `push it: shard push ${quote(target)} (or --propose)`;
 	console.log(
 		forward || out.even
 			? `${target} is now at version ${top.n}`
@@ -989,10 +1202,13 @@ async function accept(target: string, n: number) {
 	const res = await api('POST', `/mocks/${id}/proposals/${n}/accept`);
 	const { version, proposal } = (await res.json()) as { version: VersionInfo; proposal: Proposal };
 	const m = await getMock(id);
-	console.log(`proposal ${n} by ${proposal.by} is version ${version.n}, served at ${m.url}`);
+	console.log(
+		`proposal ${n} by ${person(proposal.by)} is version ${version.n}, served at ${m.url}`,
+	);
 	if (proposal.resolves.length > 0) {
 		console.log(`  resolved ${proposal.resolves.map((t) => `#${t}`).join(', ')}`);
 	}
+	reportConflicts(m);
 	// A copy here that holds exactly this proposal now holds that version.
 	const { registry, bases } = await readState();
 	for (const [key, local] of Object.entries(bases)) {
@@ -1037,8 +1253,17 @@ async function comments(
 	if (!mock.comments && list.length === 0) {
 		return console.log('comments are off: "shard comments <id|path> on" or "shard invite"');
 	}
+	// A member reading the threads of a shard whose latest version is someone else's is pointed
+	// at a proposal: a push would put the fix in front of the client before the team saw it.
+	const by = mock.versions.find((v) => v.n === mock.version)?.by;
+	const who = await me();
+	const propose = who.role === 'member' && by !== undefined && by !== who.name;
 	console.log(
-		formatComments(mock.url, mock.version, list, all, { proposals: mock.proposals ?? [], only }),
+		formatComments(mock.url, mock.version, list, all, {
+			proposals: mock.proposals ?? [],
+			only,
+			propose,
+		}),
 	);
 }
 
@@ -1047,12 +1272,12 @@ async function reviewers(id: string): Promise<Reviewer[]> {
 		.reviewers;
 }
 
-async function invite(target: string, name: string, noCopy: boolean) {
+async function invite(target: string, name: string, values: Record<string, unknown>) {
 	const id = await resolveId(target);
 	const res = await api('POST', `/mocks/${id}/reviewers`, { name });
 	const { url } = (await res.json()) as { url: string };
 	console.log(`${url}\n  personal link of "${name}": whoever opens it comments as ${name}`);
-	if (!noCopy && copy(url)) console.log('  link copied');
+	offerCopy(url, values);
 }
 
 async function revoke(target: string, name: string) {
@@ -1074,8 +1299,15 @@ async function open(target: string) {
 	const res = await api('POST', '/team/me/invites', { name: ownerName() });
 	const { code } = (await res.json()) as { code: string };
 	const url = `${mock.url}#i=${code}`;
-	if (process.platform === 'darwin') execFileSync('open', [url]);
-	else console.log(url);
+	// Asked after the invite: the owner's first one is what gives them a name.
+	const { name } = await me();
+	if (process.platform === 'darwin') {
+		execFileSync('open', [url]);
+		console.log(`opened ${mock.url} as ${person(name)}`);
+	} else {
+		// The invite in it signs the browser in once: a link for this person only, not to share.
+		console.log(`${url}\n  opens the shard as ${person(name)}, once: do not share it`);
+	}
 }
 
 interface Member {
@@ -1086,7 +1318,7 @@ interface Member {
 	devices: number;
 }
 
-async function team(sub: string | undefined, name: string | undefined, noCopy: boolean) {
+async function team(sub: string | undefined, name: string | undefined) {
 	const members = async () =>
 		((await (await api('GET', '/team')).json()) as { members: Member[] }).members;
 	const byName = async (n: string) => {
@@ -1094,12 +1326,12 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 		if (!found) throw new Error(`no member named "${n}"`);
 		return found;
 	};
+	// An invite is a credential: it is printed, never put on the clipboard.
 	const printInvite = (who: string, invite: { url: string; expiresAt: string }) => {
 		console.log(
 			`${invite.url}\n  one-time invite for ${who}, valid until ${formatDate(invite.expiresAt)}:` +
 				` open it in a browser, or paste it into "shard login"`,
 		);
-		if (!noCopy && copy(invite.url)) console.log('  link copied');
 	};
 
 	if (sub === undefined || sub === 'ls') {
@@ -1133,30 +1365,46 @@ async function team(sub: string | undefined, name: string | undefined, noCopy: b
 	throw new Error('usage: shard team [ls | add <name> | link [<name>] | rm <name>]');
 }
 
-function ownerName(): string {
+// The name the owner gets when the server first needs one and `shard login --name` never gave
+// it: git's user.name, or nothing, and the server keeps "owner".
+function ownerName(): string | undefined {
 	try {
 		const name = execFileSync('git', ['config', 'user.name'], {
 			stdio: ['ignore', 'pipe', 'ignore'],
 		})
 			.toString()
 			.trim();
-		return name || 'owner';
+		return name || undefined;
 	} catch {
-		return 'owner';
+		return undefined;
 	}
 }
 
 // The server comes from --url, then WEBSHARD_URL, then the one already saved: a fresh install
 // has no default host, so a token is never sent to a server nobody chose.
-async function login(given: string | undefined) {
-	const saved = await readJsonFile<{ url?: string }>(CONFIG_FILE, {});
+async function login(given: string | undefined, name: string | undefined) {
+	const saved = await readJsonFile<{ url?: string; token?: string }>(CONFIG_FILE, {});
 	const url = (given ?? process.env.WEBSHARD_URL ?? saved.url)?.replace(/\/$/, '') ?? '';
 	if (url && !/^https?:\/\//.test(url)) throw new Error(`not a URL: ${url}`);
-	if (process.stdin.isTTY) process.stderr.write('token or invite link, then Ctrl-D: ');
+	// Naming yourself again needs no token: the one saved is used.
+	const keep = name !== undefined && Boolean(saved.url && saved.token) && given === undefined;
+	if (process.stdin.isTTY) {
+		process.stderr.write(
+			keep
+				? 'token or invite link, then Ctrl-D (Ctrl-D alone keeps the saved one): '
+				: 'token or invite link, then Ctrl-D: ',
+		);
+	}
 	const chunks: Buffer[] = [];
 	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 	let token = Buffer.concat(chunks).toString('utf8').trim();
-	if (!token) throw new Error('empty token');
+	if (!token && keep) return nameMe(name);
+	if (!token) {
+		throw new Error(
+			"nothing on stdin: pipe the owner's token or a team invite link into it, for example" +
+				' "pbpaste | shard login --url https://your-host", or run it alone and paste, then Ctrl-D',
+		);
+	}
 
 	// An invite is exchanged for a key of this machine's own; the invite is then spent.
 	const invite = parseInvite(token);
@@ -1172,12 +1420,34 @@ async function login(given: string | undefined) {
 		const body = (await res.json()) as { key?: string; error?: string; member?: { name: string } };
 		if (!res.ok || !body.key) throw new Error(`invite not accepted: ${body.error ?? res.status}`);
 		token = body.key;
-		console.log(`joined as ${body.member?.name}`);
 	}
 	if (!server) throw new Error('no server: paste the whole invite link, or pass --url');
 	await writePrivate(CONFIG_FILE, { url: server, token });
 	await api('GET', '/mocks');
 	console.log(`saved in ${CONFIG_FILE}, ${server} accepts the key`);
+	await nameMe(name);
+}
+
+// The owner's token carries no name: until the owner has one, every version, reply and entry of
+// the log reads "owner", which guests see too. The first name given sticks.
+async function nameMe(given: string | undefined): Promise<void> {
+	const who = await me();
+	if (who.role !== 'owner' || who.name !== 'owner') {
+		if (given !== undefined && given.trim() !== who.name) {
+			console.log(`you are ${who.name}: the name was set before, and stays`);
+		} else console.log(`you are ${who.name}`);
+		return;
+	}
+	const name = given ?? ownerName();
+	if (!name) {
+		console.log(
+			'you are "owner" to the team and to guests: name yourself with' +
+				' shard login --name "Your name"',
+		);
+		return;
+	}
+	const res = await api('POST', '/me', { name });
+	console.log(`you are ${((await res.json()) as { name: string }).name}`);
 }
 
 /** A board file pushed: the board it made and the revision last read of it. */
@@ -1211,9 +1481,9 @@ async function getBoard(id: string): Promise<Board> {
 	}
 }
 
-const changed = (id: string) =>
-	`the board changed since you read it: shard board show ${id} to see it, then push again` +
-	' (--force replaces it as it is)';
+const changed = (board: string, file: string) =>
+	`the board changed since you read it: shard board pull ${quote(board)} ${quote(file)} to get it,` +
+	' or --force to replace it';
 
 /** The board a board file pushed, a link or an id names. */
 async function resolveBoard(target: string): Promise<string> {
@@ -1244,10 +1514,10 @@ async function shardRef(
 	throw new Error(`${target} is neither a pushed file nor a shard link or id`);
 }
 
-function printBoard(b: Board, noCopy: unknown): void {
+function printBoard(b: Board, values: Record<string, unknown>): void {
 	console.log(describeBoard(b));
 	if (!b.live) console.warn('  not served: it was removed or has expired');
-	if (!noCopy && copy(b.url)) console.log('  link copied');
+	offerCopy(b.url, values);
 }
 
 // `board push`: the layout of a JSON file, as a new board or over the one that file made, named
@@ -1283,7 +1553,7 @@ async function boardPush(file: string, values: Record<string, unknown>) {
 				values.force ? layout : { ...layout, rev: known.rev },
 			);
 		} catch (e) {
-			if (e instanceof ApiError && e.status === 409) throw new Error(changed(known.id));
+			if (e instanceof ApiError && e.status === 409) throw new Error(changed(known.id, file));
 			if (e instanceof ApiError && e.status === 404) {
 				console.warn('the previous board was deleted: this push makes a new one');
 			} else {
@@ -1307,7 +1577,7 @@ async function boardPush(file: string, values: Record<string, unknown>) {
 	});
 	boards[key] = { id: board.id, rev: board.rev };
 	await writePrivate(BOARDS_FILE, boards);
-	printBoard(board, values['no-copy']);
+	printBoard(board, values);
 }
 
 // `board new`: the quick board, one section of the shards named, built by `quickBoard`.
@@ -1322,9 +1592,12 @@ async function boardNew(title: string, targets: string[], values: Record<string,
 		shards.push({
 			id: ref.id,
 			proposal: ref.proposal,
-			open: open.map((p) => ({ n: p.n, by: p.by, message: p.message })),
-			pages: m ? boardPages(m.entry, m.files) : [],
+			open: open.map((p) => ({ n: p.n })),
+			pages: m && values.pages ? await pagesInOrder(m) : [],
 		});
+	}
+	if (values.proposals && shards.some((s) => s.open.length > 0)) {
+		console.warn('proposals are seen by the team only: guests will not see those frames');
 	}
 	const layout = quickBoard(title, shards, {
 		at,
@@ -1338,7 +1611,19 @@ async function boardNew(title: string, targets: string[], values: Record<string,
 		...layout,
 		...(ttl !== undefined ? { ttl } : {}),
 	});
-	printBoard(board, values['no-copy']);
+	printBoard(board, values);
+}
+
+// The pages of the latest version in the order a visitor meets them from the entry: each page is
+// read for its links, so the frames of a flow come out in the flow's order.
+async function pagesInOrder(m: Mock): Promise<string[]> {
+	const top = versionOf(m, m.version);
+	const pages = top.files.filter((f) => /\.html?$/i.test(f));
+	const html = await fetchSnapshot(m.id, 'versions', top.n, pages);
+	const links = new Map<string, string[]>();
+	const text = new TextDecoder();
+	for (const [page, bytes] of html) links.set(page, pageLinks(page, text.decode(bytes), top.files));
+	return boardPages(top.entry, top.files, links);
 }
 
 // `board add`: read, append, write with the revision read. A change that lands in between is
@@ -1367,11 +1652,15 @@ async function boardAdd(
 			const f = next.frames.find((x) => !known.has(x.id));
 			const s = next.sections.find((x) => x.id === f?.section);
 			console.log(describeBoard(next));
-			console.log(`  added ${f?.id}, ${f?.w}x${f?.h}, to "${s?.title || s?.id}"`);
+			console.log(
+				`  added ${f?.id}, ${f?.w}x${f?.h}, to ${s?.title ? `"${s.title}"` : '(untitled section)'}`,
+			);
 			return;
 		} catch (e) {
 			if (!(e instanceof ApiError) || e.status !== 409) throw e;
-			if (attempt === 3) throw new Error(changed(id));
+			if (attempt === 3) {
+				throw new Error(`the board kept changing while the frame was added: try again`);
+			}
 		}
 	}
 }
@@ -1389,12 +1678,34 @@ async function boardShow(target: string) {
 			if (!(e instanceof ApiError) || e.status !== 404) throw e;
 		}
 	}
+	// Only reading. A board file goes over the board from the revision it was pushed or pulled
+	// at: showing the board must not make a stale file look current.
 	console.log(formatBoard(b, shards));
-	// Reading the board is what lets a board file go over it: its next push starts from here.
+}
+
+// `board pull`: the layout as a composer writes it, into a file that `board push` takes back,
+// with the revision read recorded so a push over a later change is refused.
+async function boardPull(target: string, file: string | undefined) {
+	const id = await resolveBoard(target);
+	const b = await getBoard(id);
 	const boards = await readBoards();
-	const files = Object.keys(boards).filter((k) => boards[k].id === id);
-	for (const k of files) boards[k].rev = b.rev;
-	if (files.length > 0) await writePrivate(BOARDS_FILE, boards);
+	const mine = Object.keys(boards).filter((k) => boards[k].id === id && existsSync(k));
+	const out = resolve(file ?? (mine.length === 1 ? mine[0] : `${folderName(b.title, id)}.json`));
+	if (existsSync(out)) {
+		const real = await realpath(out);
+		if (boards[real]?.id !== id) {
+			throw new Error(`${out} exists and is not a file of this board: pass another name`);
+		}
+	}
+	// The ids of the server's layout stay, so notes and the order keep pointing at their frames;
+	// the revision lives in the CLI's records, not in the file.
+	const { rev: _rev, ...layout } = boardInput(b);
+	await writeFile(out, JSON.stringify(layout, null, '\t') + '\n');
+	boards[await realpath(out)] = { id, rev: b.rev };
+	await writePrivate(BOARDS_FILE, boards);
+	const shown = relative(process.cwd(), out) || out;
+	console.log(`rev ${b.rev} of ${b.url} in ${shown}`);
+	console.log(`  change it, then: shard board push ${quote(shown)}`);
 }
 
 async function board(sub: string | undefined, args: string[], values: Record<string, unknown>) {
@@ -1441,6 +1752,10 @@ async function board(sub: string | undefined, args: string[], values: Record<str
 		case 'show':
 			need(1);
 			return boardShow(args[0]);
+		case 'pull':
+			if (args.length < 1 || args.length > 2)
+				throw new Error('usage: shard board pull <board> [file.json]');
+			return boardPull(args[0], args[1]);
 		case 'ls': {
 			need(0);
 			const { boards } = await boardApi<{ boards: Board[] }>(
@@ -1461,6 +1776,8 @@ async function board(sub: string | undefined, args: string[], values: Record<str
 			need(1);
 			const id = await resolveBoard(args[0]);
 			if (values.purge) {
+				const b = await getBoard(id);
+				await confirm(`delete the board "${b.title}" (${id}) for good`, values);
 				await boardApi('DELETE', `/boards/${id}?purge=1`);
 				const boards = await readBoards();
 				for (const k of Object.keys(boards)) if (boards[k].id === id) delete boards[k];
@@ -1478,7 +1795,7 @@ async function board(sub: string | undefined, args: string[], values: Record<str
 		}
 		default:
 			throw new Error(
-				'usage: shard board new|push|add|show|ls|title|rm|restore, see "shard --help"',
+				'usage: shard board new|push|pull|add|show|ls|title|rm|restore, see "shard --help"',
 			);
 	}
 }
@@ -1500,6 +1817,9 @@ async function main() {
 			message: { type: 'string', short: 'm' },
 			resolves: { type: 'string' },
 			force: { type: 'boolean' },
+			publish: { type: 'boolean' },
+			yes: { type: 'boolean' },
+			name: { type: 'string' },
 			// `--propose` alone creates a proposal; the number after it, a positional, names one.
 			propose: { type: 'boolean' },
 			proposal: { type: 'string' },
@@ -1530,10 +1850,12 @@ async function main() {
 	switch (command) {
 		case 'push': {
 			if (values.propose && args.length === 2) {
-				// The proposal's number may come before or after the path.
-				const i = args.findIndex((a) => /^[1-9]\d{0,8}$/.test(a) && !existsSync(a));
-				if (i < 0) throw new Error('usage: shard push <path> --propose [n]');
-				return push(args[1 - i], values, Number(args[i]));
+				// The proposal's number, or `new`, may come before or after the path.
+				// The other word must be the path: a folder named `new` or `2` here is still the path.
+				const which = /^([1-9]\d{0,8}|new)$/;
+				const i = args.findIndex((a, k) => which.test(a) && existsSync(args[1 - k]));
+				if (i < 0) throw new Error('usage: shard push <path> --propose [n|new]');
+				return push(args[1 - i], values, args[i] === 'new' ? 'new' : Number(args[i]));
 			}
 			need(1);
 			return push(args[0], values);
@@ -1582,6 +1904,9 @@ async function main() {
 			need(1);
 			const id = await resolveId(args[0]);
 			if (values.purge) {
+				const m = await getMock(id);
+				const what = m.label ? `"${shardName(m.label)}" (${id})` : id;
+				await confirm(`delete the shard ${what} for good, with its versions and comments`, values);
 				await api('DELETE', `/mocks/${id}?purge=1`);
 				const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
 				for (const [path, known] of Object.entries(registry)) {
@@ -1604,7 +1929,7 @@ async function main() {
 			return comments(args[0], args[1], Boolean(values.all), proposal);
 		case 'invite':
 			need(2);
-			return invite(args[0], args[1], Boolean(values['no-copy']));
+			return invite(args[0], args[1], values);
 		case 'reviewers': {
 			need(1);
 			const list = await reviewers(await resolveId(args[0]));
@@ -1637,7 +1962,7 @@ async function main() {
 		}
 		case 'team':
 			if (args.length > 2) throw new Error('usage: see "shard --help"');
-			return team(args[0], args[1], Boolean(values['no-copy']));
+			return team(args[0], args[1]);
 		case 'log': {
 			if (args.length > 1) throw new Error('usage: see "shard --help"');
 			const query = new URLSearchParams({ limit: String(values.limit ?? 30) });
@@ -1649,13 +1974,21 @@ async function main() {
 		}
 		case 'login':
 			need(0);
-			return login(values.url as string | undefined);
+			return login(values.url as string | undefined, values.name as string | undefined);
 		default:
 			throw new Error(`unknown command "${command}": see "shard --help"`);
 	}
 }
 
 main().catch((e: unknown) => {
-	console.error(`shard: ${e instanceof Error ? e.message : String(e)}`);
+	// A refusal the server explains (a 4xx with a message) is printed as the server says it; the
+	// method, path and status stay for what it does not explain.
+	const message =
+		e instanceof ApiError && e.status < 500 && typeof e.body.error === 'string'
+			? e.body.error
+			: e instanceof Error
+				? e.message
+				: String(e);
+	console.error(`shard: ${message}`);
 	process.exit(1);
 });

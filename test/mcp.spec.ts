@@ -230,6 +230,30 @@ describe('MCP tools', () => {
 		expect((await getManifest(env.MOCKS, id))!.proposals ?? []).toHaveLength(0);
 	});
 
+	it('refuses to accept a proposal in conflict, with the next step as the server says it', async () => {
+		const id = await create();
+		const m = await member();
+		const made = await call(m.key, 'propose', {
+			shard: id,
+			base: 1,
+			files: [{ path: 'index.html', content: PAGE.replace('Studio', 'Studio Plus') }],
+		});
+		expect(made.isError).toBeFalsy();
+		const pushed = await api(
+			'PUT',
+			`/mocks/${id}`,
+			form({ 'index.html': PAGE.replace('Studio', 'Studio Pro') }, { base: '1' }),
+		);
+		expect(pushed.status).toBe(200);
+		const res = await call(m.key, 'accept_proposal', { shard: id, proposal: 1 });
+		expect(res.isError).toBe(true);
+		expect(text(res).split('\n')[0]).toBe(
+			'proposal 1 conflicts with version 2: update it from version 2 (the update merges it,' +
+				' and shows what still conflicts), then accept it',
+		);
+		expect((await getManifest(env.MOCKS, id))!.versions).toHaveLength(2);
+	});
+
 	it('publishes only from the latest version, keeping the files not sent', async () => {
 		const id = await create({ 'index.html': PAGE, 'logo.png': new Uint8Array([9, 9]) });
 		const m = await member();
@@ -275,6 +299,8 @@ describe('MCP tools', () => {
 		expect(md).toContain(`# Comments on ${BASE}/${id}/`);
 		expect(md).toContain('answer them in a proposal');
 		expect(md).not.toContain('shard push');
+		// The opening paragraph and the first page each stand on their own.
+		expect(md).toMatch(/\(propose with proposal and resolves\)\.\n\n## index\.html, version 1/);
 		expect(md).toContain('**#1 Client**');
 		expect(md).toContain('> Put Studio in evidence');
 

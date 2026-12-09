@@ -397,7 +397,7 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Get a shard',
 			description:
-				'One shard in full: its versions (number, message, who, the proposal it came from), its proposals (state, base version, message, threads it answers, files in conflict, preview link), its open threads and the files of the latest version.',
+				'One shard in full: its versions (number, message, who, the proposal it came from), its proposals (state, base version, message, threads it answers, files in conflict, preview link), how many threads are open (read_comments reads them) and the files of the latest version.',
 			inputSchema: z.object({ shard: shardArg }),
 			annotations: read,
 		},
@@ -524,7 +524,9 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 						`# Comments on ${url}`,
 						'',
 						`The link serves version ${latest(m).n}. Threads are numbered: answer them in a proposal (propose, with their numbers in resolves), answer one you leave out with reply, and close one that needs no change with resolve. Threads written on a proposal are the team's: close them by updating that proposal (propose with proposal and resolves).`,
-					].join('\n') + md.slice(body),
+					].join('\n') +
+						'\n' +
+						md.slice(body),
 				);
 			}),
 	);
@@ -754,8 +756,20 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 				shard: shardArg,
 				body: z.string().describe('The comment.'),
 				page: z.string().optional().describe('The HTML page; the entry page when absent.'),
-				version: z.number().int().positive().optional(),
-				proposal: z.number().int().positive().optional(),
+				version: z
+					.number()
+					.int()
+					.positive()
+					.optional()
+					.describe('The version to comment on; the latest when absent.'),
+				proposal: z
+					.number()
+					.int()
+					.positive()
+					.optional()
+					.describe(
+						'A proposal number, to comment on it instead of a version: the thread is seen by the team only.',
+					),
 				selector: z.string().optional().describe('A CSS selector of the element.'),
 				element_text: z.string().optional().describe("The element's visible text."),
 				team_only: z.boolean().optional().describe('Seen by the team only.'),
