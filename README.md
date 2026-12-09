@@ -1,4 +1,9 @@
-# webshard
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.png">
+    <img src="docs/images/logo-light.png" alt="webshard" width="276">
+  </picture>
+</h1>
 
 **English** · [Italiano](README.it.md)
 
@@ -7,12 +12,14 @@ terminal, send the unguessable link, collect comments on the exact spot, and upd
 while people look at it.
 
 ```text
-$ shard push docs/concepts/concept-b.html --ttl 30d
-https://mock.example.com/1551V8egh8RAsGSRKcSARK/
-  live, 23 files, "~/projects/app/docs/concepts/concept-b.html"
-  updated 2026-11-01 19:41, expires 2026-12-01 19:32
+$ shard push pricing.html --comments
+https://webshard.example/1551V8egh8RAsGSRKcSARK/
+  live, version 1, 23 files, comments on, "~/projects/app/pricing.html"
+  updated 2026-12-09 19:41, expires -
   link copied
 ```
+
+![A page under review: the bar with the page, its version and the threads, numbered pins on the page, and a thread open next to its pin](docs/images/review.png)
 
 ## Why
 
@@ -114,7 +121,9 @@ shard rm page.html --purge            # delete the files for good
 
 Reviewers leave comments on any point of the page and reply to each other, Figma style. With
 comments on, a bar at the top shows the page, the version (with a picker), the threads and the
-Comment button, and a first visit gets a one-time note on how to comment. They are off until a
+Comment button, and a first visit gets a one-time note on how to comment. Each thread has a
+numbered pin on the point it is about, colored by its state: open, resolved, or written on
+another version. The list of threads filters open and resolved ones. Comments are off until a
 mock turns them on:
 
 ```bash
@@ -180,12 +189,12 @@ make logs       # live logs of the deployed Worker
 
 ## Status
 
-In daily use by its author to share design concepts with clients and colleagues. Built for a
-small team: one owner token, a key per member device, no accounts.
+In daily use by its author to share design concepts and documents with clients and colleagues,
+on a single Cloudflare account. The review loop described in [docs/ROADMAP.md](docs/ROADMAP.md)
+is built and deployed: isolated origins, a team with roles, the management page, live updates
+and the cycle with an agent. What may come next is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
-A direction is under evaluation: from a sharing tool for one person to a review loop a small team
-uses with its clients, for any HTML an agent writes. It is described, with its open decisions, in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+Built for a small team: one owner token, a key per member device, no accounts.
 
 ## License
 

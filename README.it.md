@@ -1,4 +1,9 @@
-# webshard
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.png">
+    <img src="docs/images/logo-light.png" alt="webshard" width="276">
+  </picture>
+</h1>
 
 [English](README.md) · **Italiano**
 
@@ -7,12 +12,14 @@ pagina dal terminale, mandi il link non indovinabile, raccogli i commenti nel pu
 aggiorni mentre la guardano.
 
 ```text
-$ shard push docs/concepts/concept-b.html --ttl 30d
-https://mock.example.com/1551V8egh8RAsGSRKcSARK/
-  live, 23 files, "~/projects/app/docs/concepts/concept-b.html"
-  updated 2026-11-01 19:41, expires 2026-12-01 19:32
+$ shard push pricing.html --comments
+https://webshard.example/1551V8egh8RAsGSRKcSARK/
+  live, version 1, 23 files, comments on, "~/projects/app/pricing.html"
+  updated 2026-12-09 19:41, expires -
   link copied
 ```
+
+![Una pagina in revisione: la barra con la pagina, la sua versione e i thread, i pin numerati sulla pagina e un thread aperto accanto al suo pin](docs/images/review.png)
 
 ## Perché
 
@@ -58,10 +65,10 @@ Workers, R2 e D1; Node 24 o successivo; pnpm.
 
 ```bash
 git clone https://github.com/essedev/webshard && cd webshard
-make install                      # dependencies, and the `shard` command in ~/.local/bin
+make install                      # dipendenze, e il comando `shard` in ~/.local/bin
 pnpm exec wrangler login
-pnpm exec wrangler r2 bucket create webshard     # its name goes in wrangler.jsonc
-pnpm exec wrangler d1 create webshard    # put its id in wrangler.jsonc
+pnpm exec wrangler r2 bucket create webshard     # il nome va in wrangler.jsonc
+pnpm exec wrangler d1 create webshard    # il suo id va in wrangler.jsonc
 ```
 
 Imposta i tuoi nomi host in `wrangler.jsonc`: le due `routes` (l'app come dominio
@@ -88,7 +95,7 @@ a schermo:
 ```bash
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
-make deploy                       # runs the checks first
+make deploy                       # prima lancia i controlli
 printf %s "$TOKEN" | shard login --url https://webshard.example
 unset TOKEN
 ```
@@ -99,17 +106,17 @@ La CLI salva host e token in `~/.config/webshard/config.json` con permessi 600;
 ## Uso
 
 ```bash
-shard push page.html                  # upload, print the link, copy it
-shard push page.html                  # again: same link, a new version
-shard versions page.html              # every version, each at its own /<id>/@<n>/ link
-shard push page.html --new            # a fresh link for the same file
-shard push ./dist --ttl 30d           # a folder with an index.html, expiring in 30 days
-shard push page.html --with img/      # also files the page loads from JavaScript (remembered)
-shard ls                              # live mocks (--all: removed and expired too)
-shard ttl page.html none              # clear the expiry
-shard rm page.html                    # stop serving it, keep the files
-shard restore page.html               # serve it again
-shard rm page.html --purge            # delete the files for good
+shard push page.html                  # carica, stampa il link, lo copia
+shard push page.html                  # di nuovo: stesso link, una versione nuova
+shard versions page.html              # ogni versione, ciascuna al suo link /<id>/@<n>/
+shard push page.html --new            # un link nuovo per lo stesso file
+shard push ./dist --ttl 30d           # una cartella con un index.html, scade fra 30 giorni
+shard push page.html --with img/      # anche i file che la pagina carica da JavaScript (ricordati)
+shard ls                              # i mock attivi (--all: anche rimossi e scaduti)
+shard ttl page.html none              # toglie la scadenza
+shard rm page.html                    # smette di servirlo, tiene i file
+shard restore page.html               # lo serve di nuovo
+shard rm page.html --purge            # elimina i file per sempre
 ```
 
 ### Commenti
@@ -117,15 +124,17 @@ shard rm page.html --purge            # delete the files for good
 Chi rivede lascia commenti in qualunque punto della pagina e risponde agli altri, come su Figma.
 Con i commenti accesi, una barra in alto mostra la pagina, la versione (con il selettore), i thread
 e il bottone Commenta, e alla prima visita compare una volta sola una nota su come si commenta.
-Sono spenti finché un mock non li accende:
+Ogni thread ha un pin numerato sul punto di cui parla, colorato secondo il suo stato: aperto,
+risolto, o scritto su un'altra versione. L'elenco dei thread separa quelli aperti dai risolti. I
+commenti sono spenti finché un mock non li accende:
 
 ```bash
-shard push page.html --comments       # turn them on: anyone with the link comments
-shard invite page.html Mario          # a personal link: Mario's comments show as verified
-shard open page.html                  # open it with your own personal link
-shard comments page.html              # open comments as Markdown, ready for an agent
-shard revoke page.html Mario          # Mario's link can no longer write
-shard comments page.html off          # hide the overlay again, comments are kept
+shard push page.html --comments       # li accende: chiunque abbia il link commenta
+shard invite page.html Mario          # un link personale: i commenti di Mario risultano verificati
+shard open page.html                  # lo apre con il tuo link personale
+shard comments page.html              # i commenti aperti in Markdown, pronti per un agent
+shard revoke page.html Mario          # il link di Mario non può più scrivere
+shard comments page.html off          # nasconde di nuovo l'overlay, i commenti restano
 ```
 
 Con il link normale il browser genera una sua chiave e chi rivede scrive un nome: chiunque può
@@ -136,11 +145,11 @@ cancella solo i propri commenti.
 ### Team
 
 ```bash
-shard team add Anna                   # a one-time invite: Anna opens it, or pastes it in shard login
-shard team                            # the team and the devices of each member
-shard team link                       # an invite for another device of your own
-shard team rm Anna                    # her keys stop working, her comments stay
-shard log page.html                   # who did what on this mock
+shard team add Anna                   # un invito monouso: Anna lo apre, o lo incolla in shard login
+shard team                            # il team e i dispositivi di ogni membro
+shard team link                       # un invito per un altro tuo dispositivo
+shard team rm Anna                    # le sue chiavi smettono di funzionare, i commenti restano
+shard log page.html                   # chi ha fatto cosa su questo mock
 ```
 
 I membri commentano con il nome verificato su ogni mock e possono segnare un thread "solo team",
@@ -176,20 +185,21 @@ facoltativi; `GET`, `PATCH` e `DELETE` lavorano su `/_api/mocks/<id>`. Sotto, `c
 ## Sviluppo
 
 ```bash
-make dev        # the Worker on :4630, mocks on <label>.localhost:4630, local R2 and D1
-make check      # format, prose language, typecheck, tests
-make logs       # live logs of the deployed Worker
+make dev        # il Worker su :4630, i mock su <label>.localhost:4630, R2 e D1 locali
+make check      # format, lingua della prosa, typecheck, test
+make logs       # i log dal vivo del Worker in produzione
 ```
 
 ## Stato
 
-Usato ogni giorno dal suo autore per condividere concept di design con clienti e colleghi.
+Usato ogni giorno dal suo autore per condividere concept di design e documenti con clienti e
+colleghi, su un solo account Cloudflare. Il giro di review descritto in
+[docs/ROADMAP.md](docs/ROADMAP.md) è costruito e in produzione: origini isolate, un team con i
+ruoli, la pagina di gestione, gli aggiornamenti dal vivo e il ciclo con un agent. Quello che può
+venire dopo è in [docs/BACKLOG.md](docs/BACKLOG.md).
+
 Pensato per un piccolo team: un token dell'owner, una chiave per ogni dispositivo dei membri,
 nessun account.
-
-C'è una direzione in valutazione: da strumento di condivisione per una persona a giro di review
-che un piccolo team usa con i suoi clienti, per qualunque HTML scritto da un agent. È descritta,
-con le decisioni ancora aperte, in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Licenza
 
