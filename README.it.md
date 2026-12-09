@@ -145,7 +145,11 @@ shard comments page.html off          # nasconde di nuovo l'overlay, i commenti 
 Con il link normale il browser genera una sua chiave e chi rivede scrive un nome: chiunque può
 scrivere qualunque nome. Un link personale porta una chiave che hai emesso tu per un nome, da
 qualunque dispositivo lo apra, finché non la revochi. In entrambi i casi una chiave modifica e
-cancella solo i propri commenti.
+cancella solo i propri commenti. Un thread lo risolve chi l'ha aperto o un nome verificato (il
+team, l'owner, un link personale), perché con il link normale chiunque può scrivere qualunque
+nome. Ogni thread tiene la sua cronologia: le modifiche con il testo che hanno sostituito, le
+eliminazioni, le risoluzioni e le riaperture. Cosa diceva un commento prima lo vedono solo il suo
+autore e il team, che possono anche ripristinare un commento eliminato.
 
 ### Con un agent
 

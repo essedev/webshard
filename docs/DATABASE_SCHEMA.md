@@ -86,28 +86,28 @@ their name.
 
 ## comments
 
-| Column             | Type    | Notes                                                                  |
-| ------------------ | ------- | ---------------------------------------------------------------------- |
-| `id`               | TEXT    | primary key                                                            |
-| `mock_id`          | TEXT    | indexed with `created_at`                                              |
-| `version`          | INTEGER | the version of the mock the comment was written on                     |
-| `page`             | TEXT    | a page of that version, `index.html` for example                       |
-| `anchor`           | TEXT    | JSON from the overlay: selector, offset, text of the target            |
-| `body`             | TEXT    | 1 to 4000 characters                                                   |
-| `author_key_hash`  | TEXT    | SHA-256 of the key that wrote it: only that key edits it               |
-| `author_name`      | TEXT    | the reviewer's name, or the one the browser user typed                 |
-| `reviewer_id`      | TEXT    | set when written through a guest's personal link                       |
-| `member_id`        | TEXT    | set when written by a member: any of their keys edits it               |
-| `team_only`        | INTEGER | 1: hidden from guests and plain links; replies inherit it              |
-| `parent_id`        | TEXT    | the comment a reply answers; one level, so never a reply               |
-| `number`           | INTEGER | the thread's number in its mock, from 1, never reused; null on replies |
-| `resolved_at`      | TEXT    | anyone taking part can resolve or reopen                               |
-| `resolved_by`      | TEXT    | the name of whoever resolved it                                        |
-| `resolved_version` | INTEGER | the version that resolved it (`shard push --resolves`)                 |
-| `resolved_note`    | TEXT    | that version's message; reopening clears the three                     |
-| `created_at`       | TEXT    |                                                                        |
-| `updated_at`       | TEXT    | changes when the body does                                             |
-| `deleted_at`       | TEXT    | soft delete, by the author or by the owner                             |
+| Column             | Type    | Notes                                                                       |
+| ------------------ | ------- | --------------------------------------------------------------------------- |
+| `id`               | TEXT    | primary key                                                                 |
+| `mock_id`          | TEXT    | indexed with `created_at`                                                   |
+| `version`          | INTEGER | the version of the mock the comment was written on                          |
+| `page`             | TEXT    | a page of that version, `index.html` for example                            |
+| `anchor`           | TEXT    | JSON from the overlay: selector, offset, text of the target                 |
+| `body`             | TEXT    | 1 to 4000 characters                                                        |
+| `author_key_hash`  | TEXT    | SHA-256 of the key that wrote it: only that key edits it                    |
+| `author_name`      | TEXT    | the reviewer's name, or the one the browser user typed                      |
+| `reviewer_id`      | TEXT    | set when written through a guest's personal link                            |
+| `member_id`        | TEXT    | set when written by a member: any of their keys edits it                    |
+| `team_only`        | INTEGER | 1: hidden from guests and plain links; replies inherit it                   |
+| `parent_id`        | TEXT    | the comment a reply answers; one level, so never a reply                    |
+| `number`           | INTEGER | the thread's number in its mock, from 1, never reused; null on replies      |
+| `resolved_at`      | TEXT    | set by the thread's author or a verified name; reopening clears it          |
+| `resolved_by`      | TEXT    | the name of whoever resolved it                                             |
+| `resolved_version` | INTEGER | the version that resolved it (`shard push --resolves`)                      |
+| `resolved_note`    | TEXT    | that version's message; reopening clears the three                          |
+| `created_at`       | TEXT    |                                                                             |
+| `updated_at`       | TEXT    | changes when the body does                                                  |
+| `deleted_at`       | TEXT    | soft delete, by the author or by the owner; the author or the team restores |
 
 A thread takes `MAX(number) + 1` of its mock in the statement that inserts it, so two threads
 never share a number; a unique partial index on `(mock_id, number)` holds it. A reply copies
@@ -115,4 +115,23 @@ never share a number; a unique partial index on `(mock_id, number)` holds it. A 
 that opens a thread is resolved. A deleted thread opener with live replies is still listed, as a
 placeholder without body or author.
 
-`rm --purge` deletes the rows of the mock in both tables, like its files in R2.
+## comment_events
+
+What happened to a thread's comments after they were written. Rows are only added.
+
+| Column       | Type    | Notes                                                                                                                                  |
+| ------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | TEXT    | primary key                                                                                                                            |
+| `mock_id`    | TEXT    | indexed with `thread_id` and `at`                                                                                                      |
+| `thread_id`  | TEXT    | the comment that opens the thread                                                                                                      |
+| `comment_id` | TEXT    | the comment the event is about: the opener or a reply                                                                                  |
+| `at`         | TEXT    | ISO 8601                                                                                                                               |
+| `kind`       | TEXT    | `edit`, `delete`, `restore`, `resolve` or `reopen`                                                                                     |
+| `actor`      | TEXT    | the name at the time; `owner` for the bare token; null when unknown                                                                    |
+| `verified`   | INTEGER | 1 when the name is verified (member, personal link, owner)                                                                             |
+| `detail`     | TEXT    | JSON: `before` (edit), `text` (delete), `version` and `note` (resolve), `by`, `version` and `note` of the resolution a reopening undid |
+
+An event is written in the same batch as the change to the comment. Writing a comment is not an
+event: the comment row already records it.
+
+`rm --purge` deletes the rows of the mock in all three tables, like its files in R2.

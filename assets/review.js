@@ -11,10 +11,16 @@
 	/**
 	 * @typedef {{ id: string, parentId: string | null, deleted: boolean, version: number,
 	 *   page: string, anchor: Anchor, body: string,
-	 *   author: Author, mine: boolean, teamOnly: boolean, number: number | null,
+	 *   author: Author, mine: boolean, canResolve: boolean, teamOnly: boolean, number: number | null,
 	 *   resolution: { by: string | null, version: number | null, note: string | null } | null,
 	 *   resolvedAt: string | null, createdAt: string,
 	 *   updatedAt: string }} Comment
+	 */
+	/**
+	 * One moment in the life of a thread, from `comments/<id>/history`.
+	 * @typedef {{ at: string, kind: 'write' | 'edit' | 'delete' | 'restore' | 'resolve' | 'reopen',
+	 *   commentId: string, reply: boolean, actor: string | null, verified: boolean, text?: string,
+	 *   version?: number | null, note?: string | null, restorable?: boolean }} HistoryEntry
 	 */
 	/** @typedef {{ name: string, verified: true, role: string, team?: boolean } | { revoked: true } | null} Me */
 	/**
@@ -132,6 +138,9 @@
 		teamOnly: false,
 		// The field a submit found wrong, marked until the reviewer types in it.
 		invalid: '',
+		// The history shown under the open thread: null while it loads.
+		/** @type {{ id: string, entries: HistoryEntry[] | null } | null} */
+		history: null,
 	};
 
 	// API.
@@ -163,6 +172,7 @@
 		await joined;
 		try {
 			data = await request('GET', '');
+			await reloadHistory();
 			ui.error = '';
 		} catch (e) {
 			ui.error = T.loadError(String(/** @type {Error} */ (e).message));
@@ -174,11 +184,33 @@
 	async function run(action) {
 		try {
 			await action();
+			await reloadHistory();
 			ui.error = '';
 		} catch (e) {
 			ui.error = /** @type {Error} */ (e).message;
 		}
 		render();
+	}
+
+	// The open history follows every change, the reviewer's own and those the room signals.
+	async function reloadHistory() {
+		const open = ui.history;
+		if (!open) return;
+		/** @type {{ history: HistoryEntry[] }} */
+		const res = await request('GET', `/${open.id}/history`);
+		if (ui.history === open) open.entries = res.history;
+	}
+
+	/** @param {string} id */
+	function toggleHistory(id) {
+		if (ui.history?.id === id) {
+			ui.history = null;
+			render();
+			return;
+		}
+		ui.history = { id, entries: null };
+		render();
+		run(reloadHistory);
 	}
 
 	/** @param {Comment} c */
@@ -278,6 +310,10 @@
 	}
 
 	function renderChrome() {
+		// The history belongs to the thread on show: it closes with it.
+		if (ui.history && !(ui.popover?.kind === 'thread' && ui.popover.id === ui.history.id)) {
+			ui.history = null;
+		}
 		const numbers = numbering();
 		const open = data.comments.filter((c) => !c.parentId && c.resolvedAt === null);
 		const revoked = data.me !== null && 'revoked' in data.me;
@@ -882,7 +918,7 @@
 			});
 
 		const resolution = root.resolution;
-		const close = () => ((ui.popover = null), (ui.invalid = ''), render());
+		const close = () => ((ui.popover = null), (ui.invalid = ''), (ui.history = null), render());
 		return h(
 			'div',
 			{
@@ -897,12 +933,11 @@
 				tag(numbers.get(root.id), root),
 				root.resolvedAt ? h('span', { class: 'chip done' }, T.resolvedChip) : null,
 				root.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
-				h(
-					'span',
-					{ class: 'meta grow' },
-					root.version !== version ? T.writtenOn(root.version) : '',
-				),
-				revoked
+				root.version !== version
+					? h('span', { class: 'chip', title: T.writtenOn(root.version) }, `v${root.version}`)
+					: null,
+				h('span', { class: 'grow' }),
+				revoked || !root.canResolve
 					? null
 					: h(
 							'button',
@@ -921,6 +956,7 @@
 							root.resolvedAt ? null : icon('check'),
 							root.resolvedAt ? T.reopen : T.resolve,
 						),
+				historyButton(root.id),
 				iconButton('close', T.close, close),
 			),
 			resolution && (resolution.version || resolution.by)
@@ -933,6 +969,7 @@
 					)
 				: null,
 			h('ol', { class: 'msgs' }, ...messages.map(message)),
+			ui.history?.id === root.id ? renderHistory(ui.history.entries) : null,
 			...(revoked
 				? [h('p', { class: 'note' }, icon('lock'), h('span', {}, T.revokedReply))]
 				: p.editing
@@ -957,6 +994,66 @@
 								h('button', { class: 'btn primary', onclick: sendReply }, T.send),
 							),
 						]),
+		);
+	}
+
+	/** @param {string} id */
+	function historyButton(id) {
+		const on = ui.history?.id === id;
+		const button = iconButton('history', T.history, () => toggleHistory(id));
+		button.classList.toggle('on', on);
+		button.setAttribute('aria-pressed', String(on));
+		return button;
+	}
+
+	// What happened to the thread, oldest first: who wrote, edited, deleted, brought back,
+	// resolved and reopened. The text an edit replaced or a deletion hid shows only to its author
+	// and the team, who can also bring a deleted comment back from here.
+	/** @param {HistoryEntry[] | null} entries */
+	function renderHistory(entries) {
+		if (!entries) return h('div', { class: 'history' }, h('p', { class: 'meta' }, T.loading));
+		/** @param {HistoryEntry} e */
+		const entry = (e) =>
+			h(
+				'li',
+				{},
+				h(
+					'div',
+					{ class: 'line' },
+					h(
+						'span',
+						{ class: 'grow' },
+						h('b', {}, e.actor === 'owner' ? T.theOwner : (e.actor ?? T.someone)),
+						` ${T.event(e)}`,
+					),
+					h('span', { class: 'meta', title: fullDate(e.at) }, when(e.at)),
+				),
+				e.text ? h('p', { class: 'was' }, e.text) : null,
+				e.kind === 'resolve' && e.note ? h('p', { class: 'was' }, e.note) : null,
+				e.restorable
+					? h(
+							'div',
+							{ class: 'restore' },
+							h(
+								'button',
+								{
+									class: 'btn quiet',
+									onclick: () =>
+										run(async () => {
+											upsert(await request('PATCH', `/${e.commentId}`, { deleted: false }));
+											data = await request('GET', '');
+										}),
+								},
+								T.restore,
+							),
+						)
+					: null,
+			);
+		return h(
+			'div',
+			{ class: 'history' },
+			h('p', { class: 'history-title' }, T.history),
+			h('ol', {}, ...entries.map(entry)),
 		);
 	}
 
@@ -1138,6 +1235,8 @@
 		trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
 		alert: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.7M8 11v.2"/>',
 		lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/>',
+		history:
+			'<path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7"/><path d="M2.5 2.5v2.5H5"/><path d="M8 5.2V8l2 1.3"/>',
 		verified:
 			'<path d="M8 1.5l1.7 1.3 2.1-.1.6 2 1.7 1.3-.7 2 .7 2-1.7 1.3-.6 2-2.1-.1L8 14.5l-1.7-1.3-2.1.1-.6-2-1.7-1.3.7-2-.7-2 1.7-1.3.6-2 2.1.1z" fill="currentColor" stroke="none"/>' +
 			'<path d="M5.6 8.2l1.6 1.6 3.2-3.4" stroke="#fff" stroke-width="1.5"/>',
@@ -1230,6 +1329,21 @@
 			hintStart: 'commenta',
 			hintStop: 'esci',
 			gotIt: 'Ho capito',
+			history: 'Cronologia',
+			loading: 'Carico…',
+			restore: 'Ripristina',
+			theOwner: 'Il proprietario',
+			someone: 'Qualcuno',
+			/** @param {HistoryEntry} e */
+			event: (e) =>
+				({
+					write: e.reply ? 'ha risposto' : 'ha aperto il thread',
+					edit: 'ha modificato un commento',
+					delete: 'ha eliminato un commento',
+					restore: 'ha ripristinato un commento',
+					resolve: e.version ? `ha risolto il thread nella v${e.version}` : 'ha risolto il thread',
+					reopen: 'ha riaperto il thread',
+				})[e.kind],
 		};
 	}
 
@@ -1299,6 +1413,21 @@
 			hintStart: 'comment',
 			hintStop: 'stop',
 			gotIt: 'Got it',
+			history: 'History',
+			loading: 'Loading…',
+			restore: 'Restore',
+			theOwner: 'The owner',
+			someone: 'Someone',
+			/** @param {HistoryEntry} e */
+			event: (e) =>
+				({
+					write: e.reply ? 'replied' : 'opened the thread',
+					edit: 'edited a comment',
+					delete: 'deleted a comment',
+					restore: 'restored a comment',
+					resolve: e.version ? `resolved the thread in v${e.version}` : 'resolved the thread',
+					reopen: 'reopened the thread',
+				})[e.kind],
 		};
 	}
 })();

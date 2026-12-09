@@ -448,6 +448,10 @@ kbd {
 	font-weight: 600;
 	white-space: nowrap;
 }
+.chip {
+	background: var(--sunk);
+	color: var(--muted);
+}
 .chip.team {
 	background: var(--team-soft);
 	color: var(--team);
@@ -588,6 +592,66 @@ kbd {
 	display: flex;
 	align-items: flex-end;
 	gap: 8px;
+}
+
+/* The history of a thread, under its messages. */
+.history {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 240px;
+	padding-top: 12px;
+	overflow-y: auto;
+	border-top: 1px solid var(--line);
+}
+.history-title {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--muted);
+}
+.history ol {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.history li {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--muted);
+}
+.history li b {
+	color: var(--ink);
+}
+.history .line {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+.history .line .meta {
+	flex: none;
+}
+.history .restore {
+	display: flex;
+	justify-content: flex-end;
+}
+.was {
+	padding: 6px 10px;
+	border-radius: var(--ctl-r);
+	background: var(--sunk);
+	color: var(--ink);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.btn.quiet.on {
+	background: var(--sunk);
+	color: var(--ink);
 }
 
 /* The list of threads, under the bar. */

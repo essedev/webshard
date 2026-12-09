@@ -148,7 +148,8 @@ describe('browser identity', () => {
 		const edited = await call('PATCH', id, `/${c.id}`, anna, { body: 'Much bigger' });
 		expect(((await edited.json()) as Comment).body).toBe('Much bigger');
 
-		const resolved = await call('PATCH', id, `/${c.id}`, bruno, { resolved: true });
+		expect((await call('PATCH', id, `/${c.id}`, bruno, { resolved: true })).status).toBe(403);
+		const resolved = await call('PATCH', id, `/${c.id}`, anna, { resolved: true });
 		expect(((await resolved.json()) as Comment).resolvedAt).not.toBeNull();
 
 		expect((await call('DELETE', id, `/${c.id}`, anna)).status).toBe(204);
@@ -236,7 +237,9 @@ describe('personal links', () => {
 		await post(id, newId());
 		expect((await api('DELETE', `/${id}?purge=1`)).status).toBe(204);
 		const left = await env.DB.prepare(
-			'SELECT (SELECT COUNT(*) FROM comments WHERE mock_id = ?1) + (SELECT COUNT(*) FROM reviewers WHERE mock_id = ?1) AS n',
+			`SELECT (SELECT COUNT(*) FROM comments WHERE mock_id = ?1)
+			 + (SELECT COUNT(*) FROM reviewers WHERE mock_id = ?1)
+			 + (SELECT COUNT(*) FROM comment_events WHERE mock_id = ?1) AS n`,
 		)
 			.bind(id)
 			.first<{ n: number }>();
@@ -269,12 +272,12 @@ describe('replies', () => {
 	});
 
 	it('keeps threads one level deep and resolves them on the first comment', async () => {
-		const { id, bruno, root, reply } = await thread();
+		const { id, anna, bruno, root, reply } = await thread();
 		const r = (await (await reply(bruno, { parent: root.id })).json()) as Comment;
 		expect((await reply(bruno, { parent: r.id })).status).toBe(400);
 		expect((await reply(bruno, { parent: newId() })).status).toBe(400);
 		expect((await call('PATCH', id, `/${r.id}`, bruno, { resolved: true })).status).toBe(400);
-		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: true })).status).toBe(200);
+		expect((await call('PATCH', id, `/${root.id}`, anna, { resolved: true })).status).toBe(200);
 	});
 
 	it('leaves a placeholder for a deleted first comment while replies are live', async () => {
@@ -291,7 +294,7 @@ describe('replies', () => {
 			author: { name: '' },
 		});
 		expect((await call('PATCH', id, `/${root.id}`, anna, { body: 'back' })).status).toBe(400);
-		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: true })).status).toBe(200);
+		expect((await call('PATCH', id, `/${root.id}`, anna, { resolved: true })).status).toBe(200);
 		expect((await reply(anna, { parent: root.id })).status).toBe(201);
 
 		const later = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
@@ -301,5 +304,127 @@ describe('replies', () => {
 		}
 		const empty = (await (await call('GET', id, '')).json()) as { comments: Comment[] };
 		expect(empty.comments).toEqual([]);
+	});
+});
+
+describe('who resolves, and the history of a thread', () => {
+	type Entry = {
+		kind: string;
+		commentId: string;
+		reply: boolean;
+		actor: string | null;
+		verified: boolean;
+		text?: string;
+		version?: number | null;
+		note?: string | null;
+		restorable?: boolean;
+	};
+
+	async function history(id: string, thread: string, key?: string) {
+		const res = await call('GET', id, `/${thread}/history`, key);
+		expect(res.status).toBe(200);
+		return ((await res.json()) as { history: Entry[] }).history;
+	}
+
+	it('lets the author or a verified name resolve a thread, never another plain link', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const bruno = newId();
+		const root = (await (await post(id, anna)).json()) as Comment & { canResolve: boolean };
+		expect(root.canResolve).toBe(true);
+		const seen = (await (await call('GET', id, '', bruno)).json()) as {
+			comments: (Comment & { canResolve: boolean })[];
+		};
+		expect(seen.comments[0].canResolve).toBe(false);
+		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: true })).status).toBe(403);
+
+		const invite = (await (await api('POST', `/${id}/reviewers`, { name: 'Mario' })).json()) as {
+			url: string;
+		};
+		const mario = invite.url.split('#r=')[1];
+		const done = await call('PATCH', id, `/${root.id}`, mario, { resolved: true });
+		expect(((await done.json()) as Comment & { resolution: { by: string } }).resolution.by).toBe(
+			'Mario',
+		);
+		expect((await call('PATCH', id, `/${root.id}`, bruno, { resolved: false })).status).toBe(403);
+	});
+
+	it('keeps what an edit replaced and what a reopening undid', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const bruno = newId();
+		const root = (await (await post(id, anna)).json()) as Comment;
+		await call('PATCH', id, `/${root.id}`, anna, { body: 'Much bigger title' });
+		await call('PATCH', id, `/${root.id}`, anna, { resolved: true, name: 'Anna' });
+		await call('PATCH', id, `/${root.id}`, anna, { resolved: false, name: 'Anna' });
+
+		const own = await history(id, root.id, anna);
+		expect(own.map((e) => [e.kind, e.actor])).toEqual([
+			['write', 'Anna'],
+			['edit', 'Anna'],
+			['resolve', 'Anna'],
+			['reopen', 'Anna'],
+		]);
+		expect(own[1].text).toBe('Bigger title');
+
+		const other = await history(id, root.id, bruno);
+		expect(other.map((e) => e.kind)).toEqual(['write', 'edit', 'resolve', 'reopen']);
+		expect(other[1].text).toBeUndefined();
+		expect((await call('GET', id, `/${newId()}/history`, anna)).status).toBe(404);
+	});
+
+	it('hides a deleted comment from others and lets its author bring it back', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const bruno = newId();
+		const root = (await (await post(id, anna)).json()) as Comment;
+		const reply = (await (
+			await call('POST', id, '', bruno, { parent: root.id, body: 'Agreed', name: 'Bruno' })
+		).json()) as Comment;
+		expect((await call('DELETE', id, `/${reply.id}`, bruno)).status).toBe(204);
+
+		const seen = await history(id, root.id, anna);
+		expect(seen.map((e) => [e.kind, e.actor])).toEqual([
+			['write', 'Anna'],
+			['delete', null],
+		]);
+		expect(seen[1].text).toBeUndefined();
+		expect(seen[1].restorable).toBeUndefined();
+		expect((await call('PATCH', id, `/${reply.id}`, anna, { deleted: false })).status).toBe(403);
+
+		const own = await history(id, root.id, bruno);
+		expect(own.map((e) => [e.kind, e.actor, e.text, e.restorable])).toEqual([
+			['write', 'Anna', undefined, undefined],
+			['write', 'Bruno', undefined, undefined],
+			['delete', 'Bruno', 'Agreed', true],
+		]);
+		const back = await call('PATCH', id, `/${reply.id}`, bruno, { deleted: false });
+		expect(back.status).toBe(200);
+		const list = (await (await call('GET', id, '', anna)).json()) as { comments: Comment[] };
+		expect(list.comments.map((c) => c.body)).toEqual(['Bigger title', 'Agreed']);
+		expect((await history(id, root.id, anna)).map((e) => e.kind)).toEqual([
+			'write',
+			'write',
+			'delete',
+			'restore',
+		]);
+		expect((await call('PATCH', id, `/${reply.id}`, bruno, { deleted: true })).status).toBe(400);
+	});
+
+	it('lets the owner bring back a comment the owner deleted through the API', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const root = (await (await post(id, anna)).json()) as Comment;
+		expect((await api('DELETE', `/${id}/comments/${root.id}`)).status).toBe(204);
+		const invite = (await (
+			await api('POST', `/${id}/reviewers`, { name: 'Owner', role: 'owner' })
+		).json()) as { url: string };
+		const owner = invite.url.split('#r=')[1];
+		const seen = await history(id, root.id, owner);
+		expect(seen.map((e) => [e.kind, e.actor, e.text, e.restorable])).toEqual([
+			['write', 'Anna', undefined, undefined],
+			['delete', 'owner', 'Bigger title', true],
+		]);
+		expect((await call('PATCH', id, `/${root.id}`, owner, { deleted: false })).status).toBe(200);
 	});
 });

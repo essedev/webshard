@@ -2,7 +2,14 @@
 // stylesheet, and the comments of a mock for whoever has its link. A mock without comments turned on, or not live, answers the same 404 as
 // everything else that is not served, so these routes reveal nothing the link does not.
 
-import { createComment, deleteComment, identify, listComments, updateComment } from './comments';
+import {
+	createComment,
+	deleteComment,
+	identify,
+	listComments,
+	threadHistory,
+	updateComment,
+} from './comments';
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
 import { getManifest, isLive, isValidId, latest } from './mocks';
 import { joinRoom, signal } from './live';
@@ -26,7 +33,9 @@ export async function handleReview(
 	}
 	if (id === 'join' && resource === undefined) return joinTeam(request, env);
 	if (resource !== 'comments' && resource !== 'live') return notFound();
-	if (extra.length > 0 || commentId === '') return notFound();
+	// One sub-resource: `comments/<id>/history`, what happened to a thread.
+	const history = extra.length === 1 && extra[0] === 'history' && commentId !== undefined;
+	if ((extra.length > 0 && !history) || commentId === '') return notFound();
 	if (!isValidId(id)) return notFound();
 	const manifest = await getManifest(env.MOCKS, id);
 	if (!manifest || !isLive(manifest) || !manifest.comments) return notFound();
@@ -79,6 +88,11 @@ export async function handleReview(
 			return methodNotAllowed('GET, POST');
 		}
 
+		if (history) {
+			if (request.method !== 'GET') return methodNotAllowed('GET');
+			const entries = await threadHistory(env.DB, id, commentId, identity);
+			return entries ? json({ history: entries }) : notFound();
+		}
 		if (request.method === 'PATCH') {
 			const comment = await updateComment(env.DB, id, commentId, identity, await readJson(request));
 			if (!comment) return notFound();

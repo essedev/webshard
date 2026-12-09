@@ -5,6 +5,8 @@
 // else with the link, through a key their browser generated and a name they typed. The first two
 // are verified. The server keeps only the SHA-256 of keys; a member's comments belong to the
 // member, anyone else's to the key that wrote them. Team-only threads exist only for members.
+// Every change after a comment is written (an edit, a deletion, a restoration, a resolution, a
+// reopening) is an event of its thread in `comment_events`, so a mistake never loses anything.
 
 import { hashKey } from './crypto';
 import { BadRequest, Forbidden } from './http';
@@ -78,6 +80,8 @@ export interface CommentView {
 	body: string;
 	author: { name: string; verified: boolean; role: 'owner' | 'member' | 'reviewer' | null };
 	mine: boolean;
+	// Whether the caller may resolve or reopen the thread: false on replies.
+	canResolve: boolean;
 	teamOnly: boolean;
 	resolvedAt: string | null;
 	// Who resolved the thread and, when a pushed version did it, which one and with what note.
@@ -130,6 +134,32 @@ function owns(row: CommentRow, identity: Identity): boolean {
 	return false;
 }
 
+/** Whether `identity` acts for the team on a mock: a member, or the owner's own personal link. */
+function isStaff(identity: Identity): boolean {
+	return (
+		identity.kind === 'member' ||
+		identity.kind === 'all' ||
+		(identity.kind === 'reviewer' && identity.reviewer.role === 'owner')
+	);
+}
+
+// A plain link lets anyone type any name, so resolving someone else's thread takes a verified
+// one: a member, the owner, a guest with a personal link. Whoever opened a thread closes it.
+/** Whether `identity` may resolve or reopen the thread `root` opens. */
+function mayResolve(root: CommentRow, identity: Identity): boolean {
+	return (
+		identity.kind === 'member' ||
+		identity.kind === 'reviewer' ||
+		identity.kind === 'all' ||
+		owns(root, identity)
+	);
+}
+
+/** Whether `identity` sees what a comment said before an edit or a deletion: its author, the team. */
+function seesPrivate(row: CommentRow, identity: Identity): boolean {
+	return isStaff(identity) || owns(row, identity);
+}
+
 /** The visible comments of a mock, oldest first, as `identity` sees them. */
 export async function listComments(
 	db: D1Database,
@@ -165,7 +195,7 @@ export async function createComment(
 	};
 	if (input.parent !== undefined) {
 		if (typeof input.parent !== 'string') throw new BadRequest('parent must be a comment id');
-		const parent = await getRow(db, manifest.id, input.parent, identity, true);
+		const parent = await getRow(db, manifest.id, input.parent, identity, 'visible');
 		if (!parent) throw new BadRequest('unknown parent');
 		if (parent.parent_id !== null) throw new BadRequest('replies go to the first comment');
 		place = { ...parent, parent: parent.id, teamOnly: parent.team_only === 1 };
@@ -260,9 +290,10 @@ export async function createComment(
 	return toView(row, author);
 }
 
-// The text belongs to whoever wrote it; marking a thread resolved, or open again, is open to
-// anyone taking part in the review, and only on the comment that opens it.
-/** The comment after changing its text (author only) or its thread's resolved state (anyone). */
+// The text belongs to whoever wrote it, and so does a deletion; bringing a comment back is for its
+// author and the team. Each change is an event of the thread, written in the same batch as the
+// change itself, so what an edit replaces or a reopening undoes stays readable.
+/** The comment after changing its text, its thread's resolved state, or bringing it back. */
 export async function updateComment(
 	db: D1Database,
 	mockId: string,
@@ -271,66 +302,189 @@ export async function updateComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView | null> {
 	const author = writer(identity);
-	const row = await getRow(db, mockId, commentId, author, true);
+	if ('deleted' in input && input.deleted !== false) {
+		throw new BadRequest('deleted can only be set to false, to bring a comment back');
+	}
+	const restoring = input.deleted === false;
+	const row = await getRow(db, mockId, commentId, author, restoring ? 'any' : 'visible');
 	if (!row) return null;
 	const now = new Date().toISOString();
+	const by = actorOf(author, input.name, row);
+	const events: EventRow[] = [];
+	if (restoring) {
+		if (!row.deleted_at) throw new BadRequest('the comment is not deleted');
+		if (!owns(row, author) && !isStaff(author)) throw new Forbidden('not your comment');
+		row.deleted_at = null;
+		events.push(eventOf(row, now, 'restore', by));
+	}
 	if ('body' in input) {
 		if (row.deleted_at) throw new BadRequest('the comment was deleted');
 		if (!owns(row, author)) throw new Forbidden('not your comment');
-		row.body = parseBody(input.body);
-		row.updated_at = now;
+		const body = parseBody(input.body);
+		if (body !== row.body) {
+			events.push(eventOf(row, now, 'edit', by, { before: row.body }));
+			row.body = body;
+			row.updated_at = now;
+		}
 	}
 	if ('resolved' in input) {
 		if (typeof input.resolved !== 'boolean') throw new BadRequest('resolved must be a boolean');
 		if (row.parent_id) throw new BadRequest('only the first comment of a thread is resolved');
+		if (!mayResolve(row, author)) {
+			throw new Forbidden('a thread is resolved by whoever opened it or by a verified name');
+		}
 		if (input.resolved && !row.resolved_at) {
 			row.resolved_at = now;
-			row.resolved_by = nameOf(author, input.name);
-		} else if (!input.resolved) {
+			row.resolved_by = by.name;
+			events.push(eventOf(row, now, 'resolve', by));
+		} else if (!input.resolved && row.resolved_at) {
+			events.push(
+				eventOf(row, now, 'reopen', by, {
+					by: row.resolved_by,
+					version: row.resolved_version,
+					note: row.resolved_note,
+				}),
+			);
 			row.resolved_at = null;
 			row.resolved_by = null;
 			row.resolved_version = null;
 			row.resolved_note = null;
 		}
 	}
-	await db
-		.prepare(
-			`UPDATE comments SET body = ?, resolved_at = ?, resolved_by = ?, resolved_version = ?,
-			 resolved_note = ?, updated_at = ? WHERE id = ?`,
-		)
-		.bind(
-			row.body,
-			row.resolved_at,
-			row.resolved_by,
-			row.resolved_version,
-			row.resolved_note,
-			row.updated_at,
-			row.id,
-		)
-		.run();
+	await db.batch([
+		db
+			.prepare(
+				`UPDATE comments SET body = ?, resolved_at = ?, resolved_by = ?, resolved_version = ?,
+				 resolved_note = ?, updated_at = ?, deleted_at = ? WHERE id = ?`,
+			)
+			.bind(
+				row.body,
+				row.resolved_at,
+				row.resolved_by,
+				row.resolved_version,
+				row.resolved_note,
+				row.updated_at,
+				row.deleted_at,
+				row.id,
+			),
+		...events.map((e) => insertEvent(db, e)),
+	]);
 	return toView(row, author);
 }
 
-/** Soft deletes a comment of `identity`; false when there is no such live comment. */
+/**
+ * Soft deletes a live comment, by its author or by the owner through the API (`owner` is then the
+ * name it goes under); false when there is no such comment.
+ */
 export async function deleteComment(
 	db: D1Database,
 	mockId: string,
 	commentId: string,
-	identity: Identity | 'owner',
+	identity: Identity | { owner: string },
 ): Promise<boolean> {
-	const row = await getRow(
-		db,
-		mockId,
-		commentId,
-		identity === 'owner' ? { kind: 'all' } : identity,
-	);
+	const owner = 'owner' in identity;
+	const row = await getRow(db, mockId, commentId, owner ? { kind: 'all' } : identity);
 	if (!row) return false;
-	if (identity !== 'owner' && !owns(row, writer(identity))) throw new Forbidden('not your comment');
-	await db
-		.prepare('UPDATE comments SET deleted_at = ? WHERE id = ?')
-		.bind(new Date().toISOString(), row.id)
-		.run();
+	let by: Doer;
+	if (owner) by = { name: identity.owner, verified: true };
+	else {
+		const author = writer(identity);
+		if (!owns(row, author)) throw new Forbidden('not your comment');
+		by = actorOf(author, null, row);
+	}
+	const now = new Date().toISOString();
+	await db.batch([
+		db.prepare('UPDATE comments SET deleted_at = ? WHERE id = ?').bind(now, row.id),
+		insertEvent(db, eventOf(row, now, 'delete', by, { text: row.body })),
+	]);
 	return true;
+}
+
+/** One moment in the life of a thread, as the caller may see it. */
+export interface HistoryEntry {
+	at: string;
+	// `write` is a comment being written: the thread's first, or a reply.
+	kind: 'write' | 'edit' | 'delete' | 'restore' | 'resolve' | 'reopen';
+	commentId: string;
+	reply: boolean;
+	// Null when the caller may not know who wrote a deleted comment.
+	actor: string | null;
+	verified: boolean;
+	// The text an edit replaced or a deletion hid: only for its author and the team.
+	text?: string;
+	// The resolution, or for a reopening the one it undid.
+	version?: number | null;
+	note?: string | null;
+	// On the last deletion of a comment still deleted, when the caller may bring it back.
+	restorable?: boolean;
+}
+
+// Writing is read from the comments themselves, everything after from the events. A deleted
+// comment keeps its author and text from whoever could not see them before: only that it was
+// deleted shows.
+/** The history of the thread `threadId` opens, oldest first; null when the caller has no such thread. */
+export async function threadHistory(
+	db: D1Database,
+	mockId: string,
+	threadId: string,
+	identity: Identity,
+): Promise<HistoryEntry[] | null> {
+	const root = await getRow(db, mockId, threadId, identity, 'any');
+	if (!root || root.parent_id) return null;
+	const [comments, events] = await Promise.all([
+		db
+			.prepare(`${SELECT} WHERE c.mock_id = ? AND (c.id = ? OR c.parent_id = ?)`)
+			.bind(mockId, threadId, threadId)
+			.all<CommentRow>(),
+		db
+			.prepare('SELECT * FROM comment_events WHERE mock_id = ? AND thread_id = ? ORDER BY at, id')
+			.bind(mockId, threadId)
+			.all<EventRow>(),
+	]);
+	const rows = new Map(comments.results.map((r) => [r.id, r]));
+	const hidden = (r: CommentRow) => r.deleted_at !== null && !seesPrivate(r, identity);
+	const entries: HistoryEntry[] = [];
+	for (const r of comments.results) {
+		if (hidden(r)) continue;
+		entries.push({
+			at: r.created_at,
+			kind: 'write',
+			commentId: r.id,
+			reply: r.parent_id !== null,
+			actor: r.author_name,
+			verified: r.reviewer_id !== null || r.member_id !== null,
+		});
+	}
+	for (const e of events.results) {
+		const r = rows.get(e.comment_id);
+		if (!r || (hidden(r) && e.kind !== 'delete')) continue;
+		const detail = e.detail ? (JSON.parse(e.detail) as Record<string, unknown>) : {};
+		const entry: HistoryEntry = {
+			at: e.at,
+			kind: e.kind,
+			commentId: e.comment_id,
+			reply: r.parent_id !== null,
+			actor: hidden(r) ? null : e.actor,
+			verified: e.verified === 1,
+		};
+		if ((e.kind === 'edit' || e.kind === 'delete') && seesPrivate(r, identity)) {
+			entry.text = String((e.kind === 'edit' ? detail.before : detail.text) ?? '');
+		}
+		if (e.kind === 'resolve' || e.kind === 'reopen') {
+			entry.version = (detail.version as number | null | undefined) ?? null;
+			entry.note = (detail.note as string | null | undefined) ?? null;
+		}
+		entries.push(entry);
+	}
+	entries.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0));
+	const canRestore =
+		identity.kind !== 'none' && identity.kind !== 'revoked' && identity.kind !== 'all';
+	for (const r of comments.results) {
+		if (!r.deleted_at || !canRestore || !(owns(r, identity) || isStaff(identity))) continue;
+		const last = entries.findLast((x) => x.commentId === r.id && x.kind === 'delete');
+		if (last) last.restorable = true;
+	}
+	return entries;
 }
 
 /** The reviewers of a mock, revoked ones included, oldest first. */
@@ -408,16 +562,65 @@ export async function revokeReviewer(
 export async function purgeComments(db: D1Database, mockId: string): Promise<void> {
 	await db.batch([
 		db.prepare('DELETE FROM comments WHERE mock_id = ?').bind(mockId),
+		db.prepare('DELETE FROM comment_events WHERE mock_id = ?').bind(mockId),
 		db.prepare('DELETE FROM reviewers WHERE mock_id = ?').bind(mockId),
 		db.prepare('DELETE FROM labels WHERE mock_id = ?').bind(mockId),
 	]);
 }
 
-// The name a resolution is recorded under: the verified one, or the one a browser user gave.
-function nameOf(identity: Identity, given: unknown): string | null {
-	if (identity.kind === 'member') return identity.member.name;
-	if (identity.kind === 'reviewer') return identity.reviewer.name;
-	return typeof given === 'string' && given.trim() ? given.trim().slice(0, MAX_NAME) : null;
+/** Who did something to a comment: the name it is recorded under, and whether it is verified. */
+type Doer = { name: string | null; verified: boolean };
+
+// The verified name when there is one; otherwise the name the browser user gave, or for a change
+// to their own comment the name they wrote it under.
+function actorOf(identity: Identity, given: unknown, row: CommentRow): Doer {
+	if (identity.kind === 'member') return { name: identity.member.name, verified: true };
+	if (identity.kind === 'reviewer') return { name: identity.reviewer.name, verified: true };
+	if (typeof given === 'string' && given.trim()) {
+		return { name: given.trim().slice(0, MAX_NAME), verified: false };
+	}
+	return { name: owns(row, identity) ? row.author_name : null, verified: false };
+}
+
+interface EventRow {
+	id: string;
+	mock_id: string;
+	thread_id: string;
+	comment_id: string;
+	at: string;
+	kind: 'edit' | 'delete' | 'restore' | 'resolve' | 'reopen';
+	actor: string | null;
+	verified: number;
+	detail: string | null;
+}
+
+function eventOf(
+	row: CommentRow,
+	at: string,
+	kind: EventRow['kind'],
+	by: Doer,
+	detail: Record<string, unknown> | null = null,
+): EventRow {
+	return {
+		id: newId(),
+		mock_id: row.mock_id,
+		thread_id: row.parent_id ?? row.id,
+		comment_id: row.id,
+		at,
+		kind,
+		actor: by.name,
+		verified: by.verified ? 1 : 0,
+		detail: detail ? JSON.stringify(detail) : null,
+	};
+}
+
+function insertEvent(db: D1Database, e: EventRow): D1PreparedStatement {
+	return db
+		.prepare(
+			`INSERT INTO comment_events (id, mock_id, thread_id, comment_id, at, kind, actor, verified, detail)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		)
+		.bind(e.id, e.mock_id, e.thread_id, e.comment_id, e.at, e.kind, e.actor, e.verified, e.detail);
 }
 
 /** The thread numbers among `numbers` that the mock does not have, open or resolved. */
@@ -447,14 +650,30 @@ export async function resolveInVersion(
 ): Promise<void> {
 	if (numbers.length === 0) return;
 	const now = new Date().toISOString();
-	await db
+	const { results } = await db
 		.prepare(
-			`UPDATE comments SET resolved_at = ?, resolved_by = ?, resolved_version = ?,
-			 resolved_note = ? WHERE mock_id = ? AND parent_id IS NULL
-			 AND number IN (${numbers.map(() => '?').join(', ')})`,
+			`${SELECT} WHERE c.mock_id = ? AND c.parent_id IS NULL
+			 AND c.number IN (${numbers.map(() => '?').join(', ')})`,
 		)
-		.bind(now, resolution.by, resolution.version, resolution.note, mockId, ...numbers)
-		.run();
+		.bind(mockId, ...numbers)
+		.all<CommentRow>();
+	if (results.length === 0) return;
+	const by = { name: resolution.by, verified: true };
+	await db.batch([
+		db
+			.prepare(
+				`UPDATE comments SET resolved_at = ?, resolved_by = ?, resolved_version = ?,
+				 resolved_note = ? WHERE mock_id = ? AND parent_id IS NULL
+				 AND number IN (${numbers.map(() => '?').join(', ')})`,
+			)
+			.bind(now, resolution.by, resolution.version, resolution.note, mockId, ...numbers),
+		...results.map((row) =>
+			insertEvent(
+				db,
+				eventOf(row, now, 'resolve', by, { version: resolution.version, note: resolution.note }),
+			),
+		),
+	]);
 }
 
 /** The id of the thread with this number, whoever may see it; null when the mock has none. */
@@ -481,20 +700,19 @@ function writer(identity: Identity) {
 	return identity;
 }
 
-// `visible` also finds a deleted thread opener that still has live replies. A team-only comment
-// does not exist for whoever is not on the team.
+// `live` finds a comment that is not deleted, `visible` also a deleted thread opener that still
+// has live replies, `any` a deleted comment too. A team-only comment does not exist for whoever
+// is not on the team.
 async function getRow(
 	db: D1Database,
 	mockId: string,
 	commentId: string,
 	identity: Identity,
-	visible = false,
+	which: 'live' | 'visible' | 'any' = 'live',
 ) {
+	const state = { live: 'c.deleted_at IS NULL', visible: VISIBLE, any: '1' }[which];
 	return db
-		.prepare(
-			`${SELECT} WHERE c.mock_id = ? AND c.id = ? AND (c.team_only = 0 OR ?)
-			 AND ${visible ? VISIBLE : 'c.deleted_at IS NULL'}`,
-		)
+		.prepare(`${SELECT} WHERE c.mock_id = ? AND c.id = ? AND (c.team_only = 0 OR ?) AND ${state}`)
 		.bind(mockId, commentId, seesTeam(identity) ? 1 : 0)
 		.first<CommentRow>();
 }
@@ -517,6 +735,11 @@ function toView(row: CommentRow, identity: Identity): CommentView {
 					role: row.member_role ?? row.reviewer_role,
 				},
 		mine: !deleted && owns(row, identity),
+		canResolve:
+			row.parent_id === null &&
+			identity.kind !== 'none' &&
+			identity.kind !== 'revoked' &&
+			mayResolve(row, identity),
 		teamOnly: row.team_only === 1,
 		number: row.number,
 		resolution: row.resolved_at

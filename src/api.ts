@@ -327,7 +327,7 @@ async function routeReview(
 			});
 		}
 		if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-		if (!(await deleteComment(env.DB, m.id, item, 'owner'))) {
+		if (!(await deleteComment(env.DB, m.id, item, { owner: actorName(actor) }))) {
 			return json({ error: 'not found' }, 404);
 		}
 		await log(env.DB, actor, 'comment.delete', m.id, { comment: item });

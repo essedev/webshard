@@ -129,6 +129,20 @@ describe('push --resolves', () => {
 			version: null,
 			note: null,
 		});
+		const history = await SELF.fetch(`${BASE}/_c/${id}/comments/${threads[0].id}/history`, {
+			headers: { 'X-Webshard-Key': key },
+		});
+		const entries = (
+			(await history.json()) as {
+				history: { kind: string; actor: string | null; version?: number | null }[];
+			}
+		).history;
+		expect(entries.map((e) => [e.kind, e.actor, e.version])).toEqual([
+			['write', 'Anna', undefined],
+			['resolve', 'owner', 2],
+			['reopen', 'Anna', 2],
+			['resolve', 'Anna', null],
+		]);
 	});
 });
 

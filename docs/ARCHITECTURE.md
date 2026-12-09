@@ -123,6 +123,14 @@ webshard does not ask which, and serves and comments them the same way.
   share its place and its resolved state, as in Figma. Deleting the comment that opens a thread
   leaves a placeholder while it has replies, so one person's delete does not take down what
   others wrote.
+- **Who resolves, and nothing lost**: a thread is resolved or reopened by whoever opened it or by
+  a verified name (members, the owner, guests with a personal link): with the plain link anyone
+  types any name, so resolving someone else's thread takes one that means something. Every change
+  after a comment is written is a row of `comment_events`, written in the same batch as the change:
+  an edit keeps the text it replaced, a deletion the text it hid, a reopening the resolution it
+  undid. The history of a thread (`/_c/<id>/comments/<thread>/history`) merges those rows with the
+  comments; the replaced and hidden texts go only to the comment's author and the team, who can
+  bring a deleted comment back. Writing a comment is not an event: the comment row already says it.
 - **Live updates carry no data**: after a comment is written, changed or deleted, a version is
   pushed or the mock's settings change, the Worker tells the mock's room "changed" (after the
   response, through `waitUntil`) and the open review pages read the comments again through the

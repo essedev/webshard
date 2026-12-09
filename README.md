@@ -142,7 +142,11 @@ shard comments page.html off          # hide the overlay again, comments are kep
 
 With the plain link, the browser generates its own key and the reviewer types a name: anyone can
 type any name. A personal link carries a key you issued for a name, from any device that opens
-it, until you revoke it. Either way a key edits and deletes only its own comments.
+it, until you revoke it. Either way a key edits and deletes only its own comments. A thread is
+resolved by whoever opened it or by a verified name (the team, the owner, a personal link), since
+with the plain link anyone can type any name. Each thread keeps its history: edits with the text
+they replaced, deletions, resolutions and reopenings. What a comment said before shows only to its
+author and the team, who can also bring a deleted comment back.
 
 ### With an agent
 
