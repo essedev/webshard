@@ -109,7 +109,6 @@ describe('roles', () => {
 		expect((await api('DELETE', `/mocks/${id}?purge=1`, m.key)).status).toBe(403);
 		expect((await api('POST', '/team', m.key, { name: 'Nope' })).status).toBe(403);
 		expect((await api('DELETE', `/team/${m.id}`, m.key)).status).toBe(403);
-		expect((await api('POST', '/migrate-versions', m.key)).status).toBe(403);
 		expect((await api('GET', '/team', m.key)).status).toBe(200);
 		expect((await api('GET', '/mocks', 'x'.repeat(44))).status).toBe(401);
 	});

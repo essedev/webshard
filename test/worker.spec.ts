@@ -319,60 +319,6 @@ describe('lifecycle', () => {
 	});
 });
 
-describe('migration to versions', () => {
-	it('moves a legacy mock to version 1 and leaves migrated ones alone', async () => {
-		const id = newId();
-		const legacy = {
-			id,
-			label: 'old',
-			entry: 'index.html',
-			files: ['index.html', 'img/a.svg'],
-			createdAt: '2026-01-01T00:00:00.000Z',
-			updatedAt: '2026-01-02T00:00:00.000Z',
-			expiresAt: null,
-			deletedAt: null,
-		};
-		await env.MOCKS.put(`_meta/${id}.json`, JSON.stringify(legacy));
-		await env.MOCKS.put(`m/${id}/index.html`, 'old', {
-			httpMetadata: { contentType: 'text/html; charset=utf-8' },
-		});
-		await env.MOCKS.put(`m/${id}/img/a.svg`, '<svg/>');
-
-		const migrate = () =>
-			SELF.fetch(`${BASE}/_api/migrate-versions`, { method: 'POST', headers: AUTH });
-		const report = (await (await migrate()).json()) as { migrated: string[] };
-		expect(report.migrated).toContain(id);
-
-		const m = (await getManifest(env.MOCKS, id))!;
-		expect(m.versions).toEqual([
-			{ n: 1, entry: 'index.html', files: legacy.files, createdAt: legacy.updatedAt },
-		]);
-		expect(m.subdomain).toMatch(/^[a-z2-7]{8}$/);
-		expect('files' in m).toBe(false);
-		const res = await file({ id });
-		expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-		expect(await page(res)).toBe('old');
-		expect(await env.MOCKS.head(`m/${id}/index.html`)).toBeNull();
-
-		const again = (await (await migrate()).json()) as { migrated: string[] };
-		expect(again.migrated).not.toContain(id);
-	});
-
-	it('skips a legacy mock whose top-level folder would collide with a version', async () => {
-		const id = newId();
-		await env.MOCKS.put(
-			`_meta/${id}.json`,
-			JSON.stringify({ id, entry: 'index.html', files: ['index.html', '1/x.png'] }),
-		);
-		const res = await SELF.fetch(`${BASE}/_api/migrate-versions`, {
-			method: 'POST',
-			headers: AUTH,
-		});
-		const report = (await res.json()) as { skipped: { id: string }[] };
-		expect(report.skipped.map((s) => s.id)).toContain(id);
-	});
-});
-
 describe('origins', () => {
 	const of = (app: string, content: string) =>
 		origins({ ...env, APP_ORIGIN: app, CONTENT_ORIGIN: content });
@@ -424,17 +370,8 @@ describe('subdomain labels', () => {
 		await expect(claimLabel(env.DB, newId(), () => held)).rejects.toThrow('no free label');
 	});
 
-	it('are given by the migration to mocks without one, and freed by a purge', async () => {
+	it('are freed by a purge', async () => {
 		const m = await create({ 'index.html': 'x' });
-		const manifest = (await getManifest(env.MOCKS, m.id))!;
-		const { subdomain: _, ...bare } = manifest;
-		await env.MOCKS.put(`_meta/${m.id}.json`, JSON.stringify(bare));
-		await env.DB.prepare('DELETE FROM labels WHERE mock_id = ?').bind(m.id).run();
-		const res = await SELF.fetch(`${BASE}/_api/migrate-versions`, {
-			method: 'POST',
-			headers: AUTH,
-		});
-		expect(((await res.json()) as { labelled: string[] }).labelled).toContain(m.id);
 		expect(await page(await file(m))).toBe('x');
 
 		await SELF.fetch(`${BASE}/_api/mocks/${m.id}?purge=1`, { method: 'DELETE', headers: AUTH });

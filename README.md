@@ -140,7 +140,7 @@ shard log page.html                   # who did what on this mock
 
 Members comment with their name verified on every mock and can mark a thread "team only", hidden
 from guests and from the plain link. They use the API and the CLI like the owner, except for the
-team, purges and migrations.
+team and purges.
 
 ### Management page
 

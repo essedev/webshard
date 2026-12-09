@@ -143,7 +143,7 @@ shard log page.html                   # who did what on this mock
 
 I membri commentano con il nome verificato su ogni mock e possono segnare un thread "solo team",
 nascosto agli ospiti e al link normale. Usano l'API e la CLI come l'owner, tranne per il team,
-le eliminazioni definitive e le migrazioni.
+e le eliminazioni definitive.
 
 ### Pagina di gestione
 

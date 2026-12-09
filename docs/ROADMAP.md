@@ -2,17 +2,14 @@
 
 ## Current state
 
-Deployed and in daily use: uploads of files and folders, a stable link across pushes, expiry,
-soft delete and purge, extra files with `--with`. Built, not yet deployed: everything below,
-from versions and comments to the five milestones of the review loop.
+Deployed on 2026-12-09 at `mock.esse.dev`, mocks on `<label>-webshard.esse.dev`: everything
+below, from versions and comments to the five milestones of the review loop. The mocks stored
+before were moved to version 1 and given a label by a one-off endpoint, removed after its run.
 
 ## Next
 
-- [ ] Deploy on `mock.esse.dev`, mocks on `<label>-webshard.esse.dev` (`wrangler.jsonc` has both):
-      create the D1 database and put its id in `wrangler.jsonc` (`make deploy` refuses the
-      example), add a proxied `*` record to the esse.dev zone if it has none, `make deploy`, then
-      `POST /_api/migrate-versions` once (versions and labels for the mocks stored before) and
-      drop the endpoint in the next commit. The links already sent keep their host.
+- [ ] Bring the chosen brand into the product: the mark in the favicon and the bars, pins in its
+      shape, the colors and fonts of `review.css` and `app.css`, a logo in the README.
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 

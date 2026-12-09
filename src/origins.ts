@@ -61,8 +61,8 @@ export function newLabel(): string {
 	return [...bytes].map((b) => BASE32[b & 31]).join('');
 }
 
-// A mock that already holds a label keeps it: a migration interrupted between recording the label
-// and writing the manifest picks up the same one when it runs again.
+// A mock that already holds a label keeps it: claiming again after a write that failed between
+// recording the label and writing the manifest gives back the same one.
 /** A label no other mock has, recorded for this one; `draw` is replaceable for tests. */
 export async function claimLabel(
 	db: D1Database,

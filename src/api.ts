@@ -1,5 +1,5 @@
 // The `/_api` routes, behind a bearer: the owner's UPLOAD_TOKEN or a member's key. Members do
-// everything on mocks; the owner also manages the team, purges and migrates. Every change is
+// everything on mocks; the owner also manages the team, and purges. Every change is
 // written to the activity log with its author. Uploads are multipart: each file is a field named
 // `file:<relative path>`, plus the optional `entry` (the page `/<id>/` opens, default
 // `index.html`), `label` and `ttl` (seconds, or `none`) fields. Under a mock, its comments and
@@ -21,7 +21,6 @@ import {
 	putManifest,
 	writeVersion,
 } from './mocks';
-import { migrateToVersions } from './migrate';
 import { signal } from './live';
 import { claimLabel, origins } from './origins';
 import {
@@ -110,11 +109,6 @@ async function route(
 	const app = origins(env).app;
 	// ["_api", "mocks", id?, "comments" | "reviewers", item?]
 	const parts = url.pathname.split('/').filter(Boolean);
-	if (parts[1] === 'migrate-versions' && parts.length === 2) {
-		ownerOnly(actor);
-		if (request.method !== 'POST') return methodNotAllowed('POST');
-		return json(await migrateToVersions(env.MOCKS, env.DB));
-	}
 	if (parts[1] === 'team') return routeTeam(request, env, actor, parts[2], parts[3]);
 	if (parts[1] === 'me' && parts.length === 2) {
 		if (request.method !== 'GET') return methodNotAllowed('GET');

@@ -15,8 +15,8 @@ The host of each mock: `CONTENT_ORIGIN` with the label filled in.
 | `mock_id`    | TEXT | unique; the manifest keeps a copy, read when serving            |
 | `created_at` | TEXT |                                                                 |
 
-A label already taken is drawn again; a mock that holds one keeps it, so the migration can run
-twice. A purge frees the label.
+A label already taken is drawn again; a mock that holds one keeps it, so claiming twice is safe.
+A purge frees the label.
 
 ## members
 

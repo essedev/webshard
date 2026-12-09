@@ -87,7 +87,7 @@ webshard does not ask which, and serves and comments them the same way.
 - **Team and roles, no accounts**: the owner holds `UPLOAD_TOKEN`; members get keys through
   one-time invites (`/_app/#i=<code>` or `/<id>/#i=<code>`, a week to use, accepted once in the
   same statement that marks it used), one key per device, valid on every mock and as the API's
-  bearer. Members do everything on mocks; the owner also manages the team, purges and migrates.
+  bearer. Members do everything on mocks; the owner also manages the team and purges.
   A member's comments belong to the member, so any of their devices edits them, and only members
   see team-only threads. Every change lands in the activity log with its author's name.
 - **Management page** (`/_app/`): a static page under the same strict policy as the review page,
