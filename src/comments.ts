@@ -14,6 +14,7 @@ import { type Manifest, findVersion, newId } from './mocks';
 import { type Member, memberByKey } from './team';
 
 const KEY_PATTERN = /^[0-9A-Za-z_-]{22,64}$/;
+const REQUEST_PATTERN = /^[0-9A-Za-z_-]{8,64}$/;
 const MAX_BODY = 4000;
 const MAX_NAME = 60;
 const MAX_ANCHOR_BYTES = 2048;
@@ -63,6 +64,7 @@ interface CommentRow {
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
+	request_id?: string | null;
 }
 
 // A deleted comment that opens a thread with live replies stays as a placeholder (`deleted`,
@@ -178,6 +180,8 @@ export async function listComments(
 
 // A reply takes version, page and anchor from the comment it answers, so every message of a
 // thread sits on the same point and the export can group them without looking up the parent.
+// A `requestId` makes the write safe to repeat: the review page sends the same one again after
+// an answer that never came back, and gets the comment already written by that key.
 /** A new comment by `identity`: on a page of a version, or a reply when `parent` is given. */
 export async function createComment(
 	db: D1Database,
@@ -186,6 +190,15 @@ export async function createComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView> {
 	const author = writer(identity);
+	let requestId: string | null = null;
+	if (input.requestId !== undefined) {
+		if (typeof input.requestId !== 'string' || !REQUEST_PATTERN.test(input.requestId)) {
+			throw new BadRequest('invalid requestId');
+		}
+		requestId = input.requestId;
+		const done = await sentBefore(db, manifest.id, requestId, author);
+		if (done) return done;
+	}
 	let place: {
 		version: number;
 		page: string;
@@ -263,10 +276,12 @@ export async function createComment(
 	const inserted = await db
 		.prepare(
 			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
-			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at, number)
+			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at, number,
+			 request_id)
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
 			   CASE WHEN ?12 IS NULL THEN
-			     (SELECT COALESCE(MAX(number), 0) + 1 FROM comments WHERE mock_id = ?2) END)
+			     (SELECT COALESCE(MAX(number), 0) + 1 FROM comments WHERE mock_id = ?2) END, ?15)
+			 ON CONFLICT (mock_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
 			 RETURNING number`,
 		)
 		.bind(
@@ -284,8 +299,14 @@ export async function createComment(
 			row.parent_id,
 			row.created_at,
 			row.updated_at,
+			requestId,
 		)
 		.first<{ number: number | null }>();
+	// Nothing inserted: the same request won a race with this one.
+	if (!inserted && requestId) {
+		const done = await sentBefore(db, manifest.id, requestId, author);
+		if (done) return done;
+	}
 	row.number = inserted?.number ?? null;
 	return toView(row, author);
 }
@@ -293,6 +314,22 @@ export async function createComment(
 // The text belongs to whoever wrote it, and so does a deletion; bringing a comment back is for its
 // author and the team. Each change is an event of the thread, written in the same batch as the
 // change itself, so what an edit replaces or a reopening undoes stays readable.
+/** The comment `author` already wrote with this request id, if any. */
+async function sentBefore(
+	db: D1Database,
+	mockId: string,
+	requestId: string,
+	author: Identity,
+): Promise<CommentView | null> {
+	const row = await db
+		.prepare(`${SELECT} WHERE c.mock_id = ? AND c.request_id = ?`)
+		.bind(mockId, requestId)
+		.first<CommentRow>();
+	if (!row) return null;
+	if (!owns(row, author)) throw new BadRequest('requestId already used');
+	return toView(row, author);
+}
+
 /** The comment after changing its text, its thread's resolved state, or bringing it back. */
 export async function updateComment(
 	db: D1Database,

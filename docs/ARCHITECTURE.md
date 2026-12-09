@@ -123,6 +123,10 @@ webshard does not ask which, and serves and comments them the same way.
   share its place and its resolved state, as in Figma. Deleting the comment that opens a thread
   leaves a placeholder while it has replies, so one person's delete does not take down what
   others wrote.
+- **A send is safe to repeat**: the review page gives each comment it sends a `requestId` and
+  keeps it until the send succeeds, and a unique index on `(mock_id, request_id)` makes the
+  server answer a repeat with the comment it already wrote. Retry after a lost answer never writes
+  twice.
 - **Who resolves, and nothing lost**: a thread is resolved or reopened by whoever opened it or by
   a verified name (members, the owner, guests with a personal link): with the plain link anyone
   types any name, so resolving someone else's thread takes one that means something. Every change

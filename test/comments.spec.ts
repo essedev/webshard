@@ -428,3 +428,22 @@ describe('who resolves, and the history of a thread', () => {
 		expect((await call('PATCH', id, `/${root.id}`, owner, { deleted: false })).status).toBe(200);
 	});
 });
+
+describe('sending again', () => {
+	it('writes a comment once for a request id, however many times it is sent', async () => {
+		const id = await withComments();
+		const anna = newId();
+		const first = await post(id, anna, { requestId: 'req-123456' });
+		expect(first.status).toBe(201);
+		const again = await post(id, anna, { requestId: 'req-123456' });
+		const a = (await first.json()) as Comment;
+		const b = (await again.json()) as Comment;
+		expect(b.id).toBe(a.id);
+		const list = (await (await call('GET', id, '', anna)).json()) as { comments: Comment[] };
+		expect(list.comments).toHaveLength(1);
+
+		expect((await post(id, newId(), { requestId: 'req-123456' })).status).toBe(400);
+		expect((await post(id, anna, { requestId: 'x' })).status).toBe(400);
+		expect((await post(id, anna, { requestId: 'req-654321' })).status).toBe(201);
+	});
+});
