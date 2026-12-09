@@ -102,6 +102,14 @@ const GAP = 120;
 const PAD = 80;
 const HEAD = 110;
 const SECTION_GAP = 220;
+const NOTE_W = 280;
+const NOTE_GAP = 32;
+
+// A note's height on the board, from its length: wide enough to keep notes from overlapping.
+function noteHeight(text: string, w: number): number {
+	const perLine = Math.max(16, Math.floor((w - 36) / 10));
+	return 64 + Math.ceil(text.length / perLine) * 26;
+}
 
 export async function getBoard(bucket: R2Bucket, id: string): Promise<Board | null> {
 	if (!isValidId(id)) return null;
@@ -249,12 +257,15 @@ export async function layout(
 		y += h + SECTION_GAP;
 	}
 
-	// Notes sit to the right of the frame they are about, or below the last section.
+	// Notes sit under the frame they are about, stacked, and their section grows to hold them; the
+	// sections below move down by as much. Notes about no frame go under the last section.
 	const notes: BoardNote[] = [];
 	const rawNotes = list(input.notes, 'notes');
-	if (rawNotes.length > LIMITS.notes)
+	if (rawNotes.length > LIMITS.notes) {
 		throw new BadRequest(`a board holds at most ${LIMITS.notes} notes`);
-	const stacked = new Map<string, number>();
+	}
+	const under = new Map<string, number>();
+	const free: BoardNote[] = [];
 	for (const [ni, raw] of rawNotes.entries()) {
 		const n = object(raw, 'note');
 		const body = text(n.text, 'note text', LIMITS.note);
@@ -262,13 +273,48 @@ export async function layout(
 		const near = n.near === undefined || n.near === null ? null : String(n.near);
 		const anchor = near === null ? null : frames.find((f) => f.id === near);
 		if (near !== null && !anchor) throw new BadRequest(`note near an unknown frame: ${near}`);
-		const id = claim(n.id, `n${ni + 1}`, 'a note');
-		const key = near ?? '';
-		const below = stacked.get(key) ?? 0;
-		const x = anchor ? anchor.x + anchor.w + 40 : PAD + (ni % 4) * 340;
-		const yy = anchor ? anchor.y + below : y + Math.floor(ni / 4) * 260;
-		stacked.set(key, below + 240);
-		notes.push({ id, text: body, by: text(n.by, 'note author', 60) ?? by, near, x, y: yy, w: 280 });
+		const note: BoardNote = {
+			id: claim(n.id, `n${ni + 1}`, 'a note'),
+			text: body,
+			by: text(n.by, 'note author', 60) ?? by,
+			near,
+			x: 0,
+			y: 0,
+			w: NOTE_W,
+		};
+		if (anchor) {
+			const below = under.get(anchor.id) ?? 0;
+			note.x = anchor.x;
+			note.y = anchor.y + anchor.h + NOTE_GAP + below;
+			note.w = Math.min(Math.max(anchor.w, NOTE_W), 480);
+			under.set(anchor.id, below + noteHeight(body, note.w) + NOTE_GAP);
+		} else free.push(note);
+		notes.push(note);
+	}
+	let shift = 0;
+	for (const section of sections) {
+		const move = (item: { y: number }) => void (item.y += shift);
+		if (shift > 0) {
+			section.y += shift;
+			for (const f of frames) if (f.section === section.id && !f.placed) move(f);
+			for (const n of notes) {
+				const f = n.near && frames.find((x) => x.id === n.near);
+				if (f && f.section === section.id) move(n);
+			}
+		}
+		const held = frames.filter((f) => f.section === section.id);
+		const bottom = Math.max(...held.map((f) => f.y + f.h + (under.get(f.id) ?? 0)));
+		const grow = bottom + PAD - (section.y + section.h);
+		if (grow > 0) {
+			section.h += grow;
+			shift += grow;
+		}
+	}
+	const last = sections[sections.length - 1];
+	const floor = last.y + last.h + SECTION_GAP;
+	for (const [i, note] of free.entries()) {
+		note.x = PAD + (i % 4) * (NOTE_W + 60);
+		note.y = floor + Math.floor(i / 4) * 280;
 	}
 
 	const order = parseOrder(input.order, frames, sections);
@@ -383,13 +429,13 @@ async function linkArrows(
 		const obj = await getFile(bucket, from.shard, locate(s, page), page);
 		if (!obj) continue;
 		const targets = pageLinks(await obj.text(), page);
-		// A page shown twice (on a phone and on a desktop) gets one arrow: to the frame in the
-		// same section when there is one, the reading the composer laid out.
+		// Within a section only: a link to the same page in another section (the phone flow and its
+		// desktop row) would cross the whole board, and the composer laid each row out to be read.
 		for (const target of targets) {
-			const showing = others.filter((f) => (f.page ?? s.entry) === target);
-			const near = showing.filter((f) => f.section === from.section);
-			for (const to of near.length > 0 ? near : showing) {
-				arrows.push({ from: from.id, to: to.id, kind: 'link' });
+			for (const to of others) {
+				if (to.section === from.section && (to.page ?? s.entry) === target) {
+					arrows.push({ from: from.id, to: to.id, kind: 'link' });
+				}
 			}
 		}
 	}

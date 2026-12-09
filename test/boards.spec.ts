@@ -110,10 +110,11 @@ describe('boards', () => {
 		expect(b.arrows).toEqual([
 			{ from: 'home', to: 'plans', kind: 'link' },
 			{ from: 'plans', to: 'pay', kind: 'link' },
-			// The desktop page links to the payment too, shown only in the phone section.
-			{ from: 'f4', to: 'pay', kind: 'link' },
 		]);
-		expect(b.notes[0]).toMatchObject({ near: 'pay', x: pay.x + 390 + 40 });
+		// Under the frame it is about, and its section grows to hold it.
+		expect(b.notes[0]).toMatchObject({ near: 'pay', x: pay.x, y: pay.y + pay.h + 32 });
+		expect(b.sections[0].y + b.sections[0].h).toBeGreaterThan(b.notes[0].y + 64);
+		expect(b.sections[1].y).toBeGreaterThan(b.sections[0].y + b.sections[0].h);
 		expect(b.order).toEqual(['home', 'plans', 'pay', 'f4']);
 	});
 
