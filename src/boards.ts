@@ -686,13 +686,15 @@ function closeGaps(
 }
 
 /**
- * A shard's name for people: the last part of its label without the extension, since the CLI's
- * default label is a local path that names the publisher's folders and must never reach a guest.
+ * A shard's name for people: the last part of its label without the extension, or the folder
+ * above an index page. Older labels are local paths naming the publisher's folders: only that
+ * last part may reach a guest. The CLI and the management page apply the same rule.
  */
 export function shardName(m: Manifest): string | null {
-	const label = m.label.trim();
-	if (!label) return null;
-	const last = label.split(/[\\/]/).filter(Boolean).pop() ?? label;
+	const parts = m.label.trim().split(/[\\/]/).filter(Boolean);
+	let last = parts.pop();
+	if (!last) return null;
+	if (/^index\.html?$/i.test(last) && parts.length > 0) last = parts.pop()!;
 	return last.replace(/\.html?$/i, '') || null;
 }
 

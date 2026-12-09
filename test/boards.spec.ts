@@ -227,6 +227,17 @@ describe('boards', () => {
 		};
 		expect(view.frames.map((x) => x.title)).toEqual(['prezzi', 'prezzi · pay']);
 		expect(JSON.stringify(view)).not.toContain('/Users/');
+		const g = new FormData();
+		g.append('file:index.html', new Blob(['x']), 'index.html');
+		g.append('label', '/Users/simone/work/landing/index.html');
+		const other = ((await (await api('POST', '/mocks', g)).json()) as { id: string }).id;
+		const b2 = (await (
+			await api('POST', '/boards', { sections: [{ frames: [{ shard: other }] }] })
+		).json()) as Board;
+		const v2 = (await (await SELF.fetch(`${BASE}/_c/${b2.id}/board`)).json()) as {
+			frames: PublicFrame[];
+		};
+		expect(v2.frames[0].title).toBe('landing');
 	});
 
 	it('close the gap a hidden proposal leaves, and drop its notes and steps for a guest', async () => {
