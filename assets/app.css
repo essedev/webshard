@@ -1,10 +1,10 @@
 /* The management page: one column, plain tables and lists, the same palette as the review page. */
 :root {
-	--ink: #1b1b1f;
-	--muted: #6b6b75;
-	--line: #e4e4e7;
-	--accent: #ff5a1f;
-	--bg: #fafafa;
+	--ink: #0e1726;
+	--muted: #5a6577;
+	--line: #dfe4ec;
+	--accent: #2f6bff;
+	--bg: #f7f9fc;
 }
 * {
 	box-sizing: border-box;
@@ -161,7 +161,7 @@ input,
 select {
 	font: inherit;
 	padding: 7px 10px;
-	border: 1px solid #d4d4d8;
+	border: 1px solid #cdd5e1;
 	border-radius: 6px;
 	background: #fff;
 }
@@ -221,8 +221,8 @@ button.danger {
 	padding: 12px 14px;
 	margin-bottom: 16px;
 	border-radius: 8px;
-	background: #fff7ed;
-	border: 1px solid #fed7aa;
+	background: #e8efff;
+	border: 1px solid #c9d8ff;
 }
 .made input {
 	flex: 1;

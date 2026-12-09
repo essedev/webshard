@@ -138,12 +138,12 @@
 	const shadow = host.attachShadow({ mode: 'open' });
 	const style = document.createElement('style');
 	style.textContent = `
-.pin { position: fixed; box-sizing: border-box; transform: translate(0, -100%); min-width: 26px; height: 26px; padding: 0 5px; border: 2px solid #fff; border-radius: 8px 8px 8px 0; background: #ff5a1f; color: #fff; font: 600 12px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; cursor: pointer; box-shadow: 0 2px 6px rgb(0 0 0 / .3); pointer-events: auto; }
-.pin.other { background: #fff; color: #ff5a1f; border-color: #ff5a1f; border-style: dashed; }
-.pin.done { background: #8a8a93; }
-.pin.active { outline: 3px solid rgb(255 90 31 / .35); }
-.pin.draft { background: #1b1b1f; }
-.hover { position: fixed; display: none; outline: 2px solid #ff5a1f; outline-offset: 1px; background: rgb(255 90 31 / .06); border-radius: 2px; }`;
+.pin { position: fixed; box-sizing: border-box; transform: translate(0, -100%); min-width: 26px; height: 26px; padding: 0 5px; border: 2px solid #fff; border-radius: 8px 8px 8px 0; background: #2f6bff; color: #fff; font: 600 12px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; cursor: pointer; box-shadow: 0 2px 6px rgb(0 0 0 / .3); pointer-events: auto; }
+.pin.other { background: #fff; color: #2f6bff; border-color: #2f6bff; border-style: dashed; }
+.pin.done { background: #8a94a6; }
+.pin.active { outline: 3px solid rgb(47 107 255 / .35); }
+.pin.draft { background: #0e1726; }
+.hover { position: fixed; display: none; outline: 2px solid #2f6bff; outline-offset: 1px; background: rgb(47 107 255 / .06); border-radius: 2px; }`;
 	const layer = document.createElement('div');
 	const hover = document.createElement('div');
 	hover.className = 'hover';

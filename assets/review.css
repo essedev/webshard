@@ -31,7 +31,7 @@ body {
 		'Segoe UI',
 		Roboto,
 		sans-serif;
-	color: #1b1b1f;
+	color: #0e1726;
 }
 .chrome button,
 .chrome select,
@@ -47,7 +47,7 @@ body {
 	gap: 2px;
 	padding: 4px;
 	border-radius: 999px;
-	background: #1b1b1f;
+	background: #0e1726;
 	box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 }
 .bar button {
@@ -64,10 +64,10 @@ body {
 }
 .bar button:hover,
 .bar button.on {
-	background: #3a3a42;
+	background: #223049;
 }
 .bar button.primary.on {
-	background: #ff5a1f;
+	background: #2f6bff;
 }
 .bar button:disabled {
 	opacity: 0.5;
@@ -94,7 +94,7 @@ body {
 	transform: translateX(-50%);
 	padding: 8px 14px;
 	border-radius: 8px;
-	background: #1b1b1f;
+	background: #0e1726;
 	color: #fff;
 	box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
 	max-width: calc(100vw - 32px);
@@ -136,7 +136,7 @@ body {
 	padding: 16px 16px 72px;
 	overflow-y: auto;
 	background: #fff;
-	border-left: 1px solid #e4e4e7;
+	border-left: 1px solid #dfe4ec;
 	box-shadow: -8px 0 24px rgb(0 0 0 / 0.08);
 }
 .panel header,
@@ -163,7 +163,7 @@ body {
 	font-weight: 600;
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
-	color: #6b6b75;
+	color: #5a6577;
 }
 .panel footer {
 	display: flex;
@@ -172,7 +172,7 @@ body {
 	gap: 8px;
 	margin-top: auto;
 	padding-top: 12px;
-	border-top: 1px solid #e4e4e7;
+	border-top: 1px solid #dfe4ec;
 }
 .item {
 	display: grid;
@@ -187,7 +187,7 @@ body {
 	cursor: pointer;
 }
 .item:hover {
-	background: #f4f4f5;
+	background: #f3f5f8;
 }
 .item .num {
 	grid-row: span 2;
@@ -209,7 +209,7 @@ li.done .item {
 	height: 22px;
 	padding: 0 6px;
 	border-radius: 11px;
-	background: #ff5a1f;
+	background: #2f6bff;
 	color: #fff;
 	font-size: 11px;
 	font-weight: 600;
@@ -222,7 +222,7 @@ li.done .item {
 	font-size: 11px;
 }
 .muted {
-	color: #6b6b75;
+	color: #5a6577;
 	margin: 0;
 }
 .popover {
@@ -234,7 +234,7 @@ li.done .item {
 	padding: 12px;
 	border-radius: 10px;
 	background: #fff;
-	border: 1px solid #e4e4e7;
+	border: 1px solid #dfe4ec;
 	box-shadow: 0 8px 28px rgb(0 0 0 / 0.18);
 }
 .popover .grow {
@@ -254,7 +254,7 @@ li.done .item {
 }
 .message + .message {
 	padding-top: 10px;
-	border-top: 1px solid #f0f0f2;
+	border-top: 1px solid #edf0f5;
 }
 .byline {
 	display: flex;
@@ -284,7 +284,7 @@ li.done .item {
 	padding: 0 12px;
 	border: 0;
 	border-radius: 6px;
-	background: #1b1b1f;
+	background: #0e1726;
 	color: #fff;
 	cursor: pointer;
 	flex: none;
@@ -301,15 +301,15 @@ textarea,
 input.name {
 	width: 100%;
 	padding: 8px;
-	border: 1px solid #d4d4d8;
+	border: 1px solid #cdd5e1;
 	border-radius: 6px;
 	background: #fff;
 	resize: vertical;
 }
 textarea:focus,
 input.name:focus {
-	outline: 2px solid rgb(255 90 31 / 0.4);
-	border-color: #ff5a1f;
+	outline: 2px solid rgb(47 107 255 / 0.4);
+	border-color: #2f6bff;
 }
 .actions {
 	display: flex;
@@ -324,7 +324,7 @@ input.name:focus {
 	padding: 0 14px;
 	border: 0;
 	border-radius: 6px;
-	background: #1b1b1f;
+	background: #0e1726;
 	color: #fff;
 	cursor: pointer;
 }
@@ -335,13 +335,13 @@ input.name:focus {
 	padding: 0;
 	border: 0;
 	background: none;
-	color: #6b6b75;
+	color: #5a6577;
 	cursor: pointer;
 	text-decoration: underline;
 	text-underline-offset: 2px;
 }
 .link:hover {
-	color: #1b1b1f;
+	color: #0e1726;
 }
 .close {
 	text-decoration: none;
@@ -350,7 +350,7 @@ input.name:focus {
 }
 select {
 	padding: 4px 6px;
-	border: 1px solid #d4d4d8;
+	border: 1px solid #cdd5e1;
 	border-radius: 6px;
 	background: #fff;
 }
@@ -361,15 +361,15 @@ select {
 }
 
 .badge.team {
-	background: #eef0ff;
-	color: #3538cd;
+	background: #dff5f3;
+	color: #0b7d74;
 }
 .team-only {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
 	margin-right: auto;
-	color: #6b6b75;
+	color: #5a6577;
 }
 
 .resolution {
