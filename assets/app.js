@@ -463,26 +463,30 @@
 
 	const svg = (/** @type {string} */ d) => {
 		const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		el.setAttribute('viewBox', '0 0 16 16');
+		el.setAttribute('viewBox', '0 0 24 24');
 		el.setAttribute('aria-hidden', 'true');
 		el.setAttribute('fill', 'none');
 		el.setAttribute('stroke', 'currentColor');
-		el.setAttribute('stroke-width', '1.6');
+		el.setAttribute('stroke-width', '2');
 		el.setAttribute('stroke-linecap', 'round');
 		el.setAttribute('stroke-linejoin', 'round');
 		el.innerHTML = d;
 		return el;
 	};
-	const CHEVRON = '<path d="M4.5 6.5L8 10l3.5-3.5"/>';
-	const CHECK = '<path d="M3.5 8.5l3 3 6-7"/>';
-	const ALERT = '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.7M8 11v.2"/>';
-	const SEARCH = '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>';
-	const LEFT = '<path d="M10 3.5L5.5 8l4.5 4.5"/>';
-	const RIGHT = '<path d="M6 3.5L10.5 8 6 12.5"/>';
-	const OUT = '<path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/>';
-	const UPLOAD = '<path d="M8 10.5V3M4.5 6.5L8 3l3.5 3.5M3 13h10"/>';
+	// The icons of the page: Lucide 1.80.0 (ISC, assets/lucide-LICENSE.txt), on its 24px grid.
+	const CHEVRON = '<path d="m6 9 6 6 6-6"/>';
+	const CHECK = '<path d="M20 6 9 17l-5-5"/>';
+	const ALERT =
+		'<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>';
+	const SEARCH = '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>';
+	const LEFT = '<path d="m15 18-6-6 6-6"/>';
+	const RIGHT = '<path d="m9 18 6-6-6-6"/>';
+	const OUT =
+		'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>';
+	const UPLOAD =
+		'<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>';
 	const BOARD =
-		'<rect x="2" y="3" width="5" height="10" rx="1.5"/><rect x="9" y="3" width="5" height="6" rx="1.5"/>';
+		'<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>';
 
 	// A button that opens a list of choices under it, in place of a native select: arrows move,
 	// Enter picks, Esc or a click elsewhere closes, and the focus goes back to the button.

@@ -55,7 +55,12 @@ body {
 	height: 30px;
 	border: 0;
 	border-radius: 0;
-	padding: 0 10px;
+	padding: 0 8px;
+}
+/* The minus and plus keep the size the text signs had, so the group stays as wide. */
+.chrome.board .bar .zoom button svg {
+	width: 14px;
+	height: 14px;
 }
 .chrome.board .zoom .pct {
 	min-width: 48px;

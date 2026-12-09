@@ -33,7 +33,8 @@ webshard does not ask which, and serves and comments them the same way.
   serves them with the public headers: `review.js` and `review.css` for the review page and
   `app.js` and `app.css` for the management page, all under `/_c/`, with the brand's font
   (`sora.woff2`, SIL OFL, license in `sora-OFL.txt`) and `favicon.svg`, both kept here since the
-  pages' policy allows only their own origin; `frame.js` for the mock's pages at
+  pages' policy allows only their own origin, and the Lucide icons (ISC, license in
+  `lucide-LICENSE.txt`) inlined in the scripts; `frame.js` for the mock's pages at
   `/_webshard/frame.js` on the mock's origin.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/webshard/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths

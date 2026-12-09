@@ -131,25 +131,31 @@
 		return el;
 	}
 
-	/** An icon from fixed markup, never user input. @param {string} paths @param {string} [box] */
-	function icon(paths, box = '0 0 16 16') {
+	/** An icon from fixed markup, never user input. @param {string} paths */
+	function icon(paths) {
 		const el = svg('svg', {
-			viewBox: box,
+			viewBox: '0 0 24 24',
 			'aria-hidden': 'true',
 			fill: 'none',
 			stroke: 'currentColor',
-			'stroke-width': '1.6',
+			'stroke-width': '2',
 			'stroke-linecap': 'round',
 			'stroke-linejoin': 'round',
 		});
 		el.innerHTML = paths;
 		return el;
 	}
-	const PLAY = '<path d="M5 3.5v9l7-4.5z" fill="currentColor"/>';
-	const STOP = '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/>';
-	const OPEN = '<path d="M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5L7.5 8.5"/>';
+	// The icons of the board: Lucide 1.80.0 (ISC, assets/lucide-LICENSE.txt), on its 24px grid.
+	// Play and stop are filled: an empty square next to "Ferma" reads as an unticked checkbox.
+	const PLAY =
+		'<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" fill="currentColor"/>';
+	const STOP = '<rect width="18" height="18" x="3" y="3" rx="2" fill="currentColor"/>';
+	const OPEN =
+		'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>';
 	const MANAGE =
-		'<path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="6" cy="4.5" r="1.4" fill="#fff"/><circle cx="10.5" cy="8" r="1.4" fill="#fff"/><circle cx="5" cy="11.5" r="1.4" fill="#fff"/>';
+		'<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>';
+	const MINUS = '<path d="M5 12h14"/>';
+	const PLUS = '<path d="M5 12h14"/><path d="M12 5v14"/>';
 
 	// The webshard mark: a tile with three round corners and a sharp one in the brand color.
 	function MARK() {
@@ -188,9 +194,17 @@
 		h(
 			'span',
 			{ class: 'zoom', role: 'group', 'aria-label': T.zoom },
-			h('button', { type: 'button', 'aria-label': T.zoomOut, onclick: () => zoomStep(0.8) }, '−'),
+			h(
+				'button',
+				{ type: 'button', 'aria-label': T.zoomOut, onclick: () => zoomStep(0.8) },
+				icon(MINUS),
+			),
 			zoomLabel,
-			h('button', { type: 'button', 'aria-label': T.zoomIn, onclick: () => zoomStep(1.25) }, '+'),
+			h(
+				'button',
+				{ type: 'button', 'aria-label': T.zoomIn, onclick: () => zoomStep(1.25) },
+				icon(PLUS),
+			),
 		),
 		h(
 			'button',
