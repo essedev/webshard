@@ -1398,6 +1398,8 @@
 		ui.popover = { kind: 'thread', id, editing: null, confirming: null };
 		ui.at = null;
 		ui.focusBox = true;
+		// On a phone the thread is a sheet over the list: the list steps aside.
+		if (phone.matches) ui.panel = false;
 		setPlacing(false);
 		const c = data.comments.find((x) => x.id === id);
 		if (c && c.page === page) tell('focus', { id });
