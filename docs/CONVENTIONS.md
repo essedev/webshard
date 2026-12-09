@@ -9,6 +9,11 @@ The rules of this repository.
   served goes through `notFound()`, so the 404 stays identical in every case.
 - Tests: integration against a local R2 through `SELF.fetch`, never a mocked bucket. The pure
   logic of the CLI lives in `cli/lib.ts` and is tested there.
+- The review page's overlay (`assets/review.css`) has one scale, set as tokens on `.chrome`:
+  controls 32px high with radius 8, as in the bar; boxes padded 12 with radius 20, so inner
+  corners run parallel to outer ones. A thread's number in the overlay takes the state color of
+  its pin in `assets/frame.js`. Type and color are inherited from `.chrome`, never set with a
+  font shorthand on every element.
 - The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the
   `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
 

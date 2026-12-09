@@ -32,6 +32,9 @@ A mock is any static HTML, and the three common kinds ask different things of co
 - "New since your last visit" for guests, remembered by the browser: the substitute for the
   email webshard does not send.
 - The author of a comment can reopen it after it was resolved.
+- Picking or changing a name inside the list, instead of the browser's `prompt()`.
+- A name for the owner: the owner's token has none, so a thread the owner resolves reads
+  "resolved by the owner".
 - Keyboard: comment, cancel, previous and next version, send.
 
 ## Agents

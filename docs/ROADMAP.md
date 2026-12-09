@@ -8,8 +8,6 @@ before were moved to version 1 and given a label by a one-off endpoint, removed 
 
 ## Next
 
-- [ ] A logo in the README and a social image for the repository: the rest of the brand is in the
-      product (mark, pins in its shape, palette, Sora, the review bar on top).
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 
