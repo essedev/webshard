@@ -1,2 +1,0 @@
-# The checker itself: its list of Italian words is data, not prose.
-scripts/check-prose.py
