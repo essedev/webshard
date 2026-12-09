@@ -41,12 +41,14 @@ in the browser; the browser is for looking, using one frame at a time, and comme
   a phone, tablet or desktop window for that width. `x` and `y` place a frame by hand; without
   them the server puts it after the previous one in its section.
 - **Sections** stack from the top, each a row of frames in the order given.
-- **Notes** sit to the right of the frame they are `near`, or below the last section.
+- **Notes** sit under the frame they are `near`, stacked, and their section grows to hold them;
+  notes near no frame go below the last section.
 - **Order**: `"sections"` reads the frames in the order the sections list them, a list of frame
   ids sets any order, nothing means the board is not a sequence. A sequence can be played.
-- **Arrows** are not sent: the server draws one from a page to another page of the same shard
-  shown on the board when the first links to the second (in the same section when the second is
-  shown twice), and one from a version to a proposal of the same page beside it.
+- **Arrows** are not sent: the server draws one from a page to another page of the same shard in
+  the same section when the first links to the second, and one from a version to a proposal of
+  the same page beside it. A link to a page shown in another section draws nothing: the arrow
+  would cross the board.
 - **Limits**: 24 frames, 12 sections, 40 notes per board.
 
 Every change of layout replaces it whole and bumps `rev`; a writer that names the `rev` it read is
@@ -72,3 +74,17 @@ of layout to open pages. The review page may be framed by its own origin only
 
 The activity log has `board.create`, `board.update`, `board.edit`, `board.remove`,
 `board.restore` and `board.purge`.
+
+## In the browser
+
+`/<id>/` draws the board (`assets/board.js`): drag or scroll to move, pinch or ctrl and the wheel
+to zoom, 0 to see it all, 1 for 100%. Below 35% a click on a frame zooms to it; closer, a click
+uses it: the frame takes clicks and scrolling, comments and proposals work inside it, and Esc, the
+Esci button or a click on the background leave it. Following a link inside a frame in use to a page
+another frame shows moves the view there. At most 8 frames are loaded at once, the nearest; the
+others keep their place with their title. A board with an order has Riproduci, which walks the
+frames in that order. The layout follows changes live.
+
+Each frame is the review page with `?embed=1`: a compact bar without the mark, no first-visit
+hint, no banner for an older version, links that keep `embed=1`, and Esc with nothing open hands
+the frame back to the board.

@@ -46,6 +46,9 @@ the shard, and nobody else has a way to find it.
 - A team member can **propose** a version instead of publishing it: the proposal sits on the same
   link for the team, the client keeps seeing the latest version, and accepting it publishes it
   and closes the threads it answers ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)).
+- **Boards** lay several pages of shards out on one plane, at a link of their own: the screens
+  of a flow, the variants of a proposal, one page at two widths. Each frame is the shard's review
+  page, so comments and proposals work inside it ([docs/features/BOARDS.md](docs/features/BOARDS.md)).
 - **MCP server** at `/mcp`, for Claude and other clients without a terminal: the same shards,
   comments and proposals, with OAuth for claude.ai.
 - Removing a shard stops serving it and keeps the files; `--purge` deletes them for good.
@@ -212,6 +215,23 @@ it, `comments` (`GET`, `DELETE` on one, `POST comments/<n>/replies`), `reviewers
 proposal ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)). Next to them `team`,
 `activity` and `me`. All of them want `Authorization: Bearer <token>`, the owner's token or a
 member's key.
+
+### Boards
+
+```bash
+shard board new "Varianti" pricing.html --proposals   # the latest version and every open proposal
+shard board new "Flusso" app/ --pages --at 390 --at 1440   # every page, on a phone and on a desktop
+shard board add <board> checkout.html --page pay.html --at 390
+shard board push board.json           # any layout, declared in JSON; again: same link
+shard board show <board>              # sections, frames, notes, order
+shard board ls                        # the boards (--all: removed too)
+```
+
+A board is composed, by you or an agent, and the server places it: sections in rows, notes next
+to the frame they are about, arrows from the links between its pages. In the browser you move
+around it and zoom, click a frame to use it (comment, open a proposal, follow its links) and play
+it in order when it has one. It shows each shard live: a new version appears on the board unless
+the frame pins a version. A frame holding a proposal stays empty for whoever is not on the team.
 
 ### MCP
 

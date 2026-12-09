@@ -42,6 +42,15 @@ A mock is any static HTML, and the three common kinds ask different things of co
 - **Agents as labelled members**: a key of their own, shown as "agent of" a person in the review
   page and the activity log, revocable without touching the person's key.
 
+## Boards
+
+- **Arranging a board by dragging**, with sections, notes and arrows drawn by hand: the
+  whiteboard of the concept's direction C. It needs board-level comments with coordinates and a
+  merge of concurrent layout edits.
+- **Previews of frames far away** as images instead of live frames: a frame of another origin
+  cannot be captured in the browser, so it needs Cloudflare's Browser Rendering (paid).
+- **Comments on the board itself**, not inside a frame: an anchor `{board, x, y}`.
+
 ## Access
 
 - **A PIN per mock**, to see it at all: a short code asked once per browser, on top of the link.

@@ -20,6 +20,9 @@ Everything a person reads (the management page, the CLI output, the READMEs) cal
   write (`mutate`), ids, path validation, content types.
 - `src/proposals.ts`: proposals, merged onto the latest version on the server with `src/merge.ts`
   (the three-way merge the CLI uses too); `docs/features/PROPOSALS.md`.
+- `src/boards.ts`: boards, several shard pages laid out on one plane at `/<id>/`, composed through
+  the API and placed by the server; `assets/board.js` draws them, each frame the shard's review
+  page embedded with `?embed=1`; `docs/features/BOARDS.md`.
 - `src/mcp.ts` and `src/oauth.ts`: the MCP server at `/mcp` on the same functions as `/_api`, with
   a member key as bearer or OAuth for claude.ai (consent page `assets/authorize.js`).
 - `src/review.ts` and `src/comments.ts`: the public `/_c/` routes and the D1 side of comments

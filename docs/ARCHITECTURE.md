@@ -126,6 +126,14 @@ webshard does not ask which, and serves and comments them the same way.
   proposals, settings, guests and its log, the team, the activity log, and publishing or
   proposing a dropped file or folder (a folder needs an `index.html`; a page that loads files
   from elsewhere is for the CLI, which finds them). Without a key it shows only how to get in.
+- **Boards** ([features/BOARDS.md](features/BOARDS.md)): pages of shards laid out on one plane,
+  at a link of their own as secret as a shard's, stored at `_boards/<id>.json` and written
+  through the same conditional write. The layout is declared (by the CLI, the MCP server or the
+  API) and placed by the server, which also draws arrows from the links between pages; nobody
+  drags things in the browser. Each frame is the shard's review page, embedded (`?embed=1`), so
+  comments and proposals work inside it unchanged: that is why the review page may be framed by
+  its own origin (`frame-ancestors 'self'`) and by nothing else. A frame holding a proposal is
+  empty for whoever is not on the team.
 - **Proposals** ([features/PROPOSALS.md](features/PROPOSALS.md)): versions offered to the team on
   the same link, served at their own secret path until accepted. The three-way merge
   (`src/merge.ts`) runs on the server for proposals and in the CLI for local copies, one

@@ -46,6 +46,9 @@ lo shard, nessun altro ha un modo per trovarlo.
 - Chi è nel team può **proporre** una versione invece di pubblicarla: la proposta sta sullo
   stesso link per il team, il cliente continua a vedere l'ultima versione, e accettarla la
   pubblica e chiude i thread a cui risponde ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)).
+- Le **board** mettono più pagine di shard su un piano solo, a un link loro: le schermate di un
+  flusso, le varianti di una proposta, una pagina a due larghezze. Ogni frame è la review page
+  dello shard, quindi commenti e proposte funzionano anche lì dentro ([docs/features/BOARDS.md](docs/features/BOARDS.md)).
 - **Server MCP** su `/mcp`, per Claude e gli altri client senza terminale: gli stessi shard,
   commenti e proposte, con OAuth per claude.ai.
 - Rimuovere uno shard smette di servirlo e tiene i file; `--purge` li cancella per sempre.
@@ -215,6 +218,24 @@ Sotto, `comments` (`GET`, `DELETE` su uno, `POST comments/<n>/replies`), `review
 proposta ([docs/features/PROPOSALS.md](docs/features/PROPOSALS.md)). Accanto, `team`,
 `activity` e `me`. Tutte vogliono `Authorization: Bearer <token>`, il token dell'owner o la
 chiave di un membro.
+
+### Board
+
+```bash
+shard board new "Varianti" pricing.html --proposals   # l'ultima versione e ogni proposta aperta
+shard board new "Flusso" app/ --pages --at 390 --at 1440   # ogni pagina, su telefono e su desktop
+shard board add <board> checkout.html --page pay.html --at 390
+shard board push board.json           # qualunque disposizione, dichiarata in JSON; di nuovo: stesso link
+shard board show <board>              # sezioni, frame, note, ordine
+shard board ls                        # le board (--all: anche quelle rimosse)
+```
+
+Una board si compone, da te o da un agent, e il server la dispone: le sezioni in righe, le note
+accanto al frame di cui parlano, le frecce dai link fra le sue pagine. Nel browser ti sposti e fai
+zoom, clicchi un frame per usarlo (commentare, aprire una proposta, seguire i suoi link) e la
+riproduci in ordine quando ne ha uno. Mostra ogni shard dal vivo: una versione nuova compare sulla
+board, a meno che il frame non ne fissi una. Un frame con una proposta resta vuoto per chi non è
+nel team.
 
 ### MCP
 

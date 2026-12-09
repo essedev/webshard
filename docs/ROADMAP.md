@@ -13,6 +13,13 @@ before were moved to version 1 and given a label by a one-off endpoint, removed 
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 
+## Boards
+
+Asked for on 2026-12-09: a "canvas" mode where pages are pieces on a plane instead of the whole
+screen. Three directions were drawn in a concept (an agent-composed board, a flow with an order,
+a whiteboard people edit by dragging); chosen and built the same day: the agent-composed board
+with an optional reading order that can be played, in [features/BOARDS.md](features/BOARDS.md).
+
 ## Proposals and the MCP server
 
 Asked for by a colleague on 2026-12-09: to propose changes to a shard instead of only commenting,
@@ -103,6 +110,13 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
   strict, refused when behind even if it would merge, because it reaches the client at once.
 - **Any member accepts** (2026-12-09): webshard has no author of a shard, members do everything
   on every shard, and adding one only for this would be a permission to manage.
+- **Boards are composed, not drawn** (2026-12-09). A whiteboard people edit by dragging was
+  weighed: it needs board-level comments with coordinates, concurrent edits of one layout and a
+  toolbar, for a team whose pages an agent already writes. The agent declares the board, the
+  server places it, the browser is for looking and commenting. Dragging stays in the backlog.
+- **A frame is the shard's review page, embedded** (2026-12-09), not the shard's page alone:
+  comments, pins and proposals work inside a frame without a second implementation. The cost is
+  two documents per frame, hence at most 8 frames loaded at once.
 - **MCP with OAuth** (2026-12-09): a remote connector of claude.ai that needs authentication
   wants OAuth, and a token may not travel in the URL. The consent page reuses the member key the
   browser already holds, so there is no login of its own.
