@@ -24,6 +24,8 @@ version and resolves the threads it answers. `push` publishes for everyone, the 
   cleanly, because a push reaches the client at once and a merge nobody looked at must not. The
   CLI merges on the author's machine instead (`shard pull`) and the author pushes again; `force`
   replaces the newer versions, and the activity log says so.
+- **Conflict markers never go out**: a push (unless forced) and a proposal holding a conflict
+  block are refused, whichever path they come from (CLI, MCP, a drop in the browser).
 - **Threads**: a proposal lists the threads it answers (`resolves`); accepting resolves them with
   the new version and the proposal's message. Threads written on the proposal itself are resolved
   by the update that answers them. Discarding leaves the answered threads open.
@@ -42,7 +44,9 @@ without copying them. A file a proposal sends unchanged, or inherits from its ba
 points at the bytes already stored (`from`).
 
 A proposal is served at `/<id>/~<token>/` on the shard's own origin and in the review page: the
-token is a secret the team gets through the API, like the shard's id. Once decided, it is no
+token is a secret the team gets through the API, like the shard's id: the review page shows a
+notice instead of the proposal to a browser without a member key, and the CLI prints the link
+marked as the team's preview and never copies it. Once decided, it is no
 longer served.
 
 ## API
@@ -86,3 +90,7 @@ forced push carries `forced` with the base it replaced from.
   `publish` (with a mandatory base, never forced), `accept_proposal` and `discard_proposal` (only
   when the user asks), `comment`, `reply`, `resolve`. A proposal or a publish over MCP sends only
   the text files it changes; the others come from its base.
+
+Accepting a proposal moves the threads written on it to the version it became. A drop in the
+management page sends only the files dropped, with `inherit`: the other pages stay as the latest
+version has them.

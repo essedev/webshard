@@ -67,8 +67,12 @@ and written through the same conditional write as manifests.
 | `DELETE /_api/boards/<id>` | removes it; `?purge=1` deletes it for good (owner) |
 
 In the browser, `/_c/<id>/board` gives the layout with the address of each frame (the review page
-with `?embed=1`) for whoever has the link. A frame holding a proposal keeps its place but has no
-address, no title and no arrows for anyone who is not on the team. `/_c/<id>/live` signals a change
+with `?embed=1`) for whoever has the link, and a title for each frame: the composer's, or the
+shard's name (the last part of its label without the extension, or the folder above an index
+page, never a local path) with the page when it is not the entry. For anyone not on the team the
+frames holding a proposal are not there at all, nor their notes, arrows and steps, and the row
+closes the gap; for the team such a frame says whose proposal it is, whether it conflicts with the
+latest version, and once accepted shows the version it became. `/_c/<id>/live` signals a change
 of layout to open pages. The review page may be framed by its own origin only
 (`frame-ancestors 'self'`), which is what lets a board embed it.
 

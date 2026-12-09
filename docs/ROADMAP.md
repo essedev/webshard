@@ -8,8 +8,9 @@ before were moved to version 1 and given a label by a one-off endpoint, removed 
 
 ## Next
 
-- [ ] Deploy proposals and the MCP server (built 2026-12-09, not deployed yet), then connect
-      claude.ai once and check that the connector sends its token after OAuth.
+- [ ] Deploy proposals, boards and the MCP server (built 2026-12-09, not deployed yet), then
+      connect claude.ai once and check that the connector sends its token after OAuth, and name
+      the owner with `shard login --name`.
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 
@@ -19,6 +20,13 @@ Asked for on 2026-12-09: a "canvas" mode where pages are pieces on a plane inste
 screen. Three directions were drawn in a concept (an agent-composed board, a flow with an order,
 a whiteboard people edit by dragging); chosen and built the same day: the agent-composed board
 with an optional reading order that can be played, in [features/BOARDS.md](features/BOARDS.md).
+
+## The persona round
+
+On 2026-12-09, after proposals, boards and the MCP server, five testers impersonating users (the
+owner from the terminal, a member proposing over the CLI and the MCP server, a client on a phone,
+a member using only the browser) and a coherence audit went through every surface. What they
+found is fixed in the commits that follow it; the rules it left are in the decisions below.
 
 ## Proposals and the MCP server
 
@@ -117,6 +125,11 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
 - **A frame is the shard's review page, embedded** (2026-12-09), not the shard's page alone:
   comments, pins and proposals work inside a frame without a second implementation. The cost is
   two documents per frame, hence at most 8 frames loaded at once.
+- **Nothing local or internal reaches a guest** (2026-12-09): labels default to a name, every page
+  names a shard by the same rule, an unnamed owner reads "il proprietario", a guest's board has no
+  trace of proposals, and conflict markers are refused on the server, not only in the CLI.
+- **The CLI touches the clipboard only for a person** (2026-12-09): it copies at a terminal only,
+  never an invite or a proposal's preview, since agents and scripts run it too.
 - **MCP with OAuth** (2026-12-09): a remote connector of claude.ai that needs authentication
   wants OAuth, and a token may not travel in the URL. The consent page reuses the member key the
   browser already holds, so there is no login of its own.
