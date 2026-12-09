@@ -8,6 +8,19 @@ install: ## Dependencies, and the `shard` command in ~/.local/bin
 	mkdir -p $(HOME)/.local/bin
 	ln -sf $(CURDIR)/cli/shard.ts $(HOME)/.local/bin/shard
 
+# Where each agent looks for skills: Claude Code, Codex, then Pi and OpenCode.
+SKILL_DIRS := $(HOME)/.claude/skills $(HOME)/.codex/skills $(HOME)/.agents/skills
+
+# Never replaces what is there: an agent not installed, a link already made or something else
+# under the same name are each reported and left alone.
+skill: ## The agent skill linked for each agent installed here (Claude Code, Codex, Pi, OpenCode)
+	@for d in $(SKILL_DIRS); do \
+		if [ ! -d "$$(dirname "$$d")" ]; then echo "skip $$d: that agent is not installed"; \
+		elif [ "$$(readlink "$$d/webshard")" = "$(CURDIR)/skills/webshard" ]; then echo "ok $$d/webshard"; \
+		elif [ -e "$$d/webshard" ] || [ -L "$$d/webshard" ]; then echo "skip $$d/webshard: something else is there"; \
+		else mkdir -p "$$d" && ln -s "$(CURDIR)/skills/webshard" "$$d/webshard" && echo "linked $$d/webshard"; fi; \
+	done
+
 dev: ## Worker locally on :4630, simulated R2 and D1, token in .dev.vars
 	@test -f .dev.vars || cp .dev.vars.example .dev.vars
 	pnpm exec wrangler d1 migrations apply webshard --local
@@ -47,4 +60,4 @@ deploy-config:
 logs: ## Live logs of the deployed Worker
 	pnpm exec wrangler tail
 
-.PHONY: help install dev test typecheck format lint check types db-migrate deploy deploy-config logs
+.PHONY: help install skill dev test typecheck format lint check types db-migrate deploy deploy-config logs

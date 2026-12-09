@@ -9,7 +9,8 @@
 
 Artifact self-hosted per qualunque HTML. Un Worker di Cloudflare e una piccola CLI: carichi una
 pagina dal terminale, mandi il link non indovinabile, raccogli i commenti nel punto esatto e la
-aggiorni mentre la guardano.
+aggiorni mentre la guardano. Il giro intero lo può fare un agent: legge i commenti, li applica e
+pubblica la versione successiva.
 
 ```text
 $ shard push pricing.html --comments
@@ -33,6 +34,9 @@ mock, nessun altro ha un modo per trovarlo.
 - **Worker** (`src/`): serve i mock da un bucket R2 ed espone `/_api` protetta da un token.
 - **CLI** (`cli/shard.ts`): carica un file o una cartella, ricorda quale file locale è quale
   mock e rimanda lo stesso file allo stesso link.
+- **Skill per gli agent** (`skills/webshard/`): il giro di review per un agent di coding. Pubblica
+  la pagina, legge i commenti, li applica, risponde a quelli che lascia fuori e pubblica la
+  versione successiva chiudendo i thread che ha risolto.
 - Un file HTML singolo si porta dietro i file che usa (`src`, `href`, `srcset`, `url()`, CSS
   compreso) da qualunque punto del suo repository git, così i link relativi funzionano senza
   toccarli. I file che la pagina carica da JavaScript si aggiungono con `--with`.
@@ -143,6 +147,36 @@ scrivere qualunque nome. Un link personale porta una chiave che hai emesso tu pe
 qualunque dispositivo lo apra, finché non la revochi. In entrambi i casi una chiave modifica e
 cancella solo i propri commenti.
 
+### Con un agent
+
+`shard comments` stampa i thread aperti in Markdown, numerati. L'agent li applica, risponde a
+quelli che lascia fuori con `shard reply page.html 2 -m "..."` e pubblica la correzione con
+`shard push page.html --resolves 1,3 -m "Titolo più grande, CTA a bottone"`: quei thread si
+chiudono con quella versione e quella nota, che chi li ha scritti legge sulla pagina.
+
+Il ciclo intero è scritto per l'agent come skill, [skills/webshard/SKILL.md](skills/webshard/SKILL.md),
+nel formato `SKILL.md` che leggono Claude Code, Codex, Pi e OpenCode. `make skill` la collega
+nella cartella delle skill di ogni agent installato sulla macchina:
+
+| Agent        | Cartella                    |
+| ------------ | --------------------------- |
+| Claude Code  | `~/.claude/skills/webshard` |
+| Codex        | `~/.codex/skills/webshard`  |
+| Pi, OpenCode | `~/.agents/skills/webshard` |
+
+Il collegamento punta dentro il repository, quindi un `git pull` aggiorna anche la skill. Poi chiedi
+all'agent di "pubblicare questo mock", "cosa hanno detto sul mock" o "applicare i commenti".
+
+Per sapere dei commenti nuovi altrove, imposta `WEBHOOK_URL` (e `WEBHOOK_SECRET` per firmare il
+corpo, `X-Webshard-Signature: sha256=<hmac>`) con `wrangler secret put`.
+
+L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
+multipart `file:<path>`, più `entry`, `label`, `ttl`, `message` e `resolves` (`1,3`)
+facoltativi; `GET`, `PATCH` e `DELETE` lavorano su `/_api/mocks/<id>`. Sotto, `comments`
+(`GET`, `DELETE` su uno, `POST comments/<n>/replies`) e `reviewers` (`GET`, `POST {name}`, e
+`DELETE` su uno per revocarlo). Accanto, `team`, `activity` e `me`. Tutte vogliono
+`Authorization: Bearer <token>`, il token dell'owner o la chiave di un membro.
+
 ### Team
 
 ```bash
@@ -163,25 +197,6 @@ e le eliminazioni definitive.
 ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra un file o una
 cartella pubblica un mock nuovo, o una nuova versione del mock aperto. Si entra con un invito
 monouso: `shard team link` ne crea uno per un tuo dispositivo.
-
-### Con un agent
-
-`shard comments` stampa i thread aperti in Markdown, numerati. L'agent li applica, risponde a
-quelli che lascia fuori con `shard reply page.html 2 -m "..."` e pubblica la correzione con
-`shard push page.html --resolves 1,3 -m "Titolo più grande, CTA a bottone"`: quei thread si
-chiudono con quella versione e quella nota, che chi li ha scritti legge sulla pagina. Il ciclo è
-scritto per l'agent in [skills/webshard/SKILL.md](skills/webshard/SKILL.md); per Claude Code
-collegalo con `ln -s "$PWD/skills/webshard" ~/.claude/skills/webshard`.
-
-Per sapere dei commenti nuovi altrove, imposta `WEBHOOK_URL` (e `WEBHOOK_SECRET` per firmare il
-corpo, `X-Webshard-Signature: sha256=<hmac>`) con `wrangler secret put`.
-
-L'API sottostante, per gli script: `POST /_api/mocks` e `PUT /_api/mocks/<id>` accettano campi
-multipart `file:<path>`, più `entry`, `label`, `ttl`, `message` e `resolves` (`1,3`)
-facoltativi; `GET`, `PATCH` e `DELETE` lavorano su `/_api/mocks/<id>`. Sotto, `comments`
-(`GET`, `DELETE` su uno, `POST comments/<n>/replies`) e `reviewers` (`GET`, `POST {name}`, e
-`DELETE` su uno per revocarlo). Accanto, `team`, `activity` e `me`. Tutte vogliono
-`Authorization: Bearer <token>`, il token dell'owner o la chiave di un membro.
 
 ## Sviluppo
 

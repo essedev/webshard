@@ -34,7 +34,8 @@ mockbox with a `mock` CLI until 2026-12-08: in code and in the API a published p
 ## Commands
 
 `make help` lists them. `make dev` (Worker on :4630), `make check` (format, prose language,
-typecheck, tests), `make deploy` (runs `check` first), `make logs`.
+typecheck, tests), `make deploy` (runs `check` first), `make logs`, `make skill` (links
+`skills/webshard` for the agents installed on the machine).
 
 ## Gotchas
 

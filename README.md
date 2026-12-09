@@ -9,7 +9,8 @@
 
 Self-hosted artifacts for any HTML. A Cloudflare Worker and a small CLI: push a page from the
 terminal, send the unguessable link, collect comments on the exact spot, and update it in place
-while people look at it.
+while people look at it. An agent can run the whole loop: it reads the comments, applies them and
+publishes the next version.
 
 ```text
 $ shard push pricing.html --comments
@@ -33,6 +34,9 @@ mock, and nobody else has a way to find it.
 - **Worker** (`src/`): serves mocks from an R2 bucket and exposes a token-protected `/_api`.
 - **CLI** (`cli/shard.ts`): uploads a file or a folder, remembers which local file is which mock,
   and pushes the same file back to the same link.
+- **Agent skill** (`skills/webshard/`): the review loop for a coding agent. It publishes the
+  page, reads the comments, applies them, answers the ones it leaves out, and publishes the next
+  version closing the threads it resolved.
 - A single HTML file brings along the files it references (`src`, `href`, `srcset`, `url()`,
   CSS included) from anywhere inside its git repository, so relative links keep working
   untouched. Files a page loads from JavaScript are added with `--with`.
@@ -140,6 +144,36 @@ With the plain link, the browser generates its own key and the reviewer types a 
 type any name. A personal link carries a key you issued for a name, from any device that opens
 it, until you revoke it. Either way a key edits and deletes only its own comments.
 
+### With an agent
+
+`shard comments` prints the open threads as Markdown, numbered. The agent applies them, answers
+the ones it leaves out with `shard reply page.html 2 -m "..."`, and publishes the fix with
+`shard push page.html --resolves 1,3 -m "Bigger title, button CTA"`: those threads close with
+that version and that note, which their reviewers read on the page.
+
+The whole cycle is written for the agent as a skill, [skills/webshard/SKILL.md](skills/webshard/SKILL.md),
+in the `SKILL.md` format that Claude Code, Codex, Pi and OpenCode read. `make skill` links it
+into the skills folder of each agent installed on the machine:
+
+| Agent        | Folder                      |
+| ------------ | --------------------------- |
+| Claude Code  | `~/.claude/skills/webshard` |
+| Codex        | `~/.codex/skills/webshard`  |
+| Pi, OpenCode | `~/.agents/skills/webshard` |
+
+The link points into the repository, so a `git pull` updates the skill too. Then ask the agent
+to "publish this mock", "what did they say on the mock" or "apply the comments".
+
+To hear about new comments elsewhere, set `WEBHOOK_URL` (and `WEBHOOK_SECRET` to sign the body,
+`X-Webshard-Signature: sha256=<hmac>`) with `wrangler secret put`.
+
+The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
+fields `file:<path>`, plus optional `entry`, `label`, `ttl`, `message` and `resolves`
+(`1,3`); `GET`, `PATCH` and `DELETE` work on `/_api/mocks/<id>`. Under it, `comments` (`GET`,
+`DELETE` on one, `POST comments/<n>/replies`) and `reviewers` (`GET`, `POST {name}`, and
+`DELETE` on one to revoke). Next to them `team`, `activity` and `me`. All of them want
+`Authorization: Bearer <token>`, the owner's token or a member's key.
+
 ### Team
 
 ```bash
@@ -160,25 +194,6 @@ team and purges.
 versions, link and guests, manages the team and reads the activity log. Dropping a file or a
 folder on it publishes a new mock, or a new version of the mock on screen. It signs in with a
 one-time invite: `shard team link` makes one for a device of yours.
-
-### With an agent
-
-`shard comments` prints the open threads as Markdown, numbered. The agent applies them, answers
-the ones it leaves out with `shard reply page.html 2 -m "..."`, and publishes the fix with
-`shard push page.html --resolves 1,3 -m "Bigger title, button CTA"`: those threads close with
-that version and that note, which their reviewers read on the page. The cycle is written for
-the agent in [skills/webshard/SKILL.md](skills/webshard/SKILL.md); for Claude Code, link it with
-`ln -s "$PWD/skills/webshard" ~/.claude/skills/webshard`.
-
-To hear about new comments elsewhere, set `WEBHOOK_URL` (and `WEBHOOK_SECRET` to sign the body,
-`X-Webshard-Signature: sha256=<hmac>`) with `wrangler secret put`.
-
-The API behind it, for scripts: `POST /_api/mocks` and `PUT /_api/mocks/<id>` take multipart
-fields `file:<path>`, plus optional `entry`, `label`, `ttl`, `message` and `resolves`
-(`1,3`); `GET`, `PATCH` and `DELETE` work on `/_api/mocks/<id>`. Under it, `comments` (`GET`,
-`DELETE` on one, `POST comments/<n>/replies`) and `reviewers` (`GET`, `POST {name}`, and
-`DELETE` on one to revoke). Next to them `team`, `activity` and `me`. All of them want
-`Authorization: Bearer <token>`, the owner's token or a member's key.
 
 ## Development
 
