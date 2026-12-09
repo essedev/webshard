@@ -24,7 +24,7 @@
 	 */
 	/** @typedef {{ name: string, verified: true, role: string, team?: boolean } | { revoked: true } | null} Me */
 	/**
-	 * @typedef {{ me: Me, latest: number, versions: { n: number, createdAt: string }[],
+	 * @typedef {{ me: Me, latest: number, versions: { n: number, createdAt: string, message?: string | null }[],
 	 *   comments: Comment[] }} Data
 	 */
 
@@ -165,6 +165,8 @@
 		// The thread whose link was just copied, and whether the box takes the focus once drawn.
 		copied: '',
 		focusBox: false,
+		// The version picker in the bar is open.
+		versions: false,
 	};
 
 	// Announcements for screen readers, in a region that outlives the rebuilt overlay.
@@ -368,6 +370,7 @@
 			);
 		}
 		if (ui.panel) parts.push(renderPanel(numbers, revoked));
+		if (ui.versions) parts.push(renderVersions());
 		const popover = renderPopover(numbers, revoked);
 		if (popover) parts.push(popover);
 		if (showHint(revoked)) parts.push(renderHint());
@@ -384,6 +387,12 @@
 		chrome.replaceChildren(...parts);
 		for (const t of chrome.querySelectorAll('textarea')) fit(t);
 		pointHint();
+		const menu = /** @type {HTMLElement | null} */ (chrome.querySelector('.vmenu'));
+		const trigger = chrome.querySelector('.bar .version');
+		if (menu && trigger) {
+			const left = trigger.getBoundingClientRect().left;
+			menu.style.left = `${Math.max(8, Math.min(left, innerWidth - menu.offsetWidth - 8))}px`;
+		}
 		// "Show all" only under a message that the eight lines really cut.
 		for (const text of chrome.querySelectorAll('.popover .text.clamp')) {
 			const more = /** @type {HTMLElement | null} */ (text.nextElementSibling);
@@ -427,25 +436,17 @@
 	function renderBar(openCount, revoked) {
 		const older = data.latest > version;
 		const versions = [...data.versions].sort((a, b) => b.n - a.n);
-		const select = /** @type {HTMLSelectElement} */ (
-			h(
-				'select',
-				{
-					class: 'version',
-					'aria-label': T.version,
-					onchange: (/** @type {Event} */ e) => {
-						const n = Number(/** @type {HTMLSelectElement} */ (e.target).value);
-						location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
-					},
-				},
-				...versions.map((v) =>
-					h(
-						'option',
-						{ value: String(v.n), selected: v.n === version },
-						T.versionOf(v.n, data.latest),
-					),
-				),
-			)
+		const picker = h(
+			'button',
+			{
+				class: `version${ui.versions ? ' on' : ''}`,
+				'aria-haspopup': 'listbox',
+				'aria-expanded': String(ui.versions),
+				'aria-label': `${T.version}: ${T.versionOf(version, data.latest)}`,
+				onclick: () => (ui.versions ? closeVersions() : openVersions()),
+			},
+			T.versionOf(version, data.latest),
+			icon('chevron'),
 		);
 		return h(
 			'div',
@@ -457,7 +458,7 @@
 				h('strong', {}, pageTitle || page),
 				pageTitle && page ? h('span', { class: 'path' }, page) : null,
 			),
-			versions.length > 1 ? select : h('span', { class: 'version' }, T.versionOf(version, version)),
+			versions.length > 1 ? picker : h('span', { class: 'version' }, T.versionOf(version, version)),
 			older
 				? h(
 						'span',
@@ -492,6 +493,89 @@
 			),
 		);
 	}
+
+	// The versions of the mock, newest first, each with when it was pushed and its message. Arrows
+	// move between them, Enter opens one, Esc or a click elsewhere closes the list.
+	function renderVersions() {
+		const versions = [...data.versions].sort((a, b) => b.n - a.n);
+		/** @param {number} n */
+		const go = (n) => {
+			if (n === version) return closeVersions();
+			location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
+		};
+		return h(
+			'div',
+			{
+				class: 'vmenu',
+				role: 'listbox',
+				'aria-label': T.version,
+				onkeydown: (/** @type {KeyboardEvent} */ e) => {
+					const items = /** @type {HTMLElement[]} */ ([...chrome.querySelectorAll('.vitem')]);
+					const at = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+					const to = {
+						ArrowDown: Math.min(at + 1, items.length - 1),
+						ArrowUp: Math.max(at - 1, 0),
+						Home: 0,
+						End: items.length - 1,
+					}[e.key];
+					if (to !== undefined) {
+						e.preventDefault();
+						items[to]?.focus();
+					} else if (e.key === 'Escape') {
+						e.preventDefault();
+						e.stopPropagation();
+						closeVersions();
+					} else if (e.key === 'Tab') closeVersions(false);
+				},
+			},
+			...versions.map((v) =>
+				h(
+					'button',
+					{
+						class: 'vitem',
+						role: 'option',
+						'aria-selected': String(v.n === version),
+						onclick: () => go(v.n),
+					},
+					h(
+						'span',
+						{ class: 'vline' },
+						h('b', {}, `v${v.n}`),
+						v.n === data.latest ? h('span', { class: 'chip' }, T.latestChip) : null,
+						h('span', { class: 'grow' }),
+						h('span', { class: 'meta', title: fullDate(v.createdAt) }, when(v.createdAt)),
+						v.n === version ? icon('check') : null,
+					),
+					v.message ? h('span', { class: 'vmsg' }, v.message) : null,
+				),
+			),
+		);
+	}
+
+	function openVersions() {
+		ui.versions = true;
+		render();
+		/** @type {HTMLElement | null} */ (
+			chrome.querySelector('.vitem[aria-selected="true"]') ?? chrome.querySelector('.vitem')
+		)?.focus();
+	}
+
+	/** @param {boolean} [refocus] */
+	function closeVersions(refocus = true) {
+		ui.versions = false;
+		render();
+		if (refocus) /** @type {HTMLElement | null} */ (chrome.querySelector('.bar .version'))?.focus();
+	}
+
+	// A click elsewhere closes the list; one inside the mock's frame takes the focus out of this
+	// window, which closes it too.
+	document.addEventListener('pointerdown', (e) => {
+		if (!ui.versions || !(e.target instanceof Element)) return;
+		if (!e.target.closest('.vmenu, .bar .version')) closeVersions(false);
+	});
+	addEventListener('blur', () => {
+		if (ui.versions) closeVersions(false);
+	});
 
 	// The first visit points at the gesture once, under the Comment button.
 	/** @param {boolean} revoked */
@@ -1424,6 +1508,7 @@
 
 	// Esc closes the innermost thing open: an edit or a confirmation, then the box, then placing.
 	function escape() {
+		if (ui.versions) return closeVersions();
 		const p = ui.popover;
 		if (p?.kind === 'thread' && (p.editing || p.confirming)) {
 			p.editing = p.confirming = null;
@@ -1504,7 +1589,7 @@
 		const inField =
 			e.target instanceof HTMLElement &&
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-		if (e.key === 'Escape' && (ui.placing || ui.popover)) escape();
+		if (e.key === 'Escape' && (ui.placing || ui.popover || ui.versions)) escape();
 		else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			togglePlacing();
 		}
@@ -1565,6 +1650,7 @@
 		reopen: '<path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7"/><path d="M2.5 2.5v2.5H5"/>',
 		link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6"/>',
 		down: '<path d="M8 3.5v9M4 8.5l4 4 4-4"/>',
+		chevron: '<path d="M4.5 6.5L8 10l3.5-3.5"/>',
 		verified:
 			'<path d="M8 1.5l1.7 1.3 2.1-.1.6 2 1.7 1.3-.7 2 .7 2-1.7 1.3-.6 2-2.1-.1L8 14.5l-1.7-1.3-2.1.1-.6-2-1.7-1.3.7-2-.7-2 1.7-1.3.6-2 2.1.1z" fill="currentColor" stroke="none"/>' +
 			'<path d="M5.6 8.2l1.6 1.6 3.2-3.4" stroke="#fff" stroke-width="1.5"/>',
@@ -1677,6 +1763,7 @@
 			linkCopied: 'Link copiato',
 			copyFailed: 'Il link non si è copiato: il browser non lo permette.',
 			yesterday: 'ieri',
+			latestChip: 'Ultima',
 			theOwner: 'Il proprietario',
 			someone: 'Qualcuno',
 			/** @param {HistoryEntry} e */
@@ -1778,6 +1865,7 @@
 			linkCopied: 'Link copied',
 			copyFailed: 'The link was not copied: the browser does not allow it.',
 			yesterday: 'yesterday',
+			latestChip: 'Latest',
 			theOwner: 'The owner',
 			someone: 'Someone',
 			/** @param {HistoryEntry} e */

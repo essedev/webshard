@@ -70,7 +70,12 @@ export async function handleReview(
 									? { revoked: true }
 									: null,
 					latest: latest(manifest).n,
-					versions: manifest.versions.map((v) => ({ n: v.n, createdAt: v.createdAt })),
+					// The message a version was pushed with is written for the reviewers: the picker shows it.
+					versions: manifest.versions.map((v) => ({
+						n: v.n,
+						createdAt: v.createdAt,
+						message: v.message ?? null,
+					})),
 					comments: await listComments(env.DB, id, identity),
 				});
 			}
