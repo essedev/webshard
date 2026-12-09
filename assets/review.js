@@ -849,7 +849,7 @@
 		const day = (/** @type {Date} */ x) =>
 			new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
 		const days = Math.round((day(now) - day(d)) / 86400000);
-		if (days === 0) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		if (days === 0) return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 		if (days === 1) return T.yesterday;
 		return d.toLocaleDateString(undefined, {
 			day: 'numeric',

@@ -765,9 +765,12 @@ a.mrow:focus-visible {
 	min-height: 36px;
 	padding: 8px 0;
 }
+/* Wide enough for a 12-hour time ("12:55 PM") on one line, so every row starts its text at the
+   same place. */
 .time {
 	flex: none;
-	width: 48px;
+	width: 64px;
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 	font-size: 12px;
 }

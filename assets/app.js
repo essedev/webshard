@@ -441,7 +441,7 @@
 	const ago = (iso) => {
 		const d = new Date(iso);
 		const days = Math.round((dayOf(new Date()) - dayOf(d)) / 86400000);
-		if (days === 0) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		if (days === 0) return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 		if (days === 1) return rtf.format(-1, 'day');
 		return d.toLocaleDateString(undefined, {
 			day: 'numeric',
@@ -1131,7 +1131,7 @@
 					h(
 						'span',
 						{ class: 'time muted' },
-						d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+						d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
 					),
 					h(
 						'span',
