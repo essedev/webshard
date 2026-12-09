@@ -25,15 +25,15 @@ https://webshard.example/1551V8egh8RAsGSRKcSARK/
 ## Perché
 
 Un concept di design è un file HTML con qualche immagine accanto. Condividerlo non dovrebbe
-richiedere un deploy per mock, un progetto di hosting per cliente o un account per chi lo apre.
-webshard serve ogni mock su `/<id>/`, dove l'id è di 128 bit casuali: chi ha il link vede il
-mock, nessun altro ha un modo per trovarlo.
+richiedere un deploy per concept, un progetto di hosting per cliente o un account per chi lo apre.
+webshard lo pubblica come shard su `/<id>/`, dove l'id è di 128 bit casuali: chi ha il link vede
+lo shard, nessun altro ha un modo per trovarlo.
 
 ## Come funziona
 
-- **Worker** (`src/`): serve i mock da un bucket R2 ed espone `/_api` protetta da un token.
+- **Worker** (`src/`): serve gli shard da un bucket R2 ed espone `/_api` protetta da un token.
 - **CLI** (`cli/shard.ts`): carica un file o una cartella, ricorda quale file locale è quale
-  mock e rimanda lo stesso file allo stesso link.
+  shard e rimanda lo stesso file allo stesso link.
 - **Skill per gli agent** (`skills/webshard/`): il giro di review per un agent di coding. Pubblica
   la pagina, legge i commenti, li applica, risponde a quelli che lascia fuori e pubblica la
   versione successiva chiudendo i thread che ha risolto.
@@ -42,7 +42,7 @@ mock, nessun altro ha un modo per trovarlo.
   toccarli. I file che la pagina carica da JavaScript si aggiungono con `--with`.
 - Ogni push aggiunge una versione: il link mostra sempre l'ultima, e `/<id>/@<n>/` tiene
   raggiungibile ogni versione precedente.
-- Rimuovere un mock smette di servirlo e tiene i file; `--purge` li cancella per sempre.
+- Rimuovere uno shard smette di servirlo e tiene i file; `--purge` li cancella per sempre.
 
 I dettagli, e il perché delle scelte, sono in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -51,15 +51,15 @@ I dettagli, e il perché delle scelte, sono in [docs/ARCHITECTURE.md](docs/ARCHI
 Il link è l'unico segreto. È un compromesso voluto, e ha dei limiti:
 
 - Gli id sono 22 caratteri base62 (più di 128 bit). Non esiste un indice: un id sconosciuto,
-  un mock rimosso, uno scaduto e un file inesistente danno tutti lo stesso 404. La radice del
+  uno shard rimosso, uno scaduto e un file inesistente danno tutti lo stesso 404. La radice del
   dominio spiega soltanto che le pagine si aprono dal loro link.
 - Ogni risposta pubblica manda `Referrer-Policy: no-referrer`, così il link non arriva ai font
-  e ai CDN che il mock carica, e `X-Robots-Tag: noindex` più un `robots.txt` che chiude tutto.
+  e ai CDN che lo shard carica, e `X-Robots-Tag: noindex` più un `robots.txt` che chiude tutto.
   Le risposte sono `private, no-cache`.
-- Chi riceve un link lo può inoltrare. Per un mock che non deve circolare, metti Cloudflare
+- Chi riceve un link lo può inoltrare. Per uno shard che non deve circolare, metti Cloudflare
   Access davanti a un percorso dedicato invece di affidarti al link.
-- Ogni mock gira in un frame su un nome host tutto suo, quindi il suo JavaScript non può
-  leggere i dati di un altro mock, le chiavi dei commenti né la pagina di revisione intorno.
+- Ogni shard gira in un frame su un nome host tutto suo, quindi il suo JavaScript non può
+  leggere i dati di un altro shard, le chiavi dei commenti né la pagina di revisione intorno.
 - Il token di upload si confronta in tempo costante. Gli upload hanno un limite di 200 file e
   50 MB.
 
@@ -77,21 +77,21 @@ pnpm exec wrangler d1 create webshard    # il suo id va in wrangler.jsonc
 ```
 
 Imposta i tuoi nomi host in `wrangler.jsonc`: le due `routes` (l'app come dominio
-personalizzato, gli host dei mock come route), `APP_ORIGIN` e `CONTENT_ORIGIN`, e aggiungi alla
-zona un record DNS wildcard (`*`) proxato. Ogni mock riceve un nome host un livello sotto il
+personalizzato, gli host degli shard come route), `APP_ORIGIN` e `CONTENT_ORIGIN`, e aggiungi alla
+zona un record DNS wildcard (`*`) proxato. Ogni shard riceve un nome host un livello sotto il
 dominio, la profondità che il certificato gratuito copre, in una di due forme:
 
-| Assetto                  | `APP_ORIGIN`               | `CONTENT_ORIGIN`                   | Route dei mock         |
-| ------------------------ | -------------------------- | ---------------------------------- | ---------------------- |
-| Un dominio dedicato      | `https://webshard.example` | `https://{label}.webshard.example` | `*.webshard.example/*` |
-| Accanto ad altri servizi | `https://mock.example.com` | `https://{label}-mock.example.com` | `*-mock.example.com/*` |
+| Assetto                  | `APP_ORIGIN`                | `CONTENT_ORIGIN`                    | Route degli shard       |
+| ------------------------ | --------------------------- | ----------------------------------- | ----------------------- |
+| Un dominio dedicato      | `https://webshard.example`  | `https://{label}.webshard.example`  | `*.webshard.example/*`  |
+| Accanto ad altri servizi | `https://shard.example.com` | `https://{label}-shard.example.com` | `*-shard.example.com/*` |
 
-Un dominio dedicato isola meglio. Accanto ad altri servizi un mock è same-site con loro: il suo
+Un dominio dedicato isola meglio. Accanto ad altri servizi uno shard è same-site con loro: il suo
 JavaScript potrebbe impostare cookie per tutto il dominio, o leggere i loro se ne impostano uno
-per tutto il dominio senza `HttpOnly`, e se un mock venisse segnalato come phishing la
+per tutto il dominio senza `HttpOnly`, e se uno shard venisse segnalato come phishing la
 segnalazione ricadrebbe sul dominio. Va bene quando pubblicate solo tu e il tuo team. Il record
 wildcard fa anche rispondere da Cloudflare ogni nome inutilizzato della zona, invece di farlo
-risultare inesistente. Nomi più profondi, come `{label}.mock.example.com`, richiedono l'Advanced
+risultare inesistente. Nomi più profondi, come `{label}.shard.example.com`, richiedono l'Advanced
 Certificate Manager di Cloudflare, a pagamento.
 
 Poi crea il token, fai il deploy e collega la CLI. Il token passa per le pipe e non compare mai
@@ -117,7 +117,7 @@ shard versions page.html              # ogni versione, ciascuna al suo link /<id
 shard push page.html --new            # un link nuovo per lo stesso file
 shard push ./dist --ttl 30d           # una cartella con un index.html, scade fra 30 giorni
 shard push page.html --with img/      # anche i file che la pagina carica da JavaScript (ricordati)
-shard ls                              # i mock attivi (--all: anche rimossi e scaduti)
+shard ls                              # gli shard attivi (--all: anche rimossi e scaduti)
 shard ttl page.html none              # toglie la scadenza
 shard rm page.html                    # smette di servirlo, tiene i file
 shard restore page.html               # lo serve di nuovo
@@ -131,7 +131,7 @@ Con i commenti accesi, una barra in alto mostra la pagina, la versione (con il s
 e il bottone Commenta, e alla prima visita compare una volta sola una nota su come si commenta.
 Ogni thread ha un pin numerato sul punto di cui parla, colorato secondo il suo stato: aperto,
 risolto, o scritto su un'altra versione. L'elenco dei thread separa quelli aperti dai risolti. I
-commenti sono spenti finché un mock non li accende:
+commenti sono spenti finché uno shard non li accende:
 
 ```bash
 shard push page.html --comments       # li accende: chiunque abbia il link commenta
@@ -190,25 +190,25 @@ shard team add Anna                   # un invito monouso: Anna lo apre, o lo in
 shard team                            # il team e i dispositivi di ogni membro
 shard team link                       # un invito per un altro tuo dispositivo
 shard team rm Anna                    # le sue chiavi smettono di funzionare, i commenti restano
-shard log page.html                   # chi ha fatto cosa su questo mock
+shard log page.html                   # chi ha fatto cosa su questo shard
 ```
 
-I membri commentano con il nome verificato su ogni mock e possono segnare un thread "solo team",
+I membri commentano con il nome verificato su ogni shard e possono segnare un thread "solo team",
 nascosto agli ospiti e al link normale. Usano l'API e la CLI come l'owner, tranne per il team,
 e le eliminazioni definitive.
 
 ### Pagina di gestione
 
-`/_app/` sul tuo dominio è per l'owner e i membri del team, non per chi commenta: elenca i mock
+`/_app/` sul tuo dominio è per l'owner e i membri del team, non per chi commenta: elenca gli shard
 con i thread aperti (con ricerca, filtri e venti per pagina), mostra ognuno con versioni, link,
 impostazioni e ospiti, gestisce il team e legge il registro delle attività. Trascinarci sopra un file o una
-cartella pubblica un mock nuovo, o una nuova versione del mock aperto. Si entra con un invito
+cartella pubblica uno shard nuovo, o una nuova versione dello shard aperto. Si entra con un invito
 monouso: `shard team link` ne crea uno per un tuo dispositivo.
 
 ## Sviluppo
 
 ```bash
-make dev        # il Worker su :4630, i mock su <label>.localhost:4630, R2 e D1 locali
+make dev        # il Worker su :4630, gli shard su <label>.localhost:4630, R2 e D1 locali
 make check      # format, lingua della prosa, typecheck, test
 make logs       # i log dal vivo del Worker in produzione
 ```

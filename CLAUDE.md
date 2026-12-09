@@ -6,8 +6,9 @@ Public repository: code, comments, docs and commits in English; README.md is mir
 
 A Cloudflare Worker that serves HTML mocks at `<host>/<id>/` (a 128-bit random id, the link is the
 only secret) and the `shard` CLI that uploads and manages them. Trunk-based on `main`. It was called
-mockbox with a `mock` CLI until 2026-12-08: in code and in the API a published page is still a
-"mock", and the R2 bucket of the live install is still `mockbox`.
+mockbox with a `mock` CLI until 2026-12-08: in code, in the API and in the activity log a
+published page is still a "mock", and the R2 bucket of the live install is still `mockbox`.
+Everything a person reads (the management page, the CLI output, the READMEs) calls it a "shard".
 
 ## Map
 

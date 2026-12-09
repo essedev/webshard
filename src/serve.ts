@@ -94,7 +94,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 <script src="/_c/review.js" defer></script>
 </head>
 <body>
-<iframe id="webshard-frame" title="mock" src="${escapeAttr(target)}"
+<iframe id="webshard-frame" title="shard" src="${escapeAttr(target)}"
  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation"
  allow="fullscreen; clipboard-write"
  data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(frameOrigin)}"></iframe>
@@ -107,7 +107,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 			'Cache-Control': 'private, no-cache',
 			// The page that holds the keys runs only its own script, talks only to its own API and
 			// frames only this mock's origin; nothing may frame it. The origin is spelled out:
-			// a CSP wildcard covers whole labels only, so `https://*-mock.example.com` is not one.
+			// a CSP wildcard covers whole labels only, so `https://*-shard.example.com` is not one.
 			'Content-Security-Policy': [
 				"default-src 'none'",
 				"script-src 'self'",

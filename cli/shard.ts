@@ -37,24 +37,24 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
 
   shard push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
             [--comments] [-m "what changed"] [--resolves 1,2]
-      Uploads a mock as a new version and prints its link. A file already pushed goes back to
+      Uploads a shard as a new version and prints its link. A file already pushed goes back to
       the same link; --new gives it a fresh one. A single HTML file brings along the relative
       files it uses. --with adds files or folders the page loads from JavaScript; they are
       remembered. --comments turns comments on. -m gives the version a message; --resolves
       resolves those threads with the new version and that message.
-  shard ls [--all]                 Live mocks (--all: also deleted and expired)
-  shard info <id|path>             Details of one mock
+  shard ls [--all]                 Live shards (--all: also deleted and expired)
+  shard info <id|path>             Details of one shard
   shard versions <id|path>         Every version pushed, each with its own link
   shard ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
   shard rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
-  shard restore <id|path>          Serves a removed mock again
+  shard restore <id|path>          Serves a removed shard again
   shard comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
   shard comments <id|path> on|off  Turns the comments overlay on or off
   shard reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
   shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
   shard reviewers <id|path>        Who has a personal link, revoked ones included
   shard revoke <id|path> <name>    Stops the personal link of that name from writing
-  shard open <id|path>             Opens the mock in the browser as yourself, a member of the team
+  shard open <id|path>             Opens the shard in the browser as yourself, a member of the team
   shard team [ls]                  The team, with the devices of each member
   shard team add <name>            Adds a member and prints their one-time invite (owner)
   shard team link [<name>]         Another one-time invite, for a member or for yourself
@@ -257,7 +257,7 @@ async function resolveId(target: string): Promise<string> {
 		return id;
 	}
 	if (ID_PATTERN.test(target)) return target;
-	throw new Error(`${target} is neither a pushed file nor a mock id`);
+	throw new Error(`${target} is neither a pushed file nor a shard id`);
 }
 
 function describe(m: Mock): string {
@@ -316,7 +316,7 @@ async function push(target: string, values: Record<string, unknown>) {
 	if (!mock) {
 		const home = homedir();
 		const label = opts.label ?? (isInside(home, key) ? `~/${relative(home, key)}` : key);
-		if (opts.resolves) throw new Error('--resolves needs a mock that already has threads');
+		if (opts.resolves) throw new Error('--resolves needs a shard that already has threads');
 		mock = (await (
 			await api('POST', '/mocks', await upload(bundle, { ...opts, label }))
 		).json()) as Mock;
@@ -532,7 +532,7 @@ async function main() {
 			).json()) as {
 				mocks: Mock[];
 			};
-			if (mocks.length === 0) return console.log('no mocks');
+			if (mocks.length === 0) return console.log('no shards');
 			return console.log(mocks.map(describe).join('\n'));
 		}
 		case 'info':

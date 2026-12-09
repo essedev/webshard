@@ -19,7 +19,7 @@ const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
 // `CONTENT_ORIGIN` is a template with `{label}` in the first part of the host name, so every
 // mock gets one name one level below a domain, the only depth the free certificate covers:
-// `https://{label}.example.dev` on a domain of its own, or `https://{label}-mock.example.com`
+// `https://{label}.example.dev` on a domain of its own, or `https://{label}-shard.example.com`
 // beside other services on a domain already in use. README "Install" weighs the two.
 /** The origins configured for this Worker. */
 export function origins(env: Env): Origins {
@@ -30,7 +30,7 @@ export function origins(env: Env): Origins {
 	if (!template) {
 		throw new Error(
 			'CONTENT_ORIGIN must have {label} in the first part of the host name, like ' +
-				'https://{label}.example.dev or https://{label}-mock.example.com',
+				'https://{label}.example.dev or https://{label}-shard.example.com',
 		);
 	}
 	const [, scheme, before, after] = template;

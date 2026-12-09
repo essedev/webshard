@@ -25,14 +25,14 @@ https://webshard.example/1551V8egh8RAsGSRKcSARK/
 ## Why
 
 A design concept is a single HTML file with a few images next to it. Sharing it should not take
-a deploy per mock, a hosting project per client, or an account for whoever opens it. webshard
-serves each mock at `/<id>/`, where the id is 128 random bits: whoever has the link sees the
-mock, and nobody else has a way to find it.
+a deploy per concept, a hosting project per client, or an account for whoever opens it. webshard
+publishes it as a shard at `/<id>/`, where the id is 128 random bits: whoever has the link sees
+the shard, and nobody else has a way to find it.
 
 ## How it works
 
-- **Worker** (`src/`): serves mocks from an R2 bucket and exposes a token-protected `/_api`.
-- **CLI** (`cli/shard.ts`): uploads a file or a folder, remembers which local file is which mock,
+- **Worker** (`src/`): serves shards from an R2 bucket and exposes a token-protected `/_api`.
+- **CLI** (`cli/shard.ts`): uploads a file or a folder, remembers which local file is which shard,
   and pushes the same file back to the same link.
 - **Agent skill** (`skills/webshard/`): the review loop for a coding agent. It publishes the
   page, reads the comments, applies them, answers the ones it leaves out, and publishes the next
@@ -42,7 +42,7 @@ mock, and nobody else has a way to find it.
   untouched. Files a page loads from JavaScript are added with `--with`.
 - Every push adds a version: the link always shows the last one, and `/<id>/@<n>/` keeps each
   earlier version reachable.
-- Removing a mock stops serving it and keeps the files; `--purge` deletes them for good.
+- Removing a shard stops serving it and keeps the files; `--purge` deletes them for good.
 
 The details, and the reasons behind them, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -51,15 +51,15 @@ The details, and the reasons behind them, are in [docs/ARCHITECTURE.md](docs/ARC
 The link is the only secret. That is a deliberate trade-off, and it has limits:
 
 - Ids are 22 base62 characters (more than 128 bits). There is no index: an unknown id, a
-  removed mock, an expired one and a missing file all return the same 404. The root of the
+  removed shard, an expired one and a missing file all return the same 404. The root of the
   domain only explains that pages open from their own link.
 - Every public response sends `Referrer-Policy: no-referrer`, so the link does not leak to the
-  fonts and CDNs a mock loads, and `X-Robots-Tag: noindex` plus a `robots.txt` that closes
+  fonts and CDNs a shard loads, and `X-Robots-Tag: noindex` plus a `robots.txt` that closes
   everything. Responses are `private, no-cache`.
-- Whoever receives a link can forward it. For a mock that must not circulate, put Cloudflare
+- Whoever receives a link can forward it. For a shard that must not circulate, put Cloudflare
   Access in front of a dedicated path instead of relying on the link.
-- Each mock runs in a frame on a host name of its own, so its JavaScript cannot read another
-  mock's storage, the comment keys or the review page around it.
+- Each shard runs in a frame on a host name of its own, so its JavaScript cannot read another
+  shard's storage, the comment keys or the review page around it.
 - The upload token is compared in constant time. Uploads are limited to 200 files and 50 MB.
 
 ## Install
@@ -75,22 +75,22 @@ pnpm exec wrangler r2 bucket create webshard     # its name goes in wrangler.jso
 pnpm exec wrangler d1 create webshard    # put its id in wrangler.jsonc
 ```
 
-Set your host names in `wrangler.jsonc`: the two `routes` (the app as a custom domain, the mock
+Set your host names in `wrangler.jsonc`: the two `routes` (the app as a custom domain, the shard
 hosts as a route), `APP_ORIGIN` and `CONTENT_ORIGIN`, and add a proxied wildcard DNS record (`*`)
-to the zone. Each mock gets a host name one level below the domain, the depth the free
+to the zone. Each shard gets a host name one level below the domain, the depth the free
 certificate covers, in one of two shapes:
 
-| Setup                 | `APP_ORIGIN`               | `CONTENT_ORIGIN`                   | Mock route             |
-| --------------------- | -------------------------- | ---------------------------------- | ---------------------- |
-| A domain of its own   | `https://webshard.example` | `https://{label}.webshard.example` | `*.webshard.example/*` |
-| Beside other services | `https://mock.example.com` | `https://{label}-mock.example.com` | `*-mock.example.com/*` |
+| Setup                 | `APP_ORIGIN`                | `CONTENT_ORIGIN`                    | Shard route             |
+| --------------------- | --------------------------- | ----------------------------------- | ----------------------- |
+| A domain of its own   | `https://webshard.example`  | `https://{label}.webshard.example`  | `*.webshard.example/*`  |
+| Beside other services | `https://shard.example.com` | `https://{label}-shard.example.com` | `*-shard.example.com/*` |
 
-A domain of its own isolates best. Beside other services a mock is same-site with them: its
+A domain of its own isolates best. Beside other services a shard is same-site with them: its
 JavaScript could set cookies for the whole domain, or read theirs if they set one for the whole
-domain without `HttpOnly`, and if a mock were ever flagged as phishing the flag would fall on the
+domain without `HttpOnly`, and if a shard were ever flagged as phishing the flag would fall on the
 domain. Fine when only you and your team publish. The wildcard record also makes every unused
 name of the zone answer from Cloudflare instead of not existing. Deeper names, like
-`{label}.mock.example.com`, need Cloudflare's paid Advanced Certificate Manager.
+`{label}.shard.example.com`, need Cloudflare's paid Advanced Certificate Manager.
 
 Then create the token, deploy, and log the CLI in. The token goes through pipes and never
 reaches the screen:
@@ -115,7 +115,7 @@ shard versions page.html              # every version, each at its own /<id>/@<n
 shard push page.html --new            # a fresh link for the same file
 shard push ./dist --ttl 30d           # a folder with an index.html, expiring in 30 days
 shard push page.html --with img/      # also files the page loads from JavaScript (remembered)
-shard ls                              # live mocks (--all: removed and expired too)
+shard ls                              # live shards (--all: removed and expired too)
 shard ttl page.html none              # clear the expiry
 shard rm page.html                    # stop serving it, keep the files
 shard restore page.html               # serve it again
@@ -129,7 +129,7 @@ comments on, a bar at the top shows the page, the version (with a picker), the t
 Comment button, and a first visit gets a one-time note on how to comment. Each thread has a
 numbered pin on the point it is about, colored by its state: open, resolved, or written on
 another version. The list of threads filters open and resolved ones. Comments are off until a
-mock turns them on:
+shard turns them on:
 
 ```bash
 shard push page.html --comments       # turn them on: anyone with the link comments
@@ -187,25 +187,25 @@ shard team add Anna                   # a one-time invite: Anna opens it, or pas
 shard team                            # the team and the devices of each member
 shard team link                       # an invite for another device of your own
 shard team rm Anna                    # her keys stop working, her comments stay
-shard log page.html                   # who did what on this mock
+shard log page.html                   # who did what on this shard
 ```
 
-Members comment with their name verified on every mock and can mark a thread "team only", hidden
+Members comment with their name verified on every shard and can mark a thread "team only", hidden
 from guests and from the plain link. They use the API and the CLI like the owner, except for the
 team and purges.
 
 ### Management page
 
 `/_app/` on your domain is for the owner and the team members, not for reviewers: it lists the
-mocks with their open threads (searchable, filtered, twenty to a page), shows each one with its
+shards with their open threads (searchable, filtered, twenty to a page), shows each one with its
 versions, link, settings and guests, manages the team and reads the activity log. Dropping a file or a
-folder on it publishes a new mock, or a new version of the mock on screen. It signs in with a
+folder on it publishes a new shard, or a new version of the shard on screen. It signs in with a
 one-time invite: `shard team link` makes one for a device of yours.
 
 ## Development
 
 ```bash
-make dev        # the Worker on :4630, mocks on <label>.localhost:4630, local R2 and D1
+make dev        # the Worker on :4630, shards on <label>.localhost:4630, local R2 and D1
 make check      # format, prose language, typecheck, tests
 make logs       # live logs of the deployed Worker
 ```

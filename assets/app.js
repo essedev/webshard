@@ -1275,8 +1275,8 @@
 
 	function IT() {
 		return {
-			mocks: 'Mock',
-			mock: 'Mock',
+			mocks: 'Shard',
+			mock: 'Shard',
 			team: 'Team',
 			activity: 'Attività',
 			version: 'Versione',
@@ -1288,14 +1288,14 @@
 			expired: 'Scaduto',
 			live: 'Pubblico',
 			gateTitle: 'Pagina di gestione',
-			noMocks: 'Ancora nessun mock. Trascina qui un file HTML o una cartella per pubblicarlo.',
-			noMatch: 'Nessun mock corrisponde.',
+			noMocks: 'Ancora nessuno shard. Trascina qui un file HTML o una cartella per pubblicarlo.',
+			noMatch: 'Nessuno shard corrisponde.',
 			needInvite:
 				"Per entrare serve un invito: chiedi all'owner un link (shard team add) e aprilo qui.",
 			inviteError: (/** @type {string} */ m) => `Invito non accettato (${m}).`,
 			signedOut: 'La chiave di questo browser non vale più: serve un nuovo invito.',
 			search: 'Cerca per nome o percorso',
-			filter: 'Quali mock',
+			filter: 'Quali shard',
 			filterLive: 'Pubblici',
 			filterOpen: 'Con thread aperti',
 			filterAll: 'Tutti',
@@ -1318,7 +1318,7 @@
 			removeHelp: 'Il link smette di funzionare; si può ripristinare.',
 			guestsHelp: 'Un link personale commenta con il nome che scegli tu, verificato.',
 			newVersion: 'Nuova versione',
-			teamSub: 'Chi commenta col nome verificato su ogni mock e usa questa pagina.',
+			teamSub: 'Chi commenta col nome verificato su ogni shard e usa questa pagina.',
 			since: (/** @type {string} */ d) => `dal ${d}`,
 			activitySub: 'Chi ha fatto cosa, dal più recente.',
 			today: 'Oggi',
@@ -1365,12 +1365,12 @@
 			published: (/** @type {number} */ v) => `Pubblicata la versione ${v}.`,
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
-					'mock.create': 'ha pubblicato un mock',
+					'mock.create': 'ha pubblicato uno shard',
 					'mock.push': `ha pubblicato la versione ${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
-								? `ha rinominato il mock in «${d.label}»`
+								? `ha rinominato lo shard in «${d.label}»`
 								: k === 'ttl'
 									? d.ttl
 										? 'ha cambiato la scadenza'
@@ -1380,12 +1380,12 @@
 											? 'ha acceso i commenti'
 											: 'ha spento i commenti'
 										: k === 'restore'
-											? 'ha ripristinato il mock'
+											? 'ha ripristinato lo shard'
 											: `ha cambiato ${k}`,
 						)
 						.join(', '),
-					'mock.remove': 'ha rimosso il mock',
-					'mock.purge': 'ha eliminato per sempre un mock',
+					'mock.remove': 'ha rimosso lo shard',
+					'mock.purge': 'ha eliminato per sempre uno shard',
 					'guest.invite': `ha invitato ${d.name}`,
 					'guest.revoke': `ha revocato il link di ${d.name}`,
 					'comment.delete': 'ha cancellato un commento',
@@ -1400,8 +1400,8 @@
 
 	function EN() {
 		return {
-			mocks: 'Mocks',
-			mock: 'Mock',
+			mocks: 'Shards',
+			mock: 'Shard',
 			team: 'Team',
 			activity: 'Activity',
 			version: 'Version',
@@ -1413,14 +1413,14 @@
 			expired: 'Expired',
 			live: 'Live',
 			gateTitle: 'Management page',
-			noMocks: 'No mocks yet. Drop an HTML file or a folder here to publish it.',
-			noMatch: 'No mock matches.',
+			noMocks: 'No shards yet. Drop an HTML file or a folder here to publish it.',
+			noMatch: 'No shard matches.',
 			needInvite:
 				'You need an invite to get in: ask the owner for a link (shard team add) and open it here.',
 			inviteError: (/** @type {string} */ m) => `Invite not accepted (${m}).`,
 			signedOut: 'The key of this browser is no longer valid: you need a new invite.',
 			search: 'Search by name or path',
-			filter: 'Which mocks',
+			filter: 'Which shards',
 			filterLive: 'Live',
 			filterOpen: 'With open threads',
 			filterAll: 'All',
@@ -1442,7 +1442,7 @@
 			removeHelp: 'The link stops working; it can be restored.',
 			guestsHelp: 'A personal link comments under the name you choose, verified.',
 			newVersion: 'New version',
-			teamSub: 'Who comments with a verified name on every mock and uses this page.',
+			teamSub: 'Who comments with a verified name on every shard and uses this page.',
 			since: (/** @type {string} */ d) => `since ${d}`,
 			activitySub: 'Who did what, newest first.',
 			today: 'Today',
@@ -1489,12 +1489,12 @@
 			published: (/** @type {number} */ v) => `Published version ${v}.`,
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
-					'mock.create': 'published a mock',
+					'mock.create': 'published a shard',
 					'mock.push': `published version ${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
-								? `renamed the mock to "${d.label}"`
+								? `renamed the shard to "${d.label}"`
 								: k === 'ttl'
 									? d.ttl
 										? 'changed the expiry'
@@ -1504,12 +1504,12 @@
 											? 'turned comments on'
 											: 'turned comments off'
 										: k === 'restore'
-											? 'restored the mock'
+											? 'restored the shard'
 											: `changed ${k}`,
 						)
 						.join(', '),
-					'mock.remove': 'removed the mock',
-					'mock.purge': 'purged a mock',
+					'mock.remove': 'removed the shard',
+					'mock.purge': 'purged a shard',
 					'guest.invite': `invited ${d.name}`,
 					'guest.revoke': `revoked the link of ${d.name}`,
 					'comment.delete': 'deleted a comment',
