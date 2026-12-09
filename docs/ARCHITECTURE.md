@@ -28,7 +28,7 @@ webshard does not ask which, and serves and comments them the same way.
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
   serves them with the public headers: `review.js` and `review.css` for the review page and
-  `app.js` and `app.css` for the management page at `/_c/`, with the brand's font
+  `app.js` and `app.css` for the management page, all under `/_c/`, with the brand's font
   (`sora.woff2`, SIL OFL, license in `sora-OFL.txt`) and `favicon.svg`, both kept here since the
   pages' policy allows only their own origin; `frame.js` for the mock's pages at
   `/_webshard/frame.js` on the mock's origin.
