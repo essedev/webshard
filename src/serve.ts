@@ -87,6 +87,8 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>webshard</title>
+<link rel="icon" type="image/svg+xml" href="/_c/favicon.svg">
+<link rel="preload" href="/_c/sora.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/_c/review.css">
 <script src="/_c/review.js" defer></script>
 </head>
@@ -109,6 +111,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 				"default-src 'none'",
 				"script-src 'self'",
 				"style-src 'self'",
+				"font-src 'self'",
 				// The WebSocket of live updates, spelled out: not every browser counts it as 'self'.
 				`connect-src 'self' ${o.app.replace(/^http/, 'ws')}`,
 				"img-src 'self' data:",
@@ -180,6 +183,8 @@ export function serveAppPage(): Response {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>webshard</title>
+<link rel="icon" type="image/svg+xml" href="/_c/favicon.svg">
+<link rel="preload" href="/_c/sora.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/_c/app.css">
 <script src="/_c/app.js" defer></script>
 </head>
@@ -196,6 +201,7 @@ export function serveAppPage(): Response {
 				"default-src 'none'",
 				"script-src 'self'",
 				"style-src 'self'",
+				"font-src 'self'",
 				"connect-src 'self'",
 				"img-src 'self' data:",
 				"base-uri 'none'",

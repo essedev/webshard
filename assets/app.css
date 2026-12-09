@@ -1,4 +1,10 @@
 /* The management page: one column, plain tables and lists, the same palette as the review page. */
+@font-face {
+	font-family: 'Sora';
+	src: url('sora.woff2') format('woff2');
+	font-weight: 100 800;
+	font-display: swap;
+}
 :root {
 	--ink: #0e1726;
 	--muted: #5a6577;
@@ -14,7 +20,8 @@ body {
 	background: var(--bg);
 	color: var(--ink);
 	font:
-		14px/1.5 -apple-system,
+		14px/1.5 'Sora',
+		-apple-system,
 		BlinkMacSystemFont,
 		'Segoe UI',
 		Roboto,
@@ -51,8 +58,27 @@ header a:hover {
 	color: var(--ink);
 }
 .brand {
-	font-weight: 700;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+	font-size: 16px;
+	letter-spacing: -0.03em;
 	color: var(--ink);
+}
+.brand svg {
+	display: block;
+	width: 24px;
+	height: 24px;
+}
+.gate h1 {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.gate h1 svg {
+	width: 28px;
+	height: 28px;
 }
 .me {
 	color: var(--muted);

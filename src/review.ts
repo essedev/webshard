@@ -114,7 +114,17 @@ async function joinTeam(request: Request, env: Env): Promise<Response> {
 	});
 }
 
-const ASSETS = ['review.js', 'review.css', 'app.js', 'app.css', 'frame.js'] as const;
+// The brand's font (Sora, SIL OFL 1.1, license in assets/sora-OFL.txt) and mark come from here too:
+// the pages' CSP allows only their own origin.
+const ASSETS = [
+	'review.js',
+	'review.css',
+	'app.js',
+	'app.css',
+	'frame.js',
+	'sora.woff2',
+	'favicon.svg',
+] as const;
 type Asset = (typeof ASSETS)[number];
 
 /** One of the files in `assets/`, with the public headers and revalidated on every load. */

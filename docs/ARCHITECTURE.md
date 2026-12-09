@@ -28,7 +28,9 @@ webshard does not ask which, and serves and comments them the same way.
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
   serves them with the public headers: `review.js` and `review.css` for the review page and
-  `app.js` and `app.css` for the management page at `/_c/`, `frame.js` for the mock's pages at
+  `app.js` and `app.css` for the management page at `/_c/`, with the brand's font
+  (`sora.woff2`, SIL OFL, license in `sora-OFL.txt`) and `favicon.svg`, both kept here since the
+  pages' policy allows only their own origin; `frame.js` for the mock's pages at
   `/_webshard/frame.js` on the mock's origin.
 - **CLI** (`cli/`), which talks to `/_api` and keeps in `~/.config/webshard/registry.json` which
   local file is which id: pushing the same file again updates the same link. The `--with` paths
@@ -84,7 +86,9 @@ webshard does not ask which, and serves and comments them the same way.
   comments are on, so turning them on is never answered with a 304.
 - **Comments, off by default**: a mock turns them on with `PATCH {comments: true}` or by inviting
   someone. Only then does the review page show the bar and `/_c/<id>/comments` answer; otherwise
-  it gives the same 404 as everything else.
+  it gives the same 404 as everything else. The bar holds the top 48 px and the mock's frame
+  starts below it, so the page is never covered; the frame reports points in its own viewport and
+  the review page adds the frame's offset.
 - **Team and roles, no accounts**: the owner holds `UPLOAD_TOKEN`; members get keys through
   one-time invites (`/_app/#i=<code>` or `/<id>/#i=<code>`, a week to use, accepted once in the
   same statement that marks it used), one key per device, valid on every mock and as the API's

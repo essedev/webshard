@@ -115,6 +115,8 @@ shard rm page.html --purge            # delete the files for good
 ### Commenti
 
 Chi rivede lascia commenti in qualunque punto della pagina e risponde agli altri, come su Figma.
+Con i commenti accesi, una barra in alto mostra la pagina, la versione (con il selettore), i thread
+e il bottone Commenta, e alla prima visita compare una volta sola una nota su come si commenta.
 Sono spenti finché un mock non li accende:
 
 ```bash

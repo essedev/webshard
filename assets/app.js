@@ -59,6 +59,17 @@
 		return el;
 	}
 
+	// The webshard mark: a tile with three round corners and a sharp one in the brand color.
+	function mark() {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', '0 0 64 64');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.innerHTML =
+			'<path d="M8 56V22a14 14 0 0 1 14-14h20a14 14 0 0 1 14 14v20a14 14 0 0 1-14 14Z" fill="currentColor"/>' +
+			'<path d="M8 56V38l18 18Z" fill="#2f6bff"/>';
+		return svg;
+	}
+
 	/** @param {string | null} iso */
 	const when = (iso) =>
 		iso
@@ -172,7 +183,7 @@
 				h(
 					'section',
 					{ class: 'gate' },
-					h('h1', {}, 'webshard'),
+					h('h1', {}, mark(), 'webshard'),
 					h('p', {}, T.needInvite),
 					state.error ? h('p', { class: 'error' }, state.error) : null,
 				),
@@ -195,7 +206,7 @@
 				h(
 					'header',
 					{},
-					h('a', { class: 'brand', href: '#/' }, 'webshard'),
+					h('a', { class: 'brand', href: '#/' }, mark(), 'webshard'),
 					h(
 						'nav',
 						{},

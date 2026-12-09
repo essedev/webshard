@@ -8,8 +8,8 @@ before were moved to version 1 and given a label by a one-off endpoint, removed 
 
 ## Next
 
-- [ ] Bring the chosen brand into the product: the mark in the favicon and the bars, pins in its
-      shape, the colors and fonts of `review.css` and `app.css`, a logo in the README.
+- [ ] A logo in the README and a social image for the repository: the rest of the brand is in the
+      product (mark, pins in its shape, palette, Sora, the review bar on top).
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
 

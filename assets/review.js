@@ -33,6 +33,7 @@
 	// The page and version on show, as the frame reports them on every load.
 	let version = 0;
 	let page = '';
+	let pageTitle = '';
 
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
 
@@ -44,6 +45,8 @@
 	const REVIEWER_KEY = `webshard:r:${mockId}`;
 	const BROWSER_KEY = 'webshard:key';
 	const NAME_KEY = 'webshard:name';
+	// Set once the first-visit hint was dismissed or a first comment placed: it shows only once.
+	const HINTED_KEY = 'webshard:hinted';
 	const memory = new Map();
 	/** @param {string} k */
 	const load = (k) => {
@@ -208,6 +211,8 @@
 
 	const chrome = h('div', { class: 'chrome' });
 	document.body.append(chrome);
+	// With comments on, the bar takes the top of the window and the mock's frame starts below it.
+	if (commentsOn) document.body.classList.add('has-bar');
 
 	// Messages to and from the frame. Only the frame of this page, from the mock's origin, is heard.
 	/** @param {string} type @param {Record<string, unknown>} [msg] */
@@ -276,18 +281,7 @@
 		const revoked = data.me !== null && 'revoked' in data.me;
 
 		/** @type {HTMLElement[]} */
-		const parts = [];
-		if (data.latest > version) {
-			parts.push(
-				h(
-					'div',
-					{ class: 'banner' },
-					T.olderVersion(version, data.latest),
-					' ',
-					h('a', { href: `/${mockId}/` }, T.goLatest),
-				),
-			);
-		}
+		const parts = [renderBar(open.length, revoked)];
 		if (ui.error) {
 			parts.push(
 				h(
@@ -301,33 +295,7 @@
 		if (ui.panel) parts.push(renderPanel(numbers, revoked));
 		const popover = renderPopover(numbers, revoked);
 		if (popover) parts.push(popover);
-		parts.push(
-			h(
-				'div',
-				{ class: 'bar' },
-				h(
-					'button',
-					{
-						class: `primary${ui.placing ? ' on' : ''}`,
-						disabled: revoked,
-						title: revoked ? T.revoked : T.placeHint,
-						onclick: () => setPlacing(!ui.placing),
-					},
-					ICON(),
-					ui.placing ? T.cancel : T.comment,
-				),
-				h(
-					'button',
-					{
-						class: `count${ui.panel ? ' on' : ''}`,
-						title: T.list,
-						'aria-expanded': String(ui.panel),
-						onclick: () => ((ui.panel = !ui.panel), render()),
-					},
-					String(open.length),
-				),
-			),
-		);
+		if (showHint(revoked)) parts.push(renderHint());
 		// The rebuilt field gets the focus back, with the caret where it was.
 		const active = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
 			document.activeElement
@@ -348,6 +316,99 @@
 			field.focus({ preventScroll: true });
 			if (caret) field.setSelectionRange(caret[0], caret[1]);
 		}
+	}
+
+	// The bar: which page and version this is on the left, the threads and Comment on the right.
+	// An older version says so in the bar, with the way to the latest.
+	/** @param {number} openCount @param {boolean} revoked */
+	function renderBar(openCount, revoked) {
+		const older = data.latest > version;
+		const versions = [...data.versions].sort((a, b) => b.n - a.n);
+		const select = /** @type {HTMLSelectElement} */ (
+			h(
+				'select',
+				{
+					class: 'version',
+					'aria-label': T.version,
+					onchange: (/** @type {Event} */ e) => {
+						const n = Number(/** @type {HTMLSelectElement} */ (e.target).value);
+						location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
+					},
+				},
+				...versions.map((v) =>
+					h(
+						'option',
+						{ value: String(v.n), selected: v.n === version },
+						T.versionOf(v.n, data.latest),
+					),
+				),
+			)
+		);
+		return h(
+			'div',
+			{ class: 'bar' },
+			h('span', { class: 'mark', title: 'webshard' }, MARK()),
+			h(
+				'div',
+				{ class: 'where' },
+				h('strong', {}, pageTitle || page),
+				pageTitle && page ? h('span', { class: 'path' }, page) : null,
+			),
+			versions.length > 1 ? select : h('span', { class: 'version' }, T.versionOf(version, version)),
+			older
+				? h(
+						'span',
+						{ class: 'older' },
+						T.olderVersion(version, data.latest),
+						' ',
+						h('a', { href: `/${mockId}/` }, T.goLatest),
+					)
+				: null,
+			h('span', { class: 'grow' }),
+			h(
+				'button',
+				{
+					class: `threads${ui.panel ? ' on' : ''}`,
+					title: T.list,
+					'aria-expanded': String(ui.panel),
+					onclick: () => ((ui.panel = !ui.panel), render()),
+				},
+				h('span', { class: 'label' }, T.threads),
+				h('span', { class: 'count' }, String(openCount)),
+			),
+			h(
+				'button',
+				{
+					class: `primary${ui.placing ? ' on' : ''}`,
+					disabled: revoked,
+					title: revoked ? T.revoked : T.placeHint,
+					onclick: () => setPlacing(!ui.placing),
+				},
+				ICON(),
+				ui.placing ? T.cancel : T.comment,
+			),
+		);
+	}
+
+	// The first visit points at the gesture once, under the Comment button.
+	/** @param {boolean} revoked */
+	function showHint(revoked) {
+		return !revoked && !ui.placing && !ui.popover && !ui.panel && load(HINTED_KEY) === null;
+	}
+
+	function renderHint() {
+		return h(
+			'div',
+			{ class: 'hint', role: 'note' },
+			h('strong', {}, T.hintTitle),
+			h('p', {}, T.hintBody),
+			h(
+				'div',
+				{ class: 'hint-row' },
+				h('span', { class: 'kbd' }, T.hintKeys),
+				h('button', { class: 'ghost', onclick: () => (save(HINTED_KEY, '1'), render()) }, T.gotIt),
+			),
+		);
 	}
 
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
@@ -455,28 +516,6 @@
 					' ',
 					T.showResolved,
 				),
-				data.versions.length > 1
-					? h(
-							'select',
-							{
-								'aria-label': T.version,
-								onchange: (/** @type {Event} */ e) => {
-									const n = Number(/** @type {HTMLSelectElement} */ (e.target).value);
-									location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
-								},
-							},
-							...data.versions
-								.slice()
-								.reverse()
-								.map((v) =>
-									h(
-										'option',
-										{ value: String(v.n), selected: v.n === version },
-										`${T.version} ${v.n}${v.n === data.latest ? ` (${T.latest})` : ''}`,
-									),
-								),
-						)
-					: null,
 			),
 		);
 	}
@@ -803,8 +842,9 @@
 	function position() {
 		const pop = /** @type {HTMLElement | null} */ (chrome.querySelector('.popover'));
 		if (!pop) return;
-		let x = ui.at?.x ?? NaN;
-		let y = ui.at?.y ?? NaN;
+		const offset = iframe.getBoundingClientRect();
+		let x = (ui.at?.x ?? NaN) + offset.left;
+		let y = (ui.at?.y ?? NaN) + offset.top;
 		if (!Number.isFinite(x) || !Number.isFinite(y)) {
 			x = innerWidth / 2 - 160;
 			y = innerHeight / 3;
@@ -812,7 +852,9 @@
 		const w = pop.offsetWidth;
 		const hgt = pop.offsetHeight;
 		pop.style.left = `${Math.max(8, Math.min(x + 16, innerWidth - w - 8))}px`;
-		pop.style.top = `${Math.max(8, Math.min(y + 8, innerHeight - hgt - 8))}px`;
+		// Never over the bar: the top of the room is the top of the frame.
+		const top = offset.top + 8;
+		pop.style.top = `${Math.max(top, Math.min(y + 8, innerHeight - hgt - 8))}px`;
 	}
 
 	/** @param {string} id */
@@ -830,6 +872,7 @@
 	function setPlacing(on) {
 		ui.placing = on;
 		if (on) ui.popover = null;
+		if (on) save(HINTED_KEY, '1');
 		tell('placing', { on });
 		render();
 	}
@@ -853,7 +896,8 @@
 			case 'ready': {
 				version = Number(m.version);
 				page = String(m.page);
-				if (typeof m.title === 'string' && m.title) document.title = m.title;
+				pageTitle = typeof m.title === 'string' ? m.title.trim() : '';
+				if (pageTitle) document.title = pageTitle;
 				// The address bar follows the frame, so a reload or a shared link opens the same page.
 				if (typeof m.path === 'string' && m.path.startsWith(`/${mockId}/`)) {
 					history.replaceState(history.state, '', m.path);
@@ -938,6 +982,18 @@
 		if (commentsOn && ready && document.visibilityState === 'visible') refresh();
 	});
 
+	// The webshard mark: a tile with three round corners and a sharp one, the sharp corner in the
+	// brand color.
+	function MARK() {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', '0 0 64 64');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.innerHTML =
+			'<path d="M8 56V22a14 14 0 0 1 14-14h20a14 14 0 0 1 14 14v20a14 14 0 0 1-14 14Z" fill="currentColor"/>' +
+			'<path d="M8 56V38l18 18Z" fill="#2f6bff"/>';
+		return svg;
+	}
+
 	function ICON() {
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		svg.setAttribute('viewBox', '0 0 20 20');
@@ -976,7 +1032,6 @@
 			otherPages: 'Altre pagine',
 			showResolved: 'Mostra risolti',
 			version: 'Versione',
-			latest: 'ultima',
 			goLatest: "Vai all'ultima",
 			notFound: 'non trovato su questa versione',
 			confirmDelete: 'Eliminare il commento?',
@@ -998,6 +1053,13 @@
 			olderVersion: (v, l) => `Stai guardando la versione ${v}, l'ultima è la ${l}.`,
 			/** @param {string} m */
 			loadError: (m) => `Commenti non caricati (${m}).`,
+			threads: 'Thread',
+			/** @param {number} n @param {number} l */
+			versionOf: (n, l) => `v${n} di ${l}`,
+			hintTitle: 'Commenta qualunque punto',
+			hintBody: 'Premi Commenta, poi clicca il punto della pagina. Non serve un account.',
+			hintKeys: 'C per iniziare · Esc per uscire',
+			gotIt: 'Ho capito',
 		};
 	}
 
@@ -1029,7 +1091,6 @@
 			otherPages: 'Other pages',
 			showResolved: 'Show resolved',
 			version: 'Version',
-			latest: 'latest',
 			goLatest: 'Go to the latest',
 			notFound: 'not found on this version',
 			confirmDelete: 'Delete the comment?',
@@ -1051,6 +1112,13 @@
 			olderVersion: (v, l) => `You are looking at version ${v}, the latest is ${l}.`,
 			/** @param {string} m */
 			loadError: (m) => `Comments not loaded (${m}).`,
+			threads: 'Threads',
+			/** @param {number} n @param {number} l */
+			versionOf: (n, l) => `v${n} of ${l}`,
+			hintTitle: 'Comment on any point',
+			hintBody: 'Press Comment, then click the spot on the page. No account needed.',
+			hintKeys: 'C to start · Esc to stop',
+			gotIt: 'Got it',
 		};
 	}
 })();

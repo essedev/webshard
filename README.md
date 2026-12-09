@@ -112,8 +112,10 @@ shard rm page.html --purge            # delete the files for good
 
 ### Comments
 
-Reviewers leave comments on any point of the page and reply to each other, Figma style. They are
-off until a mock turns them on:
+Reviewers leave comments on any point of the page and reply to each other, Figma style. With
+comments on, a bar at the top shows the page, the version (with a picker), the threads and the
+Comment button, and a first visit gets a one-time note on how to comment. They are off until a
+mock turns them on:
 
 ```bash
 shard push page.html --comments       # turn them on: anyone with the link comments

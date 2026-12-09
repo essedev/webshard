@@ -222,6 +222,18 @@ describe('management page', () => {
 		}
 	});
 
+	it("serves the brand's font and mark from its own origin, and lets the pages load them", async () => {
+		const font = await SELF.fetch(`${BASE}/_c/sora.woff2`);
+		expect(font.status).toBe(200);
+		expect(font.headers.get('Content-Type')).toContain('font/woff2');
+		const icon = await SELF.fetch(`${BASE}/_c/favicon.svg`);
+		expect(icon.status).toBe(200);
+		expect(icon.headers.get('Content-Type')).toContain('image/svg+xml');
+		const page = await SELF.fetch(`${BASE}/_app/`);
+		expect(page.headers.get('Content-Security-Policy')).toContain("font-src 'self'");
+		expect(await page.text()).toContain('href="/_c/favicon.svg"');
+	});
+
 	it('gets who is signed in and the open threads of each mock', async () => {
 		const m = await member('Eva' + newId().slice(0, 4));
 		expect(await (await api('GET', '/me', m.key)).json()).toEqual({ name: m.name, role: 'member' });

@@ -1,4 +1,10 @@
-/* The review page: the mock fills the window in its frame, the bar and the threads sit above it. */
+/* The review page: the bar on top, the mock in its frame below it, the threads above the mock. */
+@font-face {
+	font-family: 'Sora';
+	src: url('sora.woff2') format('woff2');
+	font-weight: 100 800;
+	font-display: swap;
+}
 html,
 body {
 	margin: 0;
@@ -14,6 +20,11 @@ body {
 	border: 0;
 	display: block;
 }
+/* With comments on, the bar holds the top 48px and the mock starts below it. */
+.has-bar #webshard-frame {
+	top: 48px;
+	height: calc(100% - 48px);
+}
 .chrome {
 	position: fixed;
 	inset: 0;
@@ -26,7 +37,8 @@ body {
 .chrome * {
 	box-sizing: border-box;
 	font:
-		13px/1.4 -apple-system,
+		13px/1.4 'Sora',
+		-apple-system,
 		BlinkMacSystemFont,
 		'Segoe UI',
 		Roboto,
@@ -39,77 +51,219 @@ body {
 .chrome textarea {
 	font: inherit;
 }
+/* The bar. Every control is 32px high and centered on the 48px row. */
 .bar {
 	position: fixed;
-	right: 16px;
-	bottom: 16px;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: 48px;
 	display: flex;
-	gap: 2px;
-	padding: 4px;
-	border-radius: 999px;
-	background: #0e1726;
-	box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+	align-items: center;
+	gap: 12px;
+	padding: 0 12px 0 14px;
+	background: #fff;
+	border-bottom: 1px solid #dfe4ec;
 }
-.bar button {
+.bar .mark {
+	display: block;
+	flex: none;
+	width: 22px;
+	height: 22px;
+	color: #0e1726;
+}
+.bar .mark svg {
+	display: block;
+	width: 22px;
+	height: 22px;
+}
+.bar .where {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+.bar .where strong {
+	font-size: 14px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.bar .path {
+	color: #5a6577;
+	white-space: nowrap;
+}
+.bar .version {
+	flex: none;
+	height: 32px;
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
+	padding: 0 10px;
+	border: 1px solid #dfe4ec;
+	border-radius: 8px;
+	background: #fff;
+	font-weight: 500;
+	white-space: nowrap;
+}
+.bar select.version {
+	appearance: none;
+	padding-right: 28px;
+	cursor: pointer;
+	background: #fff
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%235a6577' stroke-width='1.6'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E")
+		no-repeat right 10px center;
+}
+.bar .older {
+	flex: none;
 	height: 32px;
-	padding: 0 14px;
-	border: 0;
-	border-radius: 999px;
-	background: transparent;
-	color: #fff;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0 10px;
+	border-radius: 8px;
+	background: #fff4e5;
+	color: #8a4b00;
+	white-space: nowrap;
+}
+.bar .older * {
+	color: #8a4b00;
+}
+.bar .older a {
+	font-weight: 600;
+}
+.bar .grow {
+	flex: 1;
+	min-width: 0;
+}
+.bar button {
+	flex: none;
+	height: 32px;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 12px;
+	border: 1px solid #dfe4ec;
+	border-radius: 8px;
+	background: #fff;
+	font-weight: 600;
 	cursor: pointer;
 }
 .bar button:hover,
 .bar button.on {
-	background: #223049;
+	background: #f3f5f8;
+}
+.bar button.primary {
+	border-color: #2f6bff;
+	background: #2f6bff;
+	color: #fff;
+}
+.bar button.primary * {
+	color: #fff;
+}
+.bar button.primary:hover {
+	background: #2459e0;
 }
 .bar button.primary.on {
-	background: #2f6bff;
+	border-color: #0e1726;
+	background: #0e1726;
 }
 .bar button:disabled {
 	opacity: 0.5;
 	cursor: default;
 }
-.bar svg {
+.bar button svg {
 	width: 16px;
 	height: 16px;
-	color: #fff;
 }
-.bar button * {
-	color: #fff;
-}
+/* The count has the mark's shape, like the pins on the page. */
 .bar .count {
-	min-width: 32px;
-	justify-content: center;
-	padding: 0 10px;
+	min-width: 20px;
+	height: 20px;
+	display: inline-grid;
+	place-items: center;
+	padding: 0 5px;
+	border-radius: 6px 6px 6px 0;
+	background: #e8efff;
+	color: #2f6bff;
+	font-size: 11px;
 	font-weight: 600;
 }
-.banner {
+@media (max-width: 640px) {
+	.bar {
+		gap: 8px;
+		padding: 0 8px 0 10px;
+	}
+	.bar .path,
+	.bar .threads .label {
+		display: none;
+	}
+	.bar .older {
+		display: none;
+	}
+}
+
+/* The first visit: a note under the Comment button, once. */
+.hint {
 	position: fixed;
-	left: 50%;
-	top: 12px;
-	transform: translateX(-50%);
-	padding: 8px 14px;
+	top: 56px;
+	right: 12px;
+	width: min(296px, calc(100vw - 24px));
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 12px 14px;
+	border-radius: 12px;
+	background: #fff;
+	border: 1px solid #dfe4ec;
+	box-shadow: 0 12px 32px rgb(14 23 38 / 0.16);
+}
+.hint::before {
+	content: '';
+	position: absolute;
+	top: -7px;
+	right: 64px;
+	width: 12px;
+	height: 12px;
+	background: #fff;
+	border-left: 1px solid #dfe4ec;
+	border-top: 1px solid #dfe4ec;
+	transform: rotate(45deg);
+}
+.hint strong {
+	font-size: 14px;
+	font-weight: 600;
+}
+.hint p {
+	margin: 0 0 6px;
+	color: #5a6577;
+}
+.hint-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.kbd {
+	padding: 3px 6px;
+	border-radius: 5px;
+	background: #f3f5f8;
+	color: #5a6577;
+	font-size: 11px;
+}
+.hint .ghost {
+	height: 30px;
+	padding: 0 12px;
+	border: 1px solid #dfe4ec;
 	border-radius: 8px;
-	background: #0e1726;
-	color: #fff;
-	box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
-	max-width: calc(100vw - 32px);
-}
-.banner,
-.banner * {
-	color: #fff;
-}
-.banner a {
-	text-decoration: underline;
+	background: #fff;
+	font-weight: 600;
+	cursor: pointer;
 }
 .toast {
 	position: fixed;
 	left: 50%;
-	bottom: 72px;
+	bottom: 16px;
 	transform: translateX(-50%);
 	display: flex;
 	gap: 12px;
@@ -126,14 +280,14 @@ body {
 }
 .panel {
 	position: fixed;
-	top: 0;
+	top: 48px;
 	right: 0;
 	bottom: 0;
 	width: min(360px, 100vw);
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	padding: 16px 16px 72px;
+	padding: 16px;
 	overflow-y: auto;
 	background: #fff;
 	border-left: 1px solid #dfe4ec;
@@ -208,7 +362,7 @@ li.done .item {
 	min-width: 22px;
 	height: 22px;
 	padding: 0 6px;
-	border-radius: 11px;
+	border-radius: 6px 6px 6px 0;
 	background: #2f6bff;
 	color: #fff;
 	font-size: 11px;
