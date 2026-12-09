@@ -15,7 +15,7 @@
 	"workers_dev": false,
 	"preview_urls": false,
 	"routes": [
-		{ "pattern": "mock.esse.dev", "custom_domain": true },
+		{ "pattern": "webshard.esse.dev", "custom_domain": true },
 		{ "pattern": "*-webshard.esse.dev/*", "zone_name": "esse.dev" },
 	],
 	// Mock files under `m/<id>/`, one manifest per mock under `_meta/<id>.json`. This install's
@@ -44,7 +44,7 @@
 	// host, CONTENT_ORIGIN with `{label}` filled in. One level below the domain, the depth
 	// the free certificate covers. `.dev.vars` points both at localhost in development.
 	"vars": {
-		"APP_ORIGIN": "https://mock.esse.dev",
+		"APP_ORIGIN": "https://webshard.esse.dev",
 		"CONTENT_ORIGIN": "https://{label}-webshard.esse.dev",
 	},
 	// Secret `UPLOAD_TOKEN` (wrangler secret put): the bearer token of the `/_api` routes.

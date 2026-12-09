@@ -11,7 +11,7 @@ export default defineConfig({
 			miniflare: {
 				bindings: {
 					UPLOAD_TOKEN: 'test-token',
-					APP_ORIGIN: 'https://mock.esse.dev',
+					APP_ORIGIN: 'https://webshard.esse.dev',
 					CONTENT_ORIGIN: 'https://{label}-webshard.esse.dev',
 					TEST_MIGRATIONS: migrations,
 				},

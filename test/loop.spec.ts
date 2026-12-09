@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { newId } from '../src/mocks';
 import { signature } from '../src/webhook';
 
-const BASE = 'https://mock.esse.dev';
+const BASE = 'https://webshard.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
 
 type Comment = {

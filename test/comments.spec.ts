@@ -2,7 +2,7 @@ import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { getManifest, newId } from '../src/mocks';
 
-const BASE = 'https://mock.esse.dev';
+const BASE = 'https://webshard.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
 const ANCHOR = { selector: 'body > h1', x: 0.5, y: 0.5, text: 'hi' };
 

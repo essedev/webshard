@@ -140,7 +140,7 @@ webshard does not ask which, and serves and comments them the same way.
 - On a domain shared with other services a mock is same-site with them: its JavaScript could
   set cookies for the whole domain, or read theirs set for the whole domain without `HttpOnly`,
   and a phishing flag on a mock would fall on the domain. A domain of its own avoids both; the
-  app origin sets no cookies either way. `mock.esse.dev` accepts this, since only the team
+  app origin sets no cookies either way. `webshard.esse.dev` accepts this, since only the team
   publishes.
 - Whoever forwards a personal link forwards the identity with it; `shard revoke` is the remedy.
 - Whoever receives a link can forward it. A mock that must not circulate needs Cloudflare Access

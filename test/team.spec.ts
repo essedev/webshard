@@ -2,7 +2,7 @@ import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { newId } from '../src/mocks';
 
-const BASE = 'https://mock.esse.dev';
+const BASE = 'https://webshard.esse.dev';
 const OWNER = 'test-token';
 
 type Comment = {

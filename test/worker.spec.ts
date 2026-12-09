@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { getManifest, newId, putManifest } from '../src/mocks';
 import { claimLabel, origins } from '../src/origins';
 
-const BASE = 'https://mock.esse.dev';
+const BASE = 'https://webshard.esse.dev';
 const AUTH = { Authorization: 'Bearer test-token' };
 
 type MockView = {
@@ -329,10 +329,10 @@ describe('origins', () => {
 		expect(own.labelOf('abcdefgh.webshard.example')).toBe('abcdefgh');
 		expect(own.labelOf('webshard.example')).toBeNull();
 
-		const shared = of('https://mock.esse.dev', 'https://{label}-webshard.esse.dev');
+		const shared = of('https://webshard.esse.dev', 'https://{label}-webshard.esse.dev');
 		expect(shared.content('abcdefgh')).toBe('https://abcdefgh-webshard.esse.dev');
 		expect(shared.labelOf('abcdefgh-webshard.esse.dev')).toBe('abcdefgh');
-		for (const host of ['mock.esse.dev', 'status.esse.dev', 'x.abcdefgh-webshard.esse.dev']) {
+		for (const host of ['webshard.esse.dev', 'status.esse.dev', 'x.abcdefgh-webshard.esse.dev']) {
 			expect(shared.labelOf(host), host).toBeNull();
 		}
 
