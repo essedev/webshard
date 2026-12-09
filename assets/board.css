@@ -1,0 +1,539 @@
+/* The board page: the review page's bar and tokens (review.css), a plane under it, and the
+   overlays of the plane in review.css's chrome layer. Light only, like the review page. */
+@import url('review.css');
+
+html,
+body {
+	background: #eef1f5;
+}
+body {
+	margin: 0;
+	color: #0e1726;
+	font:
+		14px/1.5 'Sora',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Roboto,
+		sans-serif;
+}
+[hidden] {
+	display: none !important;
+}
+
+/* The bar: review.css's, with the board's own controls on the same 32px scale. */
+.chrome.board .bar .where {
+	flex: 0 1 auto;
+	align-items: center;
+}
+.chrome.board .bar .where strong {
+	min-width: 0;
+}
+.chrome.board .chip.kind {
+	flex: none;
+	background: #e8efff;
+	color: var(--accent);
+}
+.chrome.board .composed {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.chrome.board .zoom {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	height: var(--ctl);
+	border: 1px solid var(--line);
+	border-radius: var(--ctl-r);
+	overflow: hidden;
+	background: #fff;
+}
+.chrome.board .bar .zoom button {
+	height: 30px;
+	border: 0;
+	border-radius: 0;
+	padding: 0 10px;
+}
+.chrome.board .zoom .pct {
+	min-width: 48px;
+	text-align: center;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.chrome.board .bar .play svg {
+	width: 14px;
+	height: 14px;
+}
+.chrome.board.idle .zoom,
+.chrome.board.idle .fit,
+.chrome.board.idle .chip.kind {
+	display: none;
+}
+@media (max-width: 640px) {
+	.chrome.board .composed {
+		display: none;
+	}
+	.chrome.board .bar .play {
+		padding: 0 9px;
+	}
+	.chrome.board .bar .play .label {
+		display: none;
+	}
+}
+@media (max-width: 480px) {
+	.chrome.board .zoom {
+		display: none;
+	}
+}
+
+/* The plane: a viewport that clips, under the bar, and a world moved and scaled as one. */
+.plane {
+	position: fixed;
+	inset: 48px 0 0 0;
+	overflow: hidden;
+	outline: none;
+	background-color: #eef1f5;
+	background-image: radial-gradient(#cfd6e0 1px, transparent 1px);
+	background-size: 24px 24px;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+.plane.panning {
+	cursor: grabbing;
+}
+.world {
+	position: absolute;
+	left: 0;
+	top: 0;
+	transform-origin: 0 0;
+}
+.layer {
+	position: absolute;
+	left: 0;
+	top: 0;
+}
+
+/* Sections, with their label above. Labels keep a readable size at any zoom: they scale
+   against the world (--inv, capped in board.js). */
+.sec {
+	position: absolute;
+	border-radius: 24px;
+	background: rgb(255 255 255 / 0.55);
+	box-shadow: inset 0 0 0 1px #dfe4ec;
+}
+.sec h2 {
+	position: absolute;
+	left: 24px;
+	bottom: calc(100% + 14px);
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	max-width: calc((100% - 48px) / var(--inv, 1));
+	margin: 0;
+	transform: scale(var(--inv, 1));
+	transform-origin: 0 100%;
+	color: #3b4658;
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 30px;
+	white-space: nowrap;
+}
+.sec h2 span,
+.sec h2 small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.sec h2 small {
+	flex: 0 1 auto;
+	color: #5a6577;
+	font-size: 15px;
+	font-weight: 500;
+}
+
+/* Frames. The head sits above the body, scaled like the labels and never wider than the frame. */
+.frm {
+	position: absolute;
+}
+.fhead {
+	/* A narrow head drops its details before the title: a phone frame seen from far away. */
+	container-type: inline-size;
+	position: absolute;
+	left: 0;
+	bottom: 100%;
+	box-sizing: border-box;
+	width: calc(100% / var(--inv, 1));
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-bottom: 10px;
+	transform: scale(var(--inv, 1));
+	transform-origin: 0 100%;
+	font-size: 16px;
+	line-height: 26px;
+	white-space: nowrap;
+}
+.fhead .ftitle {
+	flex: 0 1 auto;
+	min-width: 32px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+}
+.fhead .fmeta,
+.fhead .pv {
+	flex: none;
+	color: #5a6577;
+	font-size: 14px;
+}
+.fhead .pv {
+	color: #8a94a6;
+}
+.plane:not(.preview) .fhead .pv,
+.frm.using .fhead .pv {
+	display: none;
+}
+.fhead .chip {
+	flex: none;
+	height: 24px;
+	padding: 0 9px;
+	border-radius: 8px;
+	font-size: 13px;
+}
+@container (max-width: 420px) {
+	.fhead .fmeta,
+	.fhead .pv {
+		display: none;
+	}
+}
+@container (max-width: 240px) {
+	.fhead .open span,
+	.fhead .chip {
+		display: none;
+	}
+}
+.fhead .step {
+	flex: none;
+	width: 26px;
+	height: 26px;
+	border-radius: 8px 8px 8px 0;
+	background: #0e1726;
+	color: #fff;
+	font-size: 13px;
+	font-weight: 600;
+	text-align: center;
+}
+.fhead .step.on {
+	background: #2f6bff;
+	box-shadow: 0 0 0 4px rgb(47 107 255 / 0.25);
+}
+.fhead .open {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+	padding: 0 8px;
+	border-radius: 8px;
+	color: #2f6bff;
+	font-size: 14px;
+	font-weight: 600;
+	text-decoration: none;
+	cursor: pointer;
+}
+.fhead .open:hover {
+	background: #e8efff;
+}
+.fhead .open svg {
+	width: 14px;
+	height: 14px;
+}
+.fbody {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	border-radius: 6px;
+	overflow: hidden;
+	background: #fff;
+	box-shadow:
+		0 0 0 1px rgb(14 23 38 / 0.1),
+		0 12px 32px rgb(14 23 38 / 0.1);
+}
+.frm.off .fbody {
+	background: #f3f5f8;
+}
+.frm.using .fbody {
+	box-shadow:
+		0 0 0 calc(3px * var(--unz, 1)) #2f6bff,
+		0 12px 32px rgb(14 23 38 / 0.18);
+}
+.fbody iframe {
+	position: absolute;
+	z-index: 1;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+	/* Transparent until the page paints, so the placeholder's title shows while it loads. */
+	background: transparent;
+	pointer-events: none;
+}
+.frm.using iframe {
+	pointer-events: auto;
+}
+/* What a frame says while its page is not loaded, or when it has none to show. */
+.ph {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: calc(6px * var(--inv, 1));
+	padding: 24px;
+	box-sizing: border-box;
+	color: #3b4658;
+	text-align: center;
+}
+.ph strong {
+	max-width: 100%;
+	overflow: hidden;
+	font-size: calc(18px * var(--inv, 1));
+	font-weight: 600;
+	line-height: 1.3;
+	text-overflow: ellipsis;
+}
+.ph p {
+	margin: 0;
+	color: #5a6577;
+	font-size: calc(14px * var(--inv, 1));
+	line-height: 1.4;
+}
+/* The shield takes the clicks on a frame not in use; the label says what a click will do. */
+.shield {
+	position: absolute;
+	z-index: 2;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+}
+.frm.using .shield {
+	display: none;
+}
+.shield:hover {
+	background: rgb(47 107 255 / 0.04);
+	box-shadow: inset 0 0 0 calc(2px * var(--unz, 1)) rgb(47 107 255 / 0.5);
+}
+.shield:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 calc(3px * var(--unz, 1)) #2f6bff;
+}
+.shield::after {
+	content: attr(data-use);
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%) scale(var(--unz, 1));
+	padding: 8px 14px;
+	border-radius: 10px;
+	background: #0e1726;
+	color: #fff;
+	font:
+		600 14px/20px 'Sora',
+		system-ui,
+		sans-serif;
+	white-space: nowrap;
+	opacity: 0;
+	transition: opacity 0.15s;
+	pointer-events: none;
+}
+.preview .shield::after {
+	content: attr(data-near);
+}
+.shield:hover::after,
+.shield:focus-visible::after {
+	opacity: 1;
+}
+.plane.panning .shield::after {
+	opacity: 0;
+}
+@media (hover: none) {
+	.shield::after {
+		display: none;
+	}
+}
+
+/* Arrows between frames: links solid, proposals of a version dashed and blue. */
+.arrows {
+	position: absolute;
+	left: 0;
+	top: 0;
+	overflow: visible;
+	pointer-events: none;
+}
+.arrows .line {
+	fill: none;
+	stroke-width: calc(3px * var(--inv, 1));
+	stroke-linecap: round;
+}
+.arrows .line.link {
+	stroke: #8a94a6;
+}
+.arrows .line.fork {
+	stroke: #2f6bff;
+	stroke-dasharray: calc(10px * var(--inv, 1)) calc(8px * var(--inv, 1));
+}
+.arrows .tip.link {
+	fill: #8a94a6;
+}
+.arrows .tip.fork {
+	fill: #2f6bff;
+}
+
+/* Notes, next to the frame they are about. */
+.sticky {
+	position: absolute;
+	box-sizing: border-box;
+	padding: 16px 18px;
+	border-radius: 4px;
+	background: #fff3b8;
+	box-shadow: 0 6px 18px rgb(14 23 38 / 0.12);
+	color: #3d3410;
+	font-size: 18px;
+	line-height: 1.45;
+}
+.sticky b {
+	display: block;
+	margin-bottom: 6px;
+	color: #7a6a1f;
+	font-size: 14px;
+	font-weight: 600;
+}
+.sticky p {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* The line under the bar while a frame is in use. */
+.inuse {
+	position: fixed;
+	left: 50%;
+	top: 56px;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	max-width: calc(100vw - 24px);
+	box-sizing: border-box;
+	padding: 4px 4px 4px 14px;
+	border-radius: calc(var(--ctl-r) + 4px);
+	background: var(--ink);
+	color: #e6ebf3;
+	box-shadow: 0 8px 24px rgb(14 23 38 / 0.2);
+	white-space: nowrap;
+}
+.inuse .txt {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.inuse b {
+	color: #fff;
+}
+.inuse .btn {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: #fff;
+}
+.inuse .btn:hover {
+	background: var(--accent-hover);
+}
+
+/* The minimap, in the bottom right corner. */
+.minimap {
+	position: fixed;
+	right: 16px;
+	bottom: 16px;
+	width: 200px;
+	height: 132px;
+	overflow: hidden;
+	border-radius: 12px;
+	background: #fff;
+	box-shadow: var(--shadow);
+	cursor: pointer;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+}
+.minimap i {
+	position: absolute;
+	border-radius: 2px;
+	background: #cfd6e0;
+}
+.minimap i.sec {
+	background: #f3f5f8;
+	box-shadow: inset 0 0 0 1px var(--line);
+}
+.minimap i.fr.off {
+	background: #e4e8ee;
+}
+.mapview {
+	position: absolute;
+	box-sizing: border-box;
+	border: 2px solid var(--accent);
+	border-radius: 3px;
+	background: rgb(47 107 255 / 0.06);
+	pointer-events: none;
+}
+.chrome.using .minimap {
+	display: none;
+}
+@media (max-width: 640px) {
+	.minimap {
+		right: 12px;
+		bottom: 12px;
+		width: 120px;
+		height: 80px;
+	}
+}
+
+/* Loading, empty and error, in the middle of the plane. */
+.message {
+	position: fixed;
+	left: 50%;
+	top: calc(50% + 24px);
+	transform: translate(-50%, -50%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	width: min(380px, calc(100vw - 32px));
+	box-sizing: border-box;
+	padding: 20px;
+	border-radius: var(--box-r);
+	background: #fff;
+	box-shadow: var(--shadow);
+	text-align: center;
+}
+.message strong {
+	font-size: 15px;
+	font-weight: 600;
+}
+.message p {
+	color: var(--muted);
+}
+.message .btn {
+	margin-top: 4px;
+}

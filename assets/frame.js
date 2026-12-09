@@ -25,12 +25,42 @@
 	/** @param {string} type @param {Record<string, unknown>} [data] */
 	const send = (type, data = {}) => window.parent.postMessage({ webshard: 1, type, ...data }, app);
 
-	send('ready', {
-		version,
-		proposal,
-		page,
-		path: location.pathname + location.search,
-		title: document.title,
+	const announce = () =>
+		send('ready', {
+			version,
+			proposal,
+			page,
+			path: location.pathname + location.search,
+			title: document.title,
+		});
+	announce();
+	// The review page's script can arrive after this page, when many load at once (a board): it
+	// asks, and the page announces itself again.
+	addEventListener('message', (e) => {
+		if (e.source === window.parent && e.origin === app && e.data?.webshard === 1) {
+			if (e.data.type === 'hello') announce();
+		}
+	});
+
+	// With the focus inside the frame the review page does not see the keyboard: its two keys are
+	// passed on, unless the reviewer is typing into the mock. Esc goes even with comments off: in a
+	// board it is how the reviewer leaves the frame.
+	document.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape') return send('key', { key: 'Escape' });
+		const t = e.target;
+		const typing =
+			t instanceof HTMLElement &&
+			(t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+		if (
+			comments &&
+			!typing &&
+			e.key?.toLowerCase() === 'c' &&
+			!e.metaKey &&
+			!e.ctrlKey &&
+			!e.altKey
+		) {
+			send('key', { key: 'c' });
+		}
 	});
 	if (!comments) return;
 
@@ -311,19 +341,4 @@
 			true,
 		);
 	}
-
-	// With the focus inside the frame the review page does not see the keyboard: its two keys are
-	// passed on, unless the reviewer is typing into the mock.
-	document.addEventListener('keydown', (e) => {
-		const t = e.target;
-		const typing =
-			t instanceof HTMLElement &&
-			(t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-		if (
-			e.key === 'Escape' ||
-			(!typing && e.key?.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey)
-		) {
-			send('key', { key: e.key === 'Escape' ? 'Escape' : 'c' });
-		}
-	});
 })();

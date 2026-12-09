@@ -374,6 +374,16 @@ body {
 		display: none;
 	}
 }
+/* Inside a board the page is one frame among many: the board's bar carries the mark, and a
+   narrow frame gives up the page's name before any control. */
+.embedded .bar .mark {
+	display: none;
+}
+@media (max-width: 720px) {
+	.embedded .bar .where {
+		display: none;
+	}
+}
 
 /* The controls of the boxes, on the bar's scale. */
 .btn {

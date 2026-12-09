@@ -56,6 +56,25 @@
 
 	const T = /^it\b/i.test(navigator.language) ? IT() : EN();
 
+	// Inside a board (`?embed=1`) this page is one frame of the plane: a compact bar, no first-visit
+	// note, Esc with nothing open hands the frame back to the board, and every address the page
+	// opens keeps `embed=1`, so the frame stays embedded wherever the reviewer goes.
+	const embedded = new URLSearchParams(location.search).get('embed') === '1';
+	if (embedded) document.documentElement.classList.add('embedded');
+	/** An address on this origin, kept embedded inside a board. @param {string} href */
+	const keep = (href) => {
+		if (!embedded) return href;
+		const u = new URL(href, location.href);
+		u.searchParams.set('embed', '1');
+		return u.pathname + u.search + u.hash;
+	};
+	/** A message to the board around this page, on the same origin. @param {string} type @param {Record<string, unknown>} [msg] */
+	const tellBoard = (type, msg = {}) => {
+		if (embedded && window.parent !== window) {
+			window.parent.postMessage({ webshard: 1, type, ...msg }, location.origin);
+		}
+	};
+
 	// Identity, strongest first: a member's key (valid on every mock, from a one-time invite that
 	// arrives as `#i=<code>`), a guest's personal link for this mock (`#r=<key>`), or a key the
 	// browser makes. Keys move to storage and leave the address bar, so copying the URL does not
@@ -311,7 +330,7 @@
 				}
 				throw new Error(message);
 			}
-			location.href = `/${mockId}/`;
+			location.href = keep(`/${mockId}/`);
 		} catch (e) {
 			const message = /** @type {Error} */ (e).message;
 			ui.decideError = kind === 'accept' ? T.acceptFailed(message) : T.discardFailed(message);
@@ -546,7 +565,8 @@
 	// An older version says so in the bar, with the way to the latest.
 	/** @param {number} openCount @param {boolean} revoked */
 	function renderBar(openCount, revoked) {
-		const older = shown === null && data.latest > version;
+		// In a board the version button says it already, and a banner would push the frame's layout.
+		const older = !embedded && shown === null && data.latest > version;
 		const versions = [...data.versions].sort((a, b) => b.n - a.n);
 		const offered = proposals();
 		const label = shown === null ? T.versionOf(version, data.latest) : T.proposalN(shown);
@@ -582,7 +602,7 @@
 		return h(
 			'div',
 			{ class: 'bar' },
-			h('span', { class: 'mark', title: 'webshard' }, MARK()),
+			embedded ? null : h('span', { class: 'mark', title: 'webshard' }, MARK()),
 			h(
 				'div',
 				{ class: 'where' },
@@ -638,12 +658,12 @@
 		/** @param {number} n */
 		const go = (n) => {
 			if (shown === null && n === version) return closeVersions();
-			location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
+			location.href = keep(n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`);
 		};
 		/** @param {Proposal} p */
 		const goProposal = (p) => {
 			if (p.n === shown) return closeVersions();
-			location.href = proposalHref(p, page);
+			location.href = keep(proposalHref(p, page));
 		};
 		/** @param {Proposal} p */
 		const proposalItem = (p) =>
@@ -752,7 +772,7 @@
 						h('span', {}, T.proposalGone),
 					),
 				),
-				h('a', { class: 'btn', href: `/${mockId}/` }, T.goLatest),
+				h('a', { class: 'btn', href: keep(`/${mockId}/`) }, T.goLatest),
 			);
 		}
 		const conflict = p.state === 'conflict';
@@ -999,6 +1019,7 @@
 	/** @param {boolean} revoked */
 	function showHint(revoked) {
 		return (
+			!embedded &&
 			!revoked &&
 			shown === null &&
 			!ui.placing &&
@@ -1080,7 +1101,7 @@
 						class: `item${c.resolvedAt ? ' done' : ''}${c.id === active ? ' on' : ''}`,
 						onclick: () => {
 							if (local || sameDoc) openComment(c.id);
-							else location.href = href;
+							else location.href = keep(href);
 						},
 					},
 					tag(numbers.get(c.id), c),
@@ -1941,7 +1962,7 @@
 						? h('span', { class: 'chip prop' }, T.onScreen)
 						: h(
 								'a',
-								{ class: 'btn', href: `${proposalHref(p, root.page)}#c=${root.id}` },
+								{ class: 'btn', href: keep(`${proposalHref(p, root.page)}#c=${root.id}`) },
 								T.openProposal,
 							),
 				),
@@ -2060,6 +2081,7 @@
 			render();
 			return;
 		}
+		if (embedded && !ui.placing && !p) return tellBoard('leave');
 		closeAll();
 	}
 
@@ -2092,14 +2114,17 @@
 				if (pageTitle) document.title = pageTitle;
 				// The address bar follows the frame, so a reload or a shared link opens the same page.
 				if (typeof m.path === 'string' && m.path.startsWith(`/${mockId}/`)) {
-					history.replaceState(history.state, '', m.path);
+					history.replaceState(history.state, '', keep(m.path));
 					framePath = m.path;
+					// The board follows a link to a page it shows in another frame.
+					tellBoard('page', { path: m.path });
 				}
 				sent = '';
 				placed = new Set();
 				if (ui.popover?.kind === 'draft') ui.popover = null;
 				if (ui.placing) tell('placing', { on: true });
-				if (!ready) {
+				// Without comments the routes answer 404: nothing to read, no room to join.
+				if (!ready && commentsOn) {
 					ready = true;
 					listen();
 					refresh().then(() => {
@@ -2141,8 +2166,17 @@
 		}
 	});
 	let ready = false;
+	// The frame announces itself once, on load; when it loaded before this script ran, the
+	// announcement was lost, and it is asked again. A frame still on its blank first document is
+	// readable from here, and will announce itself when the mock arrives.
+	try {
+		void iframe.contentWindow?.location.href;
+	} catch {
+		tell('hello');
+	}
 
 	document.addEventListener('keydown', (e) => {
+		if (embedded && e.key === 'Escape') return escape();
 		if (!commentsOn) return;
 		const inField =
 			e.target instanceof HTMLElement &&
