@@ -130,6 +130,8 @@
 		focus: '',
 		// A member's next comment is for the team only.
 		teamOnly: false,
+		// The field a submit found wrong, marked until the reviewer types in it.
+		invalid: '',
 	};
 
 	// API.
@@ -287,8 +289,9 @@
 				h(
 					'div',
 					{ class: 'toast', role: 'alert' },
-					ui.error,
-					h('button', { class: 'link', onclick: () => ((ui.error = ''), render()) }, T.close),
+					icon('alert'),
+					h('span', {}, ui.error),
+					iconButton('close', T.close, () => ((ui.error = ''), render())),
 				),
 			);
 		}
@@ -307,6 +310,8 @@
 				: null;
 		ui.focus = '';
 		chrome.replaceChildren(...parts);
+		for (const t of chrome.querySelectorAll('textarea')) fit(t);
+		pointHint();
 		const field = focusKey
 			? /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
 					chrome.querySelector(`[data-field="${CSS.escape(focusKey)}"]`)
@@ -404,48 +409,40 @@
 			h('p', {}, T.hintBody),
 			h(
 				'div',
-				{ class: 'hint-row' },
-				h('span', { class: 'kbd' }, T.hintKeys),
-				h('button', { class: 'ghost', onclick: () => (save(HINTED_KEY, '1'), render()) }, T.gotIt),
+				{ class: 'row' },
+				h(
+					'span',
+					{ class: 'keys grow' },
+					h('kbd', {}, 'C'),
+					` ${T.hintStart} · `,
+					h('kbd', {}, 'Esc'),
+					` ${T.hintStop}`,
+				),
+				h('button', { class: 'btn', onclick: () => (save(HINTED_KEY, '1'), render()) }, T.gotIt),
 			),
 		);
 	}
 
+	// The note's arrow points at the middle of the Comment button, wherever the bar puts it.
+	function pointHint() {
+		const hint = /** @type {HTMLElement | null} */ (chrome.querySelector('.hint'));
+		const button = chrome.querySelector('.bar .primary');
+		if (!hint || !button) return;
+		const b = button.getBoundingClientRect();
+		const right = hint.getBoundingClientRect().right;
+		hint.style.setProperty('--arrow', `${right - (b.left + b.width / 2)}px`);
+	}
+
+	// The list: open or resolved threads, this page first, with who is commenting at the bottom.
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
 	function renderPanel(numbers, revoked) {
-		const here = visible().filter((c) => c.page === page);
-		const elsewhere = visible().filter((c) => c.page !== page);
-		const me = data.me;
-		const name = load(NAME_KEY);
-		const identity = revoked
-			? h('p', { class: 'muted' }, T.revoked)
-			: me && 'name' in me
-				? h(
-						'p',
-						{ class: 'muted' },
-						T.as,
-						' ',
-						h('strong', {}, me.name),
-						' ',
-						h('span', { class: 'badge' }, T.verified),
-					)
-				: h(
-						'p',
-						{ class: 'muted' },
-						name ? [T.as, ' ', name, ' '].join('') : T.noName + ' ',
-						h(
-							'button',
-							{
-								class: 'link',
-								onclick: () => {
-									const next = prompt(T.yourName, name ?? '');
-									if (next && next.trim()) save(NAME_KEY, next.trim().slice(0, 60));
-									render();
-								},
-							},
-							name ? T.changeName : T.setName,
-						),
-					);
+		const roots = data.comments.filter((c) => !c.parentId);
+		const open = roots.filter((c) => c.resolvedAt === null);
+		const resolved = roots.filter((c) => c.resolvedAt !== null);
+		const shown = ui.showResolved ? resolved : open;
+		const here = shown.filter((c) => c.page === page);
+		const elsewhere = shown.filter((c) => c.page !== page);
+		const active = ui.popover?.kind === 'thread' ? ui.popover.id : '';
 
 		/** @param {Comment} c */
 		const item = (c) => {
@@ -453,70 +450,118 @@
 			const local = c.page === page && placed.has(c.id);
 			const sameDoc = c.page === page && c.version === version;
 			const href = `/${mockId}/@${c.version}/${c.page}#c=${c.id}`;
+			const meta = [
+				c.page === page ? `v${c.version}` : c.page,
+				replies.length > 0 ? T.replies(replies.length) : '',
+				!local && c.page === page ? T.notFound : '',
+			]
+				.filter(Boolean)
+				.join(' · ');
 			return h(
 				'li',
-				{ class: c.resolvedAt ? 'done' : '' },
+				{},
 				h(
 					'button',
 					{
-						class: 'item',
+						class: `item${c.resolvedAt ? ' done' : ''}${c.id === active ? ' on' : ''}`,
 						onclick: () => {
 							if (local || sameDoc) openComment(c.id);
 							else location.href = href;
 						},
 					},
-					h('span', { class: 'num' }, String(numbers.get(c.id))),
+					tag(numbers.get(c.id), c),
 					h(
 						'span',
-						{ class: 'meta' },
-						c.deleted ? h('em', { class: 'muted' }, T.deleted) : h('strong', {}, c.author.name),
-						c.author.verified ? h('span', { class: 'badge' }, T.verified) : null,
-						h('span', { class: 'muted' }, ` v${c.version}`),
-						c.page !== page ? h('span', { class: 'muted' }, ` · ${c.page}`) : null,
-						c.resolvedAt ? h('span', { class: 'muted' }, ` · ${T.resolved}`) : null,
-						c.teamOnly ? h('span', { class: 'badge team' }, T.team) : null,
-						!local && c.page === page ? h('span', { class: 'muted' }, ` · ${T.notFound}`) : null,
-						replies.length > 0
-							? h('span', { class: 'muted' }, ` · ${T.replies(replies.length)}`)
-							: null,
+						{ class: 'line' },
+						c.deleted ? h('em', { class: 'gone' }, T.deleted) : h('b', {}, c.author.name),
+						!c.deleted && c.author.verified ? verifiedMark() : null,
+						h('span', { class: 'meta' }, meta),
+						c.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 					),
 					h('span', { class: 'body' }, c.deleted ? (replies[0]?.body ?? '') : c.body),
 				),
 			);
 		};
 
+		const me = data.me;
+		const name = load(NAME_KEY);
+		const changeName = () => {
+			const next = prompt(T.yourName, name ?? '');
+			if (next && next.trim()) save(NAME_KEY, next.trim().slice(0, 60));
+			render();
+		};
+		const footer = revoked
+			? h('footer', { class: 'note' }, icon('lock'), h('span', {}, T.revoked))
+			: me && 'name' in me
+				? h(
+						'footer',
+						{},
+						h('span', {}, T.as, ' ', h('b', {}, me.name)),
+						verifiedMark(),
+						h('span', { class: 'grow' }),
+					)
+				: name
+					? h(
+							'footer',
+							{},
+							h('span', { class: 'grow' }, T.as, ' ', h('b', {}, name)),
+							h('button', { class: 'btn quiet', onclick: changeName }, T.changeName),
+						)
+					: h(
+							'footer',
+							{},
+							h('span', { class: 'grow' }, T.noName),
+							h('button', { class: 'btn', onclick: changeName }, T.setName),
+						);
+
+		/** @param {boolean} on @param {string} label @param {number} n */
+		const filter = (on, label, n) =>
+			h(
+				'button',
+				{
+					'aria-pressed': String(ui.showResolved === on),
+					onclick: () => ((ui.showResolved = on), render()),
+				},
+				label,
+				h('em', {}, String(n)),
+			);
+
+		const empty =
+			shown.length === 0
+				? ui.showResolved
+					? h('div', { class: 'empty' }, h('p', {}, T.noResolved))
+					: h(
+							'div',
+							{ class: 'empty' },
+							h('p', {}, T.empty),
+							h('p', { class: 'keys' }, T.press, ' ', h('kbd', {}, 'C'), ' ', T.emptyHow),
+						)
+				: null;
+
 		return h(
 			'aside',
-			{ class: 'panel' },
+			{ class: 'panel', 'aria-label': T.list },
 			h(
 				'header',
 				{},
-				h('strong', {}, T.title),
-				h('button', { class: 'link', onclick: () => ((ui.panel = false), render()) }, T.close),
-			),
-			identity,
-			here.length === 0 && elsewhere.length === 0 ? h('p', { class: 'muted' }, T.empty) : null,
-			here.length > 0 ? h('ol', {}, ...here.map(item)) : null,
-			elsewhere.length > 0 ? h('h3', {}, T.otherPages) : null,
-			elsewhere.length > 0 ? h('ol', {}, ...elsewhere.map(item)) : null,
-			h(
-				'footer',
-				{},
+				h('strong', { class: 'grow' }, T.threads),
 				h(
-					'label',
-					{},
-					h('input', {
-						type: 'checkbox',
-						checked: ui.showResolved,
-						onchange: (/** @type {Event} */ e) => {
-							ui.showResolved = /** @type {HTMLInputElement} */ (e.target).checked;
-							render();
-						},
-					}),
-					' ',
-					T.showResolved,
+					'span',
+					{ class: 'seg' },
+					filter(false, T.open, open.length),
+					filter(true, T.resolvedTab, resolved.length),
 				),
+				iconButton('close', T.close, () => ((ui.panel = false), render())),
 			),
+			h(
+				'div',
+				{ class: 'list' },
+				empty,
+				here.length > 0 ? h('ol', {}, ...here.map(item)) : null,
+				elsewhere.length > 0 ? h('h3', {}, T.otherPages) : null,
+				elsewhere.length > 0 ? h('ol', {}, ...elsewhere.map(item)) : null,
+			),
+			footer,
 		);
 	}
 
@@ -530,7 +575,15 @@
 	function bind(key, el, submit) {
 		el.dataset.field = key;
 		if (key in ui.fields) el.value = ui.fields[key];
-		el.addEventListener('input', () => (ui.fields[key] = el.value));
+		el.addEventListener('input', () => {
+			ui.fields[key] = el.value;
+			if (el instanceof HTMLTextAreaElement) fit(el);
+			// Typing in a field marked wrong takes the mark away.
+			if (ui.invalid === key) {
+				ui.invalid = '';
+				render();
+			}
+		});
 		if (submit) {
 			el.addEventListener('keydown', (e) => {
 				const k = /** @type {KeyboardEvent} */ (e);
@@ -550,9 +603,86 @@
 
 	const onTeam = () => Boolean(data.me && 'team' in data.me && data.me.team);
 
+	/** A date as a byline shows it: day and time, the year only when it is not this one. @param {string} iso */
+	const when = (iso) => {
+		const d = new Date(iso);
+		return d.toLocaleString(undefined, {
+			day: 'numeric',
+			month: 'short',
+			...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+			hour: '2-digit',
+			minute: '2-digit',
+		});
+	};
 	/** @param {string} iso */
-	const when = (iso) =>
-		new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+	const fullDate = (iso) =>
+		new Date(iso).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+
+	// The shortcut that sends a field, with the modifier of this platform.
+	const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+	/** @param {string} what */
+	const keysHint = (what) =>
+		h('span', { class: 'keys' }, h('kbd', {}, MOD), ' ', h('kbd', {}, '↵'), ` ${what}`);
+
+	/** The number of a thread, in the state its pin shows. @param {number | undefined} n @param {Comment} c */
+	const tag = (n, c) =>
+		h(
+			'span',
+			{ class: `tag${c.resolvedAt ? ' done' : ''}${c.version !== version ? ' other' : ''}` },
+			String(n ?? ''),
+		);
+
+	const verifiedMark = () =>
+		h('span', { class: 'verified', title: T.verified, 'aria-label': T.verified }, icon('verified'));
+
+	/** @param {Parameters<typeof icon>[0]} name @param {string} label @param {() => void} onclick */
+	const iconButton = (name, label, onclick) =>
+		h(
+			'button',
+			{ class: 'btn quiet icon', title: label, 'aria-label': label, onclick },
+			icon(name),
+		);
+
+	// The name field of a guest who has none yet: what it is for, or what is wrong with it.
+	const nameField = () => {
+		const invalid = ui.invalid === 'name';
+		return [
+			bind(
+				'name',
+				/** @type {HTMLInputElement} */ (
+					h('input', {
+						class: `field${invalid ? ' invalid' : ''}`,
+						placeholder: T.yourName,
+						maxLength: 60,
+						'aria-invalid': invalid ? 'true' : undefined,
+						'aria-describedby': 'webshard-name-note',
+					})
+				),
+			),
+			invalid
+				? h('p', { class: 'err', id: 'webshard-name-note' }, icon('alert'), T.nameNeeded)
+				: h('p', { class: 'help', id: 'webshard-name-note' }, T.nameHelp),
+		];
+	};
+
+	// The name a comment goes out under, when it is already known.
+	const signedAs = () => (data.me && 'name' in data.me ? data.me.name : load(NAME_KEY));
+
+	/**
+	 * The name a guest typed, saved for the next comments; false when it is missing and the field
+	 * is now marked.
+	 */
+	const takeName = () => {
+		const name = take('name');
+		if (!name) {
+			ui.invalid = 'name';
+			ui.focus = 'name';
+			return false;
+		}
+		save(NAME_KEY, name.slice(0, 60));
+		clear('name');
+		return true;
+	};
 
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
 	function renderPopover(numbers, revoked) {
@@ -563,15 +693,11 @@
 			const submit = () =>
 				run(async () => {
 					const body = take('draft');
-					if (!body) return;
-					if (needsName) {
-						const name = take('name');
-						if (!name) {
-							ui.focus = 'name';
-							throw new Error(T.nameNeeded);
-						}
-						save(NAME_KEY, name.slice(0, 60));
+					if (!body) {
+						ui.focus = 'draft';
+						return;
 					}
+					if (needsName && !takeName()) return;
 					const c = await request('POST', '', {
 						version,
 						page,
@@ -581,38 +707,38 @@
 						teamOnly: onTeam() && ui.teamOnly ? true : undefined,
 					});
 					upsert(c);
-					clear('draft', 'name');
+					clear('draft');
 					// The reviewer may have moved on while the request was out: only the draft that
 					// was sent turns into its thread.
 					if (ui.popover === p) {
 						ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
 					}
 				});
+			const who = signedAs();
 			return h(
 				'div',
-				{ class: 'popover', 'data-x': p.x, 'data-y': p.y },
-				needsName
-					? bind(
-							'name',
-							/** @type {HTMLInputElement} */ (
-								h('input', { class: 'name', placeholder: T.yourName, maxLength: 60 })
-							),
-						)
-					: null,
+				{ class: 'popover', role: 'dialog', 'aria-label': T.newComment },
+				!needsName && who ? h('p', { class: 'who' }, T.as, ' ', h('b', {}, who)) : null,
+				...(needsName ? nameField() : []),
 				bind(
 					'draft',
 					/** @type {HTMLTextAreaElement} */ (
-						h('textarea', { placeholder: T.placeholder, maxLength: 4000, rows: 3 })
+						h('textarea', {
+							class: 'field tall',
+							placeholder: T.placeholder,
+							maxLength: 4000,
+							rows: 3,
+						})
 					),
 					submit,
 				),
 				h(
 					'div',
-					{ class: 'actions' },
+					{ class: 'row' },
 					onTeam()
 						? h(
 								'label',
-								{ class: 'team-only' },
+								{ class: 'toggle' },
 								h('input', {
 									type: 'checkbox',
 									checked: ui.teamOnly,
@@ -620,16 +746,20 @@
 										ui.teamOnly = /** @type {HTMLInputElement} */ (e.target).checked;
 									},
 								}),
-								' ',
+								h('i', { 'aria-hidden': 'true' }),
 								T.teamOnly,
 							)
-						: null,
+						: keysHint(T.toSend),
+					h('span', { class: 'grow' }),
 					h(
 						'button',
-						{ class: 'link', onclick: () => (clear('draft'), (ui.popover = null), render()) },
+						{
+							class: 'btn',
+							onclick: () => (clear('draft'), (ui.invalid = ''), (ui.popover = null), render()),
+						},
 						T.cancel,
 					),
-					h('button', { class: 'primary', onclick: submit }, T.send),
+					h('button', { class: 'btn primary', onclick: submit }, T.send),
 				),
 			);
 		}
@@ -640,106 +770,97 @@
 
 		/** @param {Comment} m */
 		const message = (m) => {
-			if (m.deleted)
-				return h('div', { class: 'message' }, h('p', { class: 'muted gone' }, T.deleted));
-			/** @type {HTMLElement} */
-			let content;
-			if (p.editing === m.id) {
-				const key = `edit:${m.id}`;
+			if (m.deleted) return h('li', { class: 'msg' }, h('p', { class: 'gone' }, T.deleted));
+			const editing = p.editing === m.id;
+			const confirming = p.confirming === m.id;
+			const key = `edit:${m.id}`;
+			const startEdit = () => {
+				ui.fields[key] = m.body;
+				p.editing = m.id;
+				p.confirming = null;
+				ui.focus = key;
+				render();
+			};
+			const byline = h(
+				'div',
+				{ class: 'by' },
+				h('b', {}, m.author.name),
+				m.author.verified ? verifiedMark() : null,
+				h('span', { class: 'meta', title: fullDate(m.createdAt) }, when(m.createdAt)),
+				m.mine && !revoked && !editing && !confirming
+					? h(
+							'span',
+							{ class: 'acts' },
+							iconButton('edit', T.edit, startEdit),
+							iconButton('trash', T.delete, () => ((p.confirming = m.id), render())),
+						)
+					: null,
+			);
+
+			if (editing) {
 				const saveEdit = () =>
 					run(async () => {
 						upsert(await request('PATCH', `/${m.id}`, { body: take(key) }));
 						clear(key);
 						p.editing = null;
 					});
-				content = h(
-					'div',
-					{},
+				return h(
+					'li',
+					{ class: 'msg' },
+					byline,
 					bind(
 						key,
-						/** @type {HTMLTextAreaElement} */ (h('textarea', { maxLength: 4000, rows: 3 })),
+						/** @type {HTMLTextAreaElement} */ (
+							h('textarea', { class: 'field tall', maxLength: 4000, rows: 3 })
+						),
 						saveEdit,
 					),
 					h(
 						'div',
-						{ class: 'actions' },
+						{ class: 'row' },
+						h('span', { class: 'grow' }, keysHint(T.toSave)),
 						h(
 							'button',
-							{ class: 'link', onclick: () => (clear(key), (p.editing = null), render()) },
+							{ class: 'btn', onclick: () => (clear(key), (p.editing = null), render()) },
 							T.cancel,
 						),
-						h('button', { class: 'primary', onclick: saveEdit }, T.save),
+						h('button', { class: 'btn primary', onclick: saveEdit }, T.save),
 					),
-				);
-			} else if (p.confirming === m.id) {
-				content = h(
-					'div',
-					{ class: 'actions' },
-					h('span', { class: 'confirm' }, T.confirmDelete),
-					h(
-						'button',
-						{ class: 'link', onclick: () => ((p.confirming = null), render()) },
-						T.cancel,
-					),
-					h(
-						'button',
-						{
-							class: 'danger',
-							onclick: () =>
-								run(async () => {
-									await request('DELETE', `/${m.id}`);
-									p.confirming = null;
-									data = await request('GET', '');
-									if (ui.popover === p && !data.comments.some((x) => x.id === root.id)) {
-										ui.popover = null;
-									}
-								}),
-						},
-						T.delete,
-					),
-				);
-			} else {
-				content = h(
-					'div',
-					{},
-					h('p', { class: 'text' }, m.body),
-					m.mine
-						? h(
-								'div',
-								{ class: 'actions' },
-								h(
-									'button',
-									{
-										class: 'link',
-										onclick: () => {
-											ui.fields[`edit:${m.id}`] = m.body;
-											p.editing = m.id;
-											ui.focus = `edit:${m.id}`;
-											render();
-										},
-									},
-									T.edit,
-								),
-								h(
-									'button',
-									{ class: 'link', onclick: () => ((p.confirming = m.id), render()) },
-									T.delete,
-								),
-							)
-						: null,
 				);
 			}
 			return h(
-				'div',
-				{ class: 'message' },
-				h(
-					'div',
-					{ class: 'byline' },
-					h('strong', {}, m.author.name),
-					m.author.verified ? h('span', { class: 'badge' }, T.verified) : null,
-					h('span', { class: 'muted' }, when(m.createdAt)),
-				),
-				content,
+				'li',
+				{ class: 'msg' },
+				byline,
+				h('p', { class: 'text' }, m.body),
+				confirming
+					? h(
+							'div',
+							{ class: 'confirm', role: 'alert' },
+							h('p', {}, T.confirmDelete),
+							h(
+								'button',
+								{ class: 'btn', onclick: () => ((p.confirming = null), render()) },
+								T.cancel,
+							),
+							h(
+								'button',
+								{
+									class: 'btn danger',
+									onclick: () =>
+										run(async () => {
+											await request('DELETE', `/${m.id}`);
+											p.confirming = null;
+											data = await request('GET', '');
+											if (ui.popover === p && !data.comments.some((x) => x.id === root.id)) {
+												ui.popover = null;
+											}
+										}),
+								},
+								T.delete,
+							),
+						)
+					: null,
 			);
 		};
 
@@ -748,16 +869,11 @@
 		const sendReply = () =>
 			run(async () => {
 				const body = take(replyKey);
-				if (!body) return;
-				if (replyNeedsName) {
-					const name = take('name');
-					if (!name) {
-						ui.focus = 'name';
-						throw new Error(T.nameNeeded);
-					}
-					save(NAME_KEY, name.slice(0, 60));
-					clear('name');
+				if (!body) {
+					ui.focus = replyKey;
+					return;
 				}
+				if (replyNeedsName && !takeName()) return;
 				upsert(
 					await request('POST', '', { parent: root.id, body, name: load(NAME_KEY) ?? undefined }),
 				);
@@ -765,27 +881,33 @@
 				ui.focus = replyKey;
 			});
 
+		const resolution = root.resolution;
+		const close = () => ((ui.popover = null), (ui.invalid = ''), render());
 		return h(
 			'div',
-			{ class: 'popover', 'data-for': placed.has(root.id) ? root.id : '' },
+			{
+				class: 'popover',
+				role: 'dialog',
+				'aria-label': T.thread(numbers.get(root.id) ?? 0),
+				'data-for': placed.has(root.id) ? root.id : '',
+			},
 			h(
-				'header',
-				{},
-				h('span', { class: 'num' }, String(numbers.get(root.id))),
+				'div',
+				{ class: 'head' },
+				tag(numbers.get(root.id), root),
+				root.resolvedAt ? h('span', { class: 'chip done' }, T.resolvedChip) : null,
+				root.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 				h(
 					'span',
-					{ class: 'muted grow' },
+					{ class: 'meta grow' },
 					root.version !== version ? T.writtenOn(root.version) : '',
-					root.resolvedAt ? `${root.version !== version ? ' · ' : ''}${T.resolved}` : '',
-					root.teamOnly ? ' ' : '',
-					root.teamOnly ? h('span', { class: 'badge team' }, T.team) : null,
 				),
 				revoked
 					? null
 					: h(
 							'button',
 							{
-								class: 'link',
+								class: 'btn',
 								onclick: () =>
 									run(async () => {
 										upsert(
@@ -796,44 +918,45 @@
 										);
 									}),
 							},
+							root.resolvedAt ? null : icon('check'),
 							root.resolvedAt ? T.reopen : T.resolve,
 						),
-				h(
-					'button',
-					{
-						class: 'link close',
-						'aria-label': T.close,
-						onclick: () => ((ui.popover = null), render()),
-					},
-					'×',
-				),
+				iconButton('close', T.close, close),
 			),
-			root.resolution && (root.resolution.version || root.resolution.by)
-				? h('p', { class: 'resolution' }, T.resolvedHow(root.resolution))
-				: null,
-			h('div', { class: 'thread' }, ...messages.map(message)),
-			!revoked && replyNeedsName && !p.editing
-				? bind(
-						'name',
-						/** @type {HTMLInputElement} */ (
-							h('input', { class: 'name', placeholder: T.yourName, maxLength: 60 })
-						),
+			resolution && (resolution.version || resolution.by)
+				? h(
+						'div',
+						{ class: 'resolved' },
+						icon('check'),
+						h('b', {}, T.resolvedHow(resolution)),
+						resolution.note ? h('p', {}, resolution.note) : null,
 					)
 				: null,
-			revoked || p.editing
-				? null
-				: h(
-						'div',
-						{ class: 'reply' },
-						bind(
-							replyKey,
-							/** @type {HTMLTextAreaElement} */ (
-								h('textarea', { placeholder: T.reply, maxLength: 4000, rows: 1 })
+			h('ol', { class: 'msgs' }, ...messages.map(message)),
+			...(revoked
+				? [h('p', { class: 'note' }, icon('lock'), h('span', {}, T.revokedReply))]
+				: p.editing
+					? []
+					: [
+							...(replyNeedsName ? nameField() : []),
+							h(
+								'div',
+								{ class: 'reply' },
+								bind(
+									replyKey,
+									/** @type {HTMLTextAreaElement} */ (
+										h('textarea', {
+											class: 'field',
+											placeholder: T.reply,
+											maxLength: 4000,
+											rows: 1,
+										})
+									),
+									sendReply,
+								),
+								h('button', { class: 'btn primary', onclick: sendReply }, T.send),
 							),
-							sendReply,
-						),
-						h('button', { class: 'primary', onclick: sendReply }, T.send),
-					),
+						]),
 		);
 	}
 
@@ -851,7 +974,11 @@
 		}
 		const w = pop.offsetWidth;
 		const hgt = pop.offsetHeight;
-		pop.style.left = `${Math.max(8, Math.min(x + 16, innerWidth - w - 8))}px`;
+		// With the list open, the box stays left of it, unless the list leaves no room beside it.
+		const panel = chrome.querySelector('.panel');
+		const panelLeft = panel ? panel.getBoundingClientRect().left : innerWidth;
+		const right = panelLeft - w - 16 >= 0 ? panelLeft : innerWidth;
+		pop.style.left = `${Math.max(8, Math.min(x + 16, right - w - 8))}px`;
 		// Never over the bar: the top of the room is the top of the frame.
 		const top = offset.top + 8;
 		pop.style.top = `${Math.max(top, Math.min(y + 8, innerHeight - hgt - 8))}px`;
@@ -1003,6 +1130,40 @@
 		return svg;
 	}
 
+	// The icons of the boxes, on a 16px grid in the text color. Fixed markup, never user input.
+	const ICONS = {
+		check: '<path d="M3.5 8.5l3 3 6-7"/>',
+		close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+		edit: '<path d="M10.5 3l2.5 2.5L6 12.5H3.5V10z"/>',
+		trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
+		alert: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.7M8 11v.2"/>',
+		lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/>',
+		verified:
+			'<path d="M8 1.5l1.7 1.3 2.1-.1.6 2 1.7 1.3-.7 2 .7 2-1.7 1.3-.6 2-2.1-.1L8 14.5l-1.7-1.3-2.1.1-.6-2-1.7-1.3.7-2-.7-2 1.7-1.3.6-2 2.1.1z" fill="currentColor" stroke="none"/>' +
+			'<path d="M5.6 8.2l1.6 1.6 3.2-3.4" stroke="#fff" stroke-width="1.5"/>',
+	};
+
+	/** @param {keyof typeof ICONS} name */
+	function icon(name) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', '0 0 16 16');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.setAttribute('fill', 'none');
+		svg.setAttribute('stroke', 'currentColor');
+		svg.setAttribute('stroke-width', '1.6');
+		svg.setAttribute('stroke-linecap', 'round');
+		svg.setAttribute('stroke-linejoin', 'round');
+		svg.innerHTML = ICONS[name];
+		return svg;
+	}
+
+	// A text field grows with what is typed in it, up to a limit, then scrolls.
+	/** @param {HTMLTextAreaElement} el */
+	function fit(el) {
+		el.style.height = 'auto';
+		el.style.height = `${Math.min(el.scrollHeight + 2, 200)}px`;
+	}
+
 	function IT() {
 		return {
 			comment: 'Commenta',
@@ -1013,34 +1174,43 @@
 			delete: 'Elimina',
 			resolve: 'Risolvi',
 			reopen: 'Riapri',
-			resolved: 'risolto',
+			resolvedChip: 'Risolto',
 			close: 'Chiudi',
-			title: 'Commenti',
-			list: 'Elenco dei commenti',
-			empty:
-				'Ancora nessun commento. Premi Commenta, o il tasto C, e clicca un punto della pagina.',
+			list: 'Elenco dei thread',
+			threads: 'Thread',
+			open: 'Aperti',
+			resolvedTab: 'Risolti',
+			empty: 'Ancora nessun thread.',
+			press: 'Premi',
+			emptyHow: 'o Commenta, poi clicca un punto della pagina.',
+			noResolved: 'Nessun thread risolto.',
 			placeHint: 'Clicca un punto della pagina per commentarlo (tasto C)',
+			newComment: 'Nuovo commento',
+			/** @param {number} n */
+			thread: (n) => `Thread ${n}`,
 			placeholder: 'Scrivi un commento',
 			yourName: 'Il tuo nome',
+			nameHelp: 'Lo vedono tutti accanto ai tuoi commenti.',
 			nameNeeded: 'Scrivi il tuo nome per firmare il commento',
+			toSend: 'per inviare',
+			toSave: 'per salvare',
 			as: 'Commenti come',
-			noName: 'Non hai ancora un nome.',
+			noName: 'Non hai ancora un nome',
 			setName: 'Scegli un nome',
-			changeName: 'cambia',
+			changeName: 'Cambia',
 			verified: 'verificato',
 			revoked: 'Il tuo link personale è stato revocato: puoi leggere ma non scrivere.',
+			revokedReply: 'Il tuo link personale è stato revocato: puoi leggere, non rispondere.',
 			otherPages: 'Altre pagine',
-			showResolved: 'Mostra risolti',
 			version: 'Versione',
 			goLatest: "Vai all'ultima",
 			notFound: 'non trovato su questa versione',
-			confirmDelete: 'Eliminare il commento?',
+			confirmDelete: 'Eliminare?',
 			teamOnly: 'Solo team',
-			/** @param {{ by: string | null, version: number | null, note: string | null }} r */
+			/** @param {{ by: string | null, version: number | null }} r */
 			resolvedHow: (r) =>
-				`Risolto${r.version ? ` nella versione ${r.version}` : ''}${r.by ? ` da ${r.by}` : ''}` +
-				(r.note ? `: ${r.note}` : ''),
-			team: 'team',
+				`Risolto${r.version ? ` nella v${r.version}` : ''}` +
+				(r.by === 'owner' ? ' dal proprietario' : r.by ? ` da ${r.by}` : ''),
 			/** @param {string} m */
 			joinError: (m) => `Invito non valido (${m}).`,
 			deleted: 'Commento eliminato',
@@ -1048,17 +1218,17 @@
 			/** @param {number} n */
 			replies: (n) => (n === 1 ? '1 risposta' : `${n} risposte`),
 			/** @param {number} v */
-			writtenOn: (v) => `scritto sulla versione ${v}`,
+			writtenOn: (v) => `scritto sulla v${v}`,
 			/** @param {number} v @param {number} l */
 			olderVersion: (v, l) => `Stai guardando la versione ${v}, l'ultima è la ${l}.`,
 			/** @param {string} m */
 			loadError: (m) => `Commenti non caricati (${m}).`,
-			threads: 'Thread',
 			/** @param {number} n @param {number} l */
 			versionOf: (n, l) => `v${n} di ${l}`,
 			hintTitle: 'Commenta qualunque punto',
 			hintBody: 'Premi Commenta, poi clicca il punto della pagina. Non serve un account.',
-			hintKeys: 'C per iniziare · Esc per uscire',
+			hintStart: 'commenta',
+			hintStop: 'esci',
 			gotIt: 'Ho capito',
 		};
 	}
@@ -1073,33 +1243,43 @@
 			delete: 'Delete',
 			resolve: 'Resolve',
 			reopen: 'Reopen',
-			resolved: 'resolved',
+			resolvedChip: 'Resolved',
 			close: 'Close',
-			title: 'Comments',
-			list: 'List of comments',
-			empty: 'No comments yet. Press Comment, or the C key, and click a point of the page.',
+			list: 'List of threads',
+			threads: 'Threads',
+			open: 'Open',
+			resolvedTab: 'Resolved',
+			empty: 'No threads yet.',
+			press: 'Press',
+			emptyHow: 'or Comment, then click a point of the page.',
+			noResolved: 'No resolved threads.',
 			placeHint: 'Click a point of the page to comment on it (C key)',
+			newComment: 'New comment',
+			/** @param {number} n */
+			thread: (n) => `Thread ${n}`,
 			placeholder: 'Write a comment',
 			yourName: 'Your name',
+			nameHelp: 'Everyone sees it next to your comments.',
 			nameNeeded: 'Type your name to sign the comment',
+			toSend: 'to send',
+			toSave: 'to save',
 			as: 'Commenting as',
-			noName: 'You have no name yet.',
+			noName: 'You have no name yet',
 			setName: 'Pick a name',
-			changeName: 'change',
+			changeName: 'Change',
 			verified: 'verified',
 			revoked: 'Your personal link was revoked: you can read but not write.',
+			revokedReply: 'Your personal link was revoked: you can read, not reply.',
 			otherPages: 'Other pages',
-			showResolved: 'Show resolved',
 			version: 'Version',
 			goLatest: 'Go to the latest',
 			notFound: 'not found on this version',
-			confirmDelete: 'Delete the comment?',
+			confirmDelete: 'Delete it?',
 			teamOnly: 'Team only',
-			/** @param {{ by: string | null, version: number | null, note: string | null }} r */
+			/** @param {{ by: string | null, version: number | null }} r */
 			resolvedHow: (r) =>
-				`Resolved${r.version ? ` in version ${r.version}` : ''}${r.by ? ` by ${r.by}` : ''}` +
-				(r.note ? `: ${r.note}` : ''),
-			team: 'team',
+				`Resolved${r.version ? ` in v${r.version}` : ''}` +
+				(r.by === 'owner' ? ' by the owner' : r.by ? ` by ${r.by}` : ''),
 			/** @param {string} m */
 			joinError: (m) => `Invite not accepted (${m}).`,
 			deleted: 'Deleted comment',
@@ -1107,17 +1287,17 @@
 			/** @param {number} n */
 			replies: (n) => (n === 1 ? '1 reply' : `${n} replies`),
 			/** @param {number} v */
-			writtenOn: (v) => `written on version ${v}`,
+			writtenOn: (v) => `written on v${v}`,
 			/** @param {number} v @param {number} l */
 			olderVersion: (v, l) => `You are looking at version ${v}, the latest is ${l}.`,
 			/** @param {string} m */
 			loadError: (m) => `Comments not loaded (${m}).`,
-			threads: 'Threads',
 			/** @param {number} n @param {number} l */
 			versionOf: (n, l) => `v${n} of ${l}`,
 			hintTitle: 'Comment on any point',
 			hintBody: 'Press Comment, then click the spot on the page. No account needed.',
-			hintKeys: 'C to start · Esc to stop',
+			hintStart: 'comment',
+			hintStop: 'stop',
 			gotIt: 'Got it',
 		};
 	}
