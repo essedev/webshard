@@ -8,8 +8,18 @@ before were moved to version 1 and given a label by a one-off endpoint, removed 
 
 ## Next
 
+- [ ] Deploy proposals and the MCP server (built 2026-12-09, not deployed yet), then connect
+      claude.ai once and check that the connector sends its token after OAuth.
 - [ ] After the first real round with a client, decide what comes next from
       [BACKLOG.md](BACKLOG.md).
+
+## Proposals and the MCP server
+
+Asked for by a colleague on 2026-12-09: to propose changes to a shard instead of only commenting,
+with more than one version, from an MCP client too. Built the same day, in
+[features/PROPOSALS.md](features/PROPOSALS.md): proposals on the link for the team only,
+answering threads, merged on the server onto every new version; pushes that name their base;
+`shard pull`; the review page's comparison; the management page; the MCP server with OAuth.
 
 ## The review loop for any HTML
 
@@ -82,6 +92,20 @@ What comes after is in [BACKLOG.md](BACKLOG.md).
   link.
 - **One-time invites for members**: the key in the link is exchanged for one bound to that
   browser. Not for guests, who must be able to reopen the same link from another device.
+- **Proposals, not suggestions per comment** (2026-12-09). A comment carrying its own patch was
+  weighed: several comments of one round would have made several versions, none with all the
+  changes, and merging whole pages afterwards is fragile. A proposal is one round of work, a
+  whole set of files, answering any number of threads; two proposals on one thread are the
+  variants. Editing in the browser stays out.
+- **The merge runs on the server** (2026-12-09), not only in the CLI: an MCP client has no git,
+  and an author should never wait for whoever proposed to rebase by hand. A proposal that merges
+  cleanly follows every new version; only a conflict goes back to whoever made it. A push stays
+  strict, refused when behind even if it would merge, because it reaches the client at once.
+- **Any member accepts** (2026-12-09): webshard has no author of a shard, members do everything
+  on every shard, and adding one only for this would be a permission to manage.
+- **MCP with OAuth** (2026-12-09): a remote connector of claude.ai that needs authentication
+  wants OAuth, and a token may not travel in the URL. The consent page reuses the member key the
+  browser already holds, so there is no login of its own.
 
 ### Out on purpose
 

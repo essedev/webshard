@@ -27,6 +27,8 @@ version and resolves the threads it answers. `push` publishes for everyone, the 
 - **Threads**: a proposal lists the threads it answers (`resolves`); accepting resolves them with
   the new version and the proposal's message. Threads written on the proposal itself are resolved
   by the update that answers them. Discarding leaves the answered threads open.
+- **Comments on**: proposing turns the shard's comments on, as inviting a guest does: the review
+  page, where a proposal is compared and decided, shows its bar only with them.
 - **Limits**: 20 open proposals per shard, the same sizes as a push. Proposals live and die with
   their shard.
 
@@ -62,3 +64,25 @@ The webhook gets `proposal.created`, `proposal.updated`, `proposal.conflict`,
 `proposal.accepted` and `proposal.discarded`, each with the proposal and who acted. The activity
 log has `proposal.create`, `proposal.update`, `proposal.accept` and `proposal.discard`, and a
 forced push carries `forced` with the base it replaced from.
+
+## Surfaces
+
+- **Review page**: for members, "N proposals" in the bar and a group above the versions in the
+  picker; on a proposal, a second row with who made it, where it starts, what it resolves, a
+  comparison with the latest version (alone or side by side) and Discard / Accept. A thread shows
+  the proposals that answer it; threads written on a proposal show only on it. Nothing of this
+  reaches a guest.
+- **Management page**: the count and a filter in the list, a Proposals section in a shard with
+  accept and discard, and dropping files to publish or propose; a publish from a page that fell
+  behind shows what came out meanwhile and replaces it only after a confirmation.
+- **CLI**: `push` sends the base it keeps in `bases.json` and, when refused, merges the newer
+  versions into the local files with the same `src/merge.ts` (exit 2 on conflicts, 1 when it
+  merged cleanly and nothing was published); `pull` brings a shard into a folder or a local copy
+  up to date; `push --propose [n]`, `proposals`, `accept`, `discard`, `comments --proposal n`.
+  A push from a copy that holds an open proposal, or with conflict markers left, is refused.
+- **Skill**: when to propose instead of publishing, variants, resolving a conflict without
+  dropping a side, and never deciding a proposal on the agent's own initiative.
+- **MCP** (`/mcp`): `list_shards`, `get_shard`, `read_files`, `read_comments`, `propose`,
+  `publish` (with a mandatory base, never forced), `accept_proposal` and `discard_proposal` (only
+  when the user asks), `comment`, `reply`, `resolve`. A proposal or a publish over MCP sends only
+  the text files it changes; the others come from its base.
