@@ -31,7 +31,6 @@ A mock is any static HTML, and the three common kinds ask different things of co
   the one gesture to learn.
 - "New since your last visit" for guests, remembered by the browser: the substitute for the
   email webshard does not send.
-- The author of a comment can reopen it after it was resolved.
 - Picking or changing a name inside the list, instead of the browser's `prompt()`.
 - A name for the owner: the owner's token has none, so a thread the owner resolves reads
   "resolved by the owner".
@@ -44,6 +43,17 @@ A mock is any static HTML, and the three common kinds ask different things of co
   authenticate; if they need OAuth it costs a full authorization flow in front of the keys.
 - **Agents as labelled members**: a key of their own, shown as "agent of" a person in the review
   page and the activity log, revocable without touching the person's key.
+
+## Access
+
+- **A PIN per mock**, to see it at all: a short code asked once per browser, on top of the link.
+  It guards against a link that leaks without its message (a screenshot, a forwarded chat), and
+  changing it cuts everyone out without changing the link. It costs a gate on the mock's own host
+  too, where the frame loads files without a key (a cookie set there after the PIN), and a rate
+  limit on attempts. For a mock that must stay private, Cloudflare Access in front already works.
+- **A small store per mock** for demos without a backend (a form that stays filled, a cart):
+  `get` and `set` on a key, scoped to the mock. The mock's JavaScript is untrusted and anyone with
+  the link could write, so it needs limits on size and rate; worth it once a real demo asks.
 
 ## Install
 
