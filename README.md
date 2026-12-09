@@ -144,9 +144,11 @@ With the plain link, the browser generates its own key and the reviewer types a 
 type any name. A personal link carries a key you issued for a name, from any device that opens
 it, until you revoke it. Either way a key edits and deletes only its own comments. A thread is
 resolved by whoever opened it or by a verified name (the team, the owner, a personal link), since
-with the plain link anyone can type any name. Each thread keeps its history: edits with the text
-they replaced, deletions, resolutions and reopenings. What a comment said before shows only to its
-author and the team, who can also bring a deleted comment back.
+with the plain link anyone can type any name. A thread's history sits among its messages, at its
+moment: resolutions, reopenings, deletions with a way to bring the comment back, and a mark on an
+edited message that opens what it said before (for its author and the team only). A long thread
+folds its middle replies, a send that fails stays under its field with a Retry, and on a phone
+the thread opens as a sheet from the bottom.
 
 ### With an agent
 

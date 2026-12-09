@@ -147,9 +147,11 @@ scrivere qualunque nome. Un link personale porta una chiave che hai emesso tu pe
 qualunque dispositivo lo apra, finché non la revochi. In entrambi i casi una chiave modifica e
 cancella solo i propri commenti. Un thread lo risolve chi l'ha aperto o un nome verificato (il
 team, l'owner, un link personale), perché con il link normale chiunque può scrivere qualunque
-nome. Ogni thread tiene la sua cronologia: le modifiche con il testo che hanno sostituito, le
-eliminazioni, le risoluzioni e le riaperture. Cosa diceva un commento prima lo vedono solo il suo
-autore e il team, che possono anche ripristinare un commento eliminato.
+nome. La cronologia di un thread sta fra i suoi messaggi, al suo momento: risoluzioni, riaperture,
+eliminazioni con il modo di ripristinare il commento, e un segno sul messaggio modificato che apre
+cosa diceva prima (solo per il suo autore e il team). Un thread lungo comprime le risposte di mezzo,
+un invio che non riesce resta sotto il suo campo con Riprova, e sul telefono il thread si apre come
+un foglio dal basso.
 
 ### Con un agent
 

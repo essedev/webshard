@@ -138,9 +138,44 @@
 		teamOnly: false,
 		// The field a submit found wrong, marked until the reviewer types in it.
 		invalid: '',
-		// The history shown under the open thread: null while it loads.
+		// The events of the open thread, read from its history: null while they load.
 		/** @type {{ id: string, entries: HistoryEntry[] | null } | null} */
 		history: null,
+		// The thread whose folded replies are open, and the messages shown whole past eight lines.
+		expanded: '',
+		/** @type {Set<string>} */
+		fullText: new Set(),
+		// The messages whose text before an edit is open.
+		/** @type {Set<string>} */
+		before: new Set(),
+		// The field being sent, the failure of the last send, and the request id of each field,
+		// kept until a send succeeds so that a retry is the same request.
+		sending: '',
+		/** @type {{ key: string, message: string } | null} */
+		sendError: null,
+		/** @type {Record<string, string>} */
+		requestIds: {},
+		// The messages of the open thread the reviewer has seen, how many arrived out of sight,
+		// whether the conversation is scrolled to its end, and whether to scroll there next.
+		/** @type {{ thread: string, ids: Set<string> }} */
+		seen: { thread: '', ids: new Set() },
+		incoming: 0,
+		atBottom: true,
+		toBottom: false,
+		// The thread whose link was just copied, and whether the box takes the focus once drawn.
+		copied: '',
+		focusBox: false,
+	};
+
+	// Announcements for screen readers, in a region that outlives the rebuilt overlay.
+	const live = document.createElement('div');
+	live.className = 'sr';
+	live.setAttribute('aria-live', 'polite');
+	document.body.append(live);
+	/** @param {string} text */
+	const say = (text) => {
+		live.textContent = '';
+		setTimeout(() => (live.textContent = text), 30);
 	};
 
 	// API.
@@ -151,11 +186,16 @@
 		const key = method === 'GET' ? readKey() : writeKey();
 		if (key) headers['X-Webshard-Key'] = key;
 		if (body) headers['Content-Type'] = 'application/json';
-		const res = await fetch(`/_c/${mockId}/comments${path}`, {
-			method,
-			headers,
-			body: body ? JSON.stringify(body) : undefined,
-		});
+		let res;
+		try {
+			res = await fetch(`/_c/${mockId}/comments${path}`, {
+				method,
+				headers,
+				body: body ? JSON.stringify(body) : undefined,
+			});
+		} catch {
+			throw new Error(T.offline);
+		}
 		if (!res.ok) {
 			let message = `${res.status}`;
 			try {
@@ -199,18 +239,6 @@
 		/** @type {{ history: HistoryEntry[] }} */
 		const res = await request('GET', `/${open.id}/history`);
 		if (ui.history === open) open.entries = res.history;
-	}
-
-	/** @param {string} id */
-	function toggleHistory(id) {
-		if (ui.history?.id === id) {
-			ui.history = null;
-			render();
-			return;
-		}
-		ui.history = { id, entries: null };
-		render();
-		run(reloadHistory);
 	}
 
 	/** @param {Comment} c */
@@ -310,10 +338,18 @@
 	}
 
 	function renderChrome() {
-		// The history belongs to the thread on show: it closes with it.
-		if (ui.history && !(ui.popover?.kind === 'thread' && ui.popover.id === ui.history.id)) {
+		// The events of a thread are read when it opens, and dropped when it closes.
+		const threadId = ui.popover?.kind === 'thread' ? ui.popover.id : '';
+		if (!threadId) {
 			ui.history = null;
+			ui.seen = { thread: '', ids: new Set() };
+		} else if (ui.history?.id !== threadId) {
+			ui.history = { id: threadId, entries: null };
+			reloadHistory().then(render, () => {});
 		}
+		// The conversation is rebuilt on every change: it keeps where the reviewer had scrolled.
+		const oldBody = chrome.querySelector('.popover .body');
+		const kept = oldBody?.getAttribute('data-thread') === threadId ? oldBody.scrollTop : 0;
 		const numbers = numbering();
 		const open = data.comments.filter((c) => !c.parentId && c.resolvedAt === null);
 		const revoked = data.me !== null && 'revoked' in data.me;
@@ -348,6 +384,32 @@
 		chrome.replaceChildren(...parts);
 		for (const t of chrome.querySelectorAll('textarea')) fit(t);
 		pointHint();
+		// "Show all" only under a message that the eight lines really cut.
+		for (const text of chrome.querySelectorAll('.popover .text.clamp')) {
+			const more = /** @type {HTMLElement | null} */ (text.nextElementSibling);
+			if (more && text.scrollHeight > text.clientHeight + 1) more.hidden = false;
+		}
+		const body = /** @type {HTMLElement | null} */ (chrome.querySelector('.popover .body'));
+		if (body) {
+			body.scrollTop = ui.toBottom ? body.scrollHeight : kept;
+			ui.toBottom = false;
+			const track = () => {
+				ui.atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+				if (ui.atBottom && ui.incoming > 0) {
+					for (const id of (body.dataset.ids ?? '').split(',')) ui.seen.ids.add(id);
+					ui.incoming = 0;
+					render();
+				}
+			};
+			body.addEventListener('scroll', track, { passive: true });
+			ui.atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+		}
+		if (ui.focusBox) {
+			ui.focusBox = false;
+			/** @type {HTMLElement | null} */ (chrome.querySelector('.popover'))?.focus({
+				preventScroll: true,
+			});
+		}
 		const field = focusKey
 			? /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (
 					chrome.querySelector(`[data-field="${CSS.escape(focusKey)}"]`)
@@ -614,6 +676,10 @@
 		el.addEventListener('input', () => {
 			ui.fields[key] = el.value;
 			if (el instanceof HTMLTextAreaElement) fit(el);
+			const button = /** @type {HTMLButtonElement | null} */ (
+				chrome.querySelector(`[data-send-for="${CSS.escape(key)}"]`)
+			);
+			if (button) button.disabled = ui.sending === key || !el.value.trim();
 			// Typing in a field marked wrong takes the mark away.
 			if (ui.invalid === key) {
 				ui.invalid = '';
@@ -639,15 +705,21 @@
 
 	const onTeam = () => Boolean(data.me && 'team' in data.me && data.me.team);
 
-	/** A date as a byline shows it: day and time, the year only when it is not this one. @param {string} iso */
+	// The order matters, not the second: the time today, "yesterday", then the day; the full date
+	// is in the tooltip.
+	/** A date as a byline shows it. @param {string} iso */
 	const when = (iso) => {
 		const d = new Date(iso);
-		return d.toLocaleString(undefined, {
+		const now = new Date();
+		const day = (/** @type {Date} */ x) =>
+			new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+		const days = Math.round((day(now) - day(d)) / 86400000);
+		if (days === 0) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		if (days === 1) return T.yesterday;
+		return d.toLocaleDateString(undefined, {
 			day: 'numeric',
 			month: 'short',
-			...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
-			hour: '2-digit',
-			minute: '2-digit',
+			...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
 		});
 	};
 	/** @param {string} iso */
@@ -720,40 +792,107 @@
 		return true;
 	};
 
+	// A comment or a reply goes out through here: the field shows that it is sending, and a failure
+	// stays under that field, with the text intact and the same request id for the retry, so the
+	// server never writes it twice.
+	/** @param {string} key @param {(requestId: string) => Promise<void>} action */
+	async function send(key, action) {
+		if (ui.sending) return;
+		ui.sending = key;
+		ui.sendError = null;
+		render();
+		try {
+			await action((ui.requestIds[key] ??= newRequestId()));
+			delete ui.requestIds[key];
+		} catch (e) {
+			const message = /** @type {Error} */ (e).message;
+			ui.sendError = { key, message };
+			say(T.notSent(message));
+		}
+		ui.sending = '';
+		try {
+			await reloadHistory();
+		} catch {
+			// The history follows at the next signal of the room.
+		}
+		render();
+	}
+
+	const newRequestId = () => {
+		const bytes = crypto.getRandomValues(new Uint8Array(12));
+		return btoa(String.fromCharCode(...bytes))
+			.replace(/\+/g, '-')
+			.replace(/\//g, '_');
+	};
+
+	/** The button that sends the field `key`: off while the field is empty or sending. @param {string} key @param {string} label @param {() => void} onclick */
+	const sendButton = (key, label, onclick) =>
+		h(
+			'button',
+			{
+				class: 'btn primary',
+				'data-send-for': key,
+				title: `${label} (${MOD}↵)`,
+				disabled: ui.sending === key || !(ui.fields[key] ?? '').trim(),
+				onclick,
+			},
+			ui.sending === key ? T.sending : label,
+		);
+
+	/** The failure of the last send from `key`, under its field. @param {string} key @param {() => void} retry */
+	const sendFailure = (key, retry) =>
+		ui.sendError?.key === key
+			? h(
+					'p',
+					{ class: 'err', role: 'alert' },
+					icon('alert'),
+					h('span', { class: 'grow' }, T.notSent(ui.sendError.message)),
+					h('button', { class: 'btn link', onclick: retry }, T.retry),
+				)
+			: null;
+
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
 	function renderPopover(numbers, revoked) {
 		const p = ui.popover;
 		if (!p) return null;
-		if (p.kind === 'draft') {
-			const needsName = !reviewerKey() && !load(NAME_KEY);
-			const submit = () =>
-				run(async () => {
-					const body = take('draft');
-					if (!body) {
-						ui.focus = 'draft';
-						return;
-					}
-					if (needsName && !takeName()) return;
-					const c = await request('POST', '', {
-						version,
-						page,
-						anchor: p.anchor,
-						body,
-						name: load(NAME_KEY) ?? undefined,
-						teamOnly: onTeam() && ui.teamOnly ? true : undefined,
-					});
-					upsert(c);
-					clear('draft');
-					// The reviewer may have moved on while the request was out: only the draft that
-					// was sent turns into its thread.
-					if (ui.popover === p) {
-						ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
-					}
+		if (p.kind === 'draft') return renderDraft(p);
+		const root = data.comments.find((x) => x.id === p.id);
+		if (!root) return null;
+		return renderThread(p, root, numbers, revoked);
+	}
+
+	/** @param {{ kind: 'draft', anchor: Anchor, x: number, y: number }} p */
+	function renderDraft(p) {
+		const needsName = !reviewerKey() && !load(NAME_KEY);
+		const submit = () =>
+			send('draft', async (requestId) => {
+				const body = take('draft');
+				if (!body) return;
+				if (needsName && !takeName()) return;
+				const c = await request('POST', '', {
+					version,
+					page,
+					anchor: p.anchor,
+					body,
+					name: load(NAME_KEY) ?? undefined,
+					teamOnly: onTeam() && ui.teamOnly ? true : undefined,
+					requestId,
 				});
-			const who = signedAs();
-			return h(
+				upsert(c);
+				clear('draft');
+				// The reviewer may have moved on while the request was out: only the draft that
+				// was sent turns into its thread.
+				if (ui.popover === p) {
+					ui.popover = { kind: 'thread', id: c.id, editing: null, confirming: null };
+				}
+			});
+		const who = signedAs();
+		return h(
+			'div',
+			{ class: 'popover draft', role: 'dialog', 'aria-label': T.newComment },
+			h(
 				'div',
-				{ class: 'popover', role: 'dialog', 'aria-label': T.newComment },
+				{ class: 'foot' },
 				!needsName && who ? h('p', { class: 'who' }, T.as, ' ', h('b', {}, who)) : null,
 				...(needsName ? nameField() : []),
 				bind(
@@ -762,8 +901,10 @@
 						h('textarea', {
 							class: 'field tall',
 							placeholder: T.placeholder,
+							'aria-label': T.newComment,
 							maxLength: 4000,
 							rows: 3,
+							disabled: ui.sending === 'draft',
 						})
 					),
 					submit,
@@ -791,22 +932,101 @@
 						'button',
 						{
 							class: 'btn',
-							onclick: () => (clear('draft'), (ui.invalid = ''), (ui.popover = null), render()),
+							onclick: () => (
+								clear('draft'),
+								(ui.invalid = ''),
+								(ui.sendError = null),
+								(ui.popover = null),
+								render()
+							),
 						},
 						T.cancel,
 					),
-					h('button', { class: 'btn primary', onclick: submit }, T.send),
+					sendButton('draft', T.send, submit),
 				),
-			);
+				sendFailure('draft', submit),
+			),
+		);
+	}
+
+	// One conversation: the messages and, at their moment, what happened to the thread (resolved,
+	// reopened, a comment deleted or brought back). Edits are not lines of their own: they mark
+	// their message, which opens what it said before for whoever may read it. Four replies or more
+	// fold, keeping the first message and the last two; a message over eight lines folds too.
+	/**
+	 * @param {{ kind: 'thread', id: string, editing: string | null, confirming: string | null }} p
+	 * @param {Comment} root @param {Map<string, number>} numbers @param {boolean} revoked
+	 */
+	function renderThread(p, root, numbers, revoked) {
+		const messages = [root, ...repliesOf(root.id)];
+		const entries = ui.history?.id === root.id ? (ui.history.entries ?? []) : [];
+
+		// What the reviewer has already seen of this thread: what arrives later and out of sight
+		// waits behind the "new replies" button instead of moving the conversation.
+		if (ui.seen.thread !== root.id) {
+			ui.seen = { thread: root.id, ids: new Set(messages.map((m) => m.id)) };
+			ui.expanded = '';
+			ui.incoming = 0;
+		} else {
+			const fresh = messages.filter((m) => !ui.seen.ids.has(m.id));
+			if (fresh.length > 0) {
+				if (ui.atBottom || fresh.every((m) => m.mine)) {
+					for (const m of fresh) ui.seen.ids.add(m.id);
+					ui.toBottom = true;
+				} else {
+					ui.incoming = fresh.length;
+					if (fresh.some((m) => !m.mine)) say(T.newReplies(fresh.length));
+				}
+			}
 		}
 
-		const root = data.comments.find((x) => x.id === p.id);
-		if (!root) return null;
-		const messages = [root, ...repliesOf(root.id)];
+		/** @type {Map<string, HistoryEntry[]>} */
+		const edits = new Map();
+		const placeholders = new Set(messages.filter((m) => m.deleted).map((m) => m.id));
+		const restorable = new Set();
+		/** @type {({ at: string, message: Comment } | { at: string, event: HistoryEntry })[]} */
+		const items = messages.map((m) => ({ at: m.createdAt, message: m }));
+		for (const e of entries) {
+			if (e.kind === 'write') continue;
+			if (e.kind === 'edit') {
+				if (e.text !== undefined) edits.set(e.commentId, [...(edits.get(e.commentId) ?? []), e]);
+				continue;
+			}
+			// A deleted opener with live replies is already on show, as its placeholder.
+			if (e.kind === 'delete' && placeholders.has(e.commentId)) {
+				if (e.restorable) restorable.add(e.commentId);
+				continue;
+			}
+			items.push({ at: e.at, event: e });
+		}
+		items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+
+		/** @type {(typeof items[number] | { gap: number, events: number })[]} */
+		let shown = items;
+		const replies = messages.length - 1;
+		if (ui.expanded !== root.id && replies >= 4) {
+			const keepFrom = items.findIndex(
+				(i) => 'message' in i && i.message === messages[replies - 1],
+			);
+			const middle = items.slice(1, keepFrom);
+			const hidden = middle.filter((i) => 'message' in i).length;
+			shown = [items[0], { gap: hidden, events: middle.length - hidden }, ...items.slice(keepFrom)];
+		}
 
 		/** @param {Comment} m */
 		const message = (m) => {
-			if (m.deleted) return h('li', { class: 'msg' }, h('p', { class: 'gone' }, T.deleted));
+			if (m.deleted) {
+				return h(
+					'div',
+					{ class: 'msg' },
+					h(
+						'div',
+						{ class: 'by' },
+						h('p', { class: 'gone grow' }, T.deleted),
+						restorable.has(m.id) ? restoreButton(m.id) : null,
+					),
+				);
+			}
 			const editing = p.editing === m.id;
 			const confirming = p.confirming === m.id;
 			const key = `edit:${m.id}`;
@@ -817,12 +1037,30 @@
 				ui.focus = key;
 				render();
 			};
+			const before = edits.get(m.id) ?? [];
+			const edited = m.updatedAt !== m.createdAt;
 			const byline = h(
 				'div',
 				{ class: 'by' },
 				h('b', {}, m.author.name),
 				m.author.verified ? verifiedMark() : null,
 				h('span', { class: 'meta', title: fullDate(m.createdAt) }, when(m.createdAt)),
+				edited
+					? before.length > 0
+						? h(
+								'button',
+								{
+									class: 'btn link edited',
+									'aria-expanded': String(ui.before.has(m.id)),
+									onclick: () => (
+										ui.before.has(m.id) ? ui.before.delete(m.id) : ui.before.add(m.id),
+										render()
+									),
+								},
+								`· ${T.edited}`,
+							)
+						: h('span', { class: 'meta' }, `· ${T.edited}`)
+					: null,
 				m.mine && !revoked && !editing && !confirming
 					? h(
 							'span',
@@ -841,7 +1079,7 @@
 						p.editing = null;
 					});
 				return h(
-					'li',
+					'div',
 					{ class: 'msg' },
 					byline,
 					bind(
@@ -864,11 +1102,28 @@
 					),
 				);
 			}
+			const whole = ui.fullText.has(m.id);
 			return h(
-				'li',
+				'div',
 				{ class: 'msg' },
 				byline,
-				h('p', { class: 'text' }, m.body),
+				h('p', { class: `text${whole ? '' : ' clamp'}` }, m.body),
+				whole
+					? null
+					: h(
+							'button',
+							{
+								class: 'btn link more',
+								hidden: true,
+								onclick: () => (ui.fullText.add(m.id), render()),
+							},
+							T.showAll,
+						),
+				...(ui.before.has(m.id)
+					? before.map((e) =>
+							h('p', { class: 'was' }, h('span', {}, T.before(when(e.at))), e.text ?? ''),
+						)
+					: []),
 				confirming
 					? h(
 							'div',
@@ -900,30 +1155,67 @@
 			);
 		};
 
+		/** @param {HistoryEntry} e */
+		const line = (e) =>
+			h(
+				'div',
+				{ class: 'sys' },
+				icon(e.kind === 'resolve' ? 'check' : e.kind === 'delete' ? 'trash' : 'reopen'),
+				h(
+					'span',
+					{ class: 'grow' },
+					h('b', {}, e.actor === 'owner' ? T.theOwner : (e.actor ?? T.someone)),
+					` ${T.event(e)} · `,
+					h('span', { title: fullDate(e.at) }, when(e.at)),
+				),
+				e.restorable ? restoreButton(e.commentId) : null,
+			);
+
 		const replyKey = `reply:${root.id}`;
 		const replyNeedsName = !reviewerKey() && !load(NAME_KEY);
 		const sendReply = () =>
-			run(async () => {
+			send(replyKey, async (requestId) => {
 				const body = take(replyKey);
-				if (!body) {
-					ui.focus = replyKey;
-					return;
-				}
+				if (!body) return;
 				if (replyNeedsName && !takeName()) return;
 				upsert(
-					await request('POST', '', { parent: root.id, body, name: load(NAME_KEY) ?? undefined }),
+					await request('POST', '', {
+						parent: root.id,
+						body,
+						name: load(NAME_KEY) ?? undefined,
+						requestId,
+					}),
 				);
 				clear(replyKey);
 				ui.focus = replyKey;
 			});
 
 		const resolution = root.resolution;
-		const close = () => ((ui.popover = null), (ui.invalid = ''), (ui.history = null), render());
+		const close = () => ((ui.popover = null), (ui.invalid = ''), render());
+		const copyLink = async () => {
+			try {
+				await navigator.clipboard.writeText(`${location.origin}${location.pathname}#c=${root.id}`);
+				ui.copied = root.id;
+				say(T.linkCopied);
+				render();
+				setTimeout(() => {
+					if (ui.copied === root.id) {
+						ui.copied = '';
+						render();
+					}
+				}, 1600);
+			} catch {
+				ui.error = T.copyFailed;
+				render();
+			}
+		};
+		const ids = messages.map((m) => m.id).join(',');
 		return h(
 			'div',
 			{
 				class: 'popover',
 				role: 'dialog',
+				tabindex: '-1',
 				'aria-label': T.thread(numbers.get(root.id) ?? 0),
 				'data-for': placed.has(root.id) ? root.id : '',
 			},
@@ -931,12 +1223,13 @@
 				'div',
 				{ class: 'head' },
 				tag(numbers.get(root.id), root),
-				root.resolvedAt ? h('span', { class: 'chip done' }, T.resolvedChip) : null,
-				root.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
+				root.resolvedAt ? h('span', { class: 'chip' }, T.resolvedChip) : null,
 				root.version !== version
 					? h('span', { class: 'chip', title: T.writtenOn(root.version) }, `v${root.version}`)
 					: null,
+				root.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 				h('span', { class: 'grow' }),
+				ui.copied === root.id ? h('span', { class: 'copied' }, T.linkCopied) : null,
 				revoked || !root.canResolve
 					? null
 					: h(
@@ -956,135 +1249,155 @@
 							root.resolvedAt ? null : icon('check'),
 							root.resolvedAt ? T.reopen : T.resolve,
 						),
-				historyButton(root.id),
+				iconButton('link', T.copyLink, copyLink),
 				iconButton('close', T.close, close),
 			),
-			resolution && (resolution.version || resolution.by)
-				? h(
-						'div',
-						{ class: 'resolved' },
-						icon('check'),
-						h('b', {}, T.resolvedHow(resolution)),
-						resolution.note ? h('p', {}, resolution.note) : null,
-					)
-				: null,
-			h('ol', { class: 'msgs' }, ...messages.map(message)),
-			ui.history?.id === root.id ? renderHistory(ui.history.entries) : null,
-			...(revoked
-				? [h('p', { class: 'note' }, icon('lock'), h('span', {}, T.revokedReply))]
-				: p.editing
-					? []
-					: [
-							...(replyNeedsName ? nameField() : []),
-							h(
-								'div',
-								{ class: 'reply' },
-								bind(
-									replyKey,
-									/** @type {HTMLTextAreaElement} */ (
-										h('textarea', {
-											class: 'field',
-											placeholder: T.reply,
-											maxLength: 4000,
-											rows: 1,
-										})
-									),
-									sendReply,
-								),
-								h('button', { class: 'btn primary', onclick: sendReply }, T.send),
-							),
-						]),
-		);
-	}
-
-	/** @param {string} id */
-	function historyButton(id) {
-		const on = ui.history?.id === id;
-		const button = iconButton('history', T.history, () => toggleHistory(id));
-		button.classList.toggle('on', on);
-		button.setAttribute('aria-pressed', String(on));
-		return button;
-	}
-
-	// What happened to the thread, oldest first: who wrote, edited, deleted, brought back,
-	// resolved and reopened. The text an edit replaced or a deletion hid shows only to its author
-	// and the team, who can also bring a deleted comment back from here.
-	/** @param {HistoryEntry[] | null} entries */
-	function renderHistory(entries) {
-		if (!entries) return h('div', { class: 'history' }, h('p', { class: 'meta' }, T.loading));
-		/** @param {HistoryEntry} e */
-		const entry = (e) =>
 			h(
-				'li',
-				{},
-				h(
-					'div',
-					{ class: 'line' },
-					h(
-						'span',
-						{ class: 'grow' },
-						h('b', {}, e.actor === 'owner' ? T.theOwner : (e.actor ?? T.someone)),
-						` ${T.event(e)}`,
-					),
-					h('span', { class: 'meta', title: fullDate(e.at) }, when(e.at)),
-				),
-				e.text ? h('p', { class: 'was' }, e.text) : null,
-				e.kind === 'resolve' && e.note ? h('p', { class: 'was' }, e.note) : null,
-				e.restorable
+				'div',
+				{ class: 'body', 'data-thread': root.id, 'data-ids': ids },
+				resolution && (resolution.version || resolution.by)
 					? h(
 							'div',
-							{ class: 'restore' },
-							h(
-								'button',
-								{
-									class: 'btn quiet',
-									onclick: () =>
-										run(async () => {
-											upsert(await request('PATCH', `/${e.commentId}`, { deleted: false }));
-											data = await request('GET', '');
-										}),
-								},
-								T.restore,
-							),
+							{ class: 'resolved' },
+							icon('check'),
+							h('b', {}, T.resolvedHow(resolution)),
+							resolution.note ? h('p', {}, resolution.note) : null,
 						)
 					: null,
-			);
-		return h(
-			'div',
-			{ class: 'history' },
-			h('p', { class: 'history-title' }, T.history),
-			h('ol', {}, ...entries.map(entry)),
+				...shown.map((i) =>
+					'gap' in i
+						? h(
+								'div',
+								{ class: 'gap' },
+								h(
+									'button',
+									{
+										class: 'btn quiet',
+										'aria-expanded': 'false',
+										onclick: () => ((ui.expanded = root.id), render()),
+									},
+									T.showReplies(i.gap, i.events),
+								),
+							)
+						: 'event' in i
+							? line(i.event)
+							: message(i.message),
+				),
+				ui.incoming > 0
+					? h(
+							'button',
+							{
+								class: 'btn incoming',
+								onclick: () => {
+									for (const m of messages) ui.seen.ids.add(m.id);
+									ui.incoming = 0;
+									ui.toBottom = true;
+									render();
+								},
+							},
+							icon('down'),
+							T.newReplies(ui.incoming),
+						)
+					: null,
+			),
+			h(
+				'div',
+				{ class: 'foot' },
+				...(revoked
+					? [h('p', { class: 'note' }, icon('lock'), h('span', {}, T.revokedReply))]
+					: p.editing
+						? []
+						: [
+								...(replyNeedsName ? nameField() : []),
+								h(
+									'div',
+									{ class: 'reply' },
+									bind(
+										replyKey,
+										/** @type {HTMLTextAreaElement} */ (
+											h('textarea', {
+												class: 'field',
+												placeholder: T.reply,
+												'aria-label': T.reply,
+												maxLength: 4000,
+												rows: 1,
+												disabled: ui.sending === replyKey,
+											})
+										),
+										sendReply,
+									),
+									sendButton(replyKey, T.send, sendReply),
+								),
+								sendFailure(replyKey, sendReply),
+							]),
+			),
 		);
 	}
 
-	// The popover sits next to its pin, or the point clicked, clamped to the viewport; the frame
-	// reports where that is as the mock scrolls.
+	/** The button that brings a deleted comment back. @param {string} id */
+	const restoreButton = (id) =>
+		h(
+			'button',
+			{
+				class: 'btn quiet',
+				onclick: () =>
+					run(async () => {
+						upsert(await request('PATCH', `/${id}`, { deleted: false }));
+						data = await request('GET', '');
+					}),
+			},
+			T.restore,
+		);
+
+	// The box sits by its pin: below the point when it fits, above the pin when that fits, and
+	// otherwise on the roomier side, shortened to it so that only the conversation scrolls. It
+	// never covers the pin, and stays left of the list when the list is open. On a phone it is a
+	// sheet from the bottom (review.css). The frame reports where the point is as the mock scrolls.
+	const PIN = 26;
+	const phone = matchMedia('(max-width: 640px)');
 	function position() {
 		const pop = /** @type {HTMLElement | null} */ (chrome.querySelector('.popover'));
 		if (!pop) return;
+		pop.style.maxHeight = '';
+		if (phone.matches) {
+			pop.style.left = pop.style.top = '';
+			return;
+		}
 		const offset = iframe.getBoundingClientRect();
 		let x = (ui.at?.x ?? NaN) + offset.left;
 		let y = (ui.at?.y ?? NaN) + offset.top;
 		if (!Number.isFinite(x) || !Number.isFinite(y)) {
-			x = innerWidth / 2 - 160;
+			x = innerWidth / 2 - 170;
 			y = innerHeight / 3;
 		}
 		const w = pop.offsetWidth;
 		const hgt = pop.offsetHeight;
-		// With the list open, the box stays left of it, unless the list leaves no room beside it.
 		const panel = chrome.querySelector('.panel');
 		const panelLeft = panel ? panel.getBoundingClientRect().left : innerWidth;
 		const right = panelLeft - w - 16 >= 0 ? panelLeft : innerWidth;
 		pop.style.left = `${Math.max(8, Math.min(x + 16, right - w - 8))}px`;
-		// Never over the bar: the top of the room is the top of the frame.
+		// The room is the frame's: never over the bar.
 		const top = offset.top + 8;
-		pop.style.top = `${Math.max(top, Math.min(y + 8, innerHeight - hgt - 8))}px`;
+		const below = y + 8;
+		const roomBelow = innerHeight - 8 - below;
+		const roomAbove = y - PIN - 8 - top;
+		if (hgt <= roomBelow) pop.style.top = `${below}px`;
+		else if (hgt <= roomAbove) pop.style.top = `${y - PIN - 8 - hgt}px`;
+		else if (roomBelow >= roomAbove) {
+			pop.style.maxHeight = `${Math.max(roomBelow, 160)}px`;
+			pop.style.top = `${below}px`;
+		} else {
+			pop.style.maxHeight = `${roomAbove}px`;
+			pop.style.top = `${top}px`;
+		}
 	}
+	phone.addEventListener('change', position);
 
 	/** @param {string} id */
 	function openComment(id) {
 		ui.popover = { kind: 'thread', id, editing: null, confirming: null };
 		ui.at = null;
+		ui.focusBox = true;
 		setPlacing(false);
 		const c = data.comments.find((x) => x.id === id);
 		if (c && c.page === page) tell('focus', { id });
@@ -1105,6 +1418,17 @@
 		ui.popover = null;
 		ui.at = null;
 		setPlacing(false);
+	}
+
+	// Esc closes the innermost thing open: an edit or a confirmation, then the box, then placing.
+	function escape() {
+		const p = ui.popover;
+		if (p?.kind === 'thread' && (p.editing || p.confirming)) {
+			p.editing = p.confirming = null;
+			render();
+			return;
+		}
+		closeAll();
 	}
 
 	function togglePlacing() {
@@ -1154,6 +1478,7 @@
 			case 'open':
 				ui.popover = { kind: 'thread', id: m.id, editing: null, confirming: null };
 				ui.at = { x: m.x, y: m.y };
+				ui.focusBox = true;
 				render();
 				break;
 			case 'moved':
@@ -1165,7 +1490,7 @@
 				position();
 				break;
 			case 'key':
-				if (m.key === 'Escape') closeAll();
+				if (m.key === 'Escape') escape();
 				else togglePlacing();
 				break;
 		}
@@ -1177,7 +1502,7 @@
 		const inField =
 			e.target instanceof HTMLElement &&
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-		if (e.key === 'Escape' && (ui.placing || ui.popover)) closeAll();
+		if (e.key === 'Escape' && (ui.placing || ui.popover)) escape();
 		else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			togglePlacing();
 		}
@@ -1235,8 +1560,9 @@
 		trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
 		alert: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.7M8 11v.2"/>',
 		lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/>',
-		history:
-			'<path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7"/><path d="M2.5 2.5v2.5H5"/><path d="M8 5.2V8l2 1.3"/>',
+		reopen: '<path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7"/><path d="M2.5 2.5v2.5H5"/>',
+		link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6"/>',
+		down: '<path d="M8 3.5v9M4 8.5l4 4 4-4"/>',
 		verified:
 			'<path d="M8 1.5l1.7 1.3 2.1-.1.6 2 1.7 1.3-.7 2 .7 2-1.7 1.3-.6 2-2.1-.1L8 14.5l-1.7-1.3-2.1.1-.6-2-1.7-1.3.7-2-.7-2 1.7-1.3.6-2 2.1.1z" fill="currentColor" stroke="none"/>' +
 			'<path d="M5.6 8.2l1.6 1.6 3.2-3.4" stroke="#fff" stroke-width="1.5"/>',
@@ -1329,9 +1655,26 @@
 			hintStart: 'commenta',
 			hintStop: 'esci',
 			gotIt: 'Ho capito',
-			history: 'Cronologia',
-			loading: 'Carico…',
 			restore: 'Ripristina',
+			sending: 'Invio…',
+			/** @param {string} m */
+			notSent: (m) => `Non inviato: ${m}.`,
+			retry: 'Riprova',
+			offline: 'la connessione è caduta',
+			edited: 'modificato',
+			/** @param {string} t */
+			before: (t) => `Prima della modifica (${t})`,
+			showAll: 'Mostra tutto',
+			/** @param {number} n @param {number} e */
+			showReplies: (n, e) =>
+				`Mostra ${n === 1 ? '1 risposta' : `${n} risposte`}` +
+				(e ? ` e ${e === 1 ? '1 evento' : `${e} eventi`}` : ''),
+			/** @param {number} n */
+			newReplies: (n) => (n === 1 ? '1 nuova risposta' : `${n} nuove risposte`),
+			copyLink: 'Copia il link al thread',
+			linkCopied: 'Link copiato',
+			copyFailed: 'Il link non si è copiato: il browser non lo permette.',
+			yesterday: 'ieri',
 			theOwner: 'Il proprietario',
 			someone: 'Qualcuno',
 			/** @param {HistoryEntry} e */
@@ -1413,9 +1756,26 @@
 			hintStart: 'comment',
 			hintStop: 'stop',
 			gotIt: 'Got it',
-			history: 'History',
-			loading: 'Loading…',
 			restore: 'Restore',
+			sending: 'Sending…',
+			/** @param {string} m */
+			notSent: (m) => `Not sent: ${m}.`,
+			retry: 'Retry',
+			offline: 'the connection dropped',
+			edited: 'edited',
+			/** @param {string} t */
+			before: (t) => `Before the edit (${t})`,
+			showAll: 'Show all',
+			/** @param {number} n @param {number} e */
+			showReplies: (n, e) =>
+				`Show ${n === 1 ? '1 reply' : `${n} replies`}` +
+				(e ? ` and ${e === 1 ? '1 event' : `${e} events`}` : ''),
+			/** @param {number} n */
+			newReplies: (n) => (n === 1 ? '1 new reply' : `${n} new replies`),
+			copyLink: 'Copy the link to the thread',
+			linkCopied: 'Link copied',
+			copyFailed: 'The link was not copied: the browser does not allow it.',
+			yesterday: 'yesterday',
 			theOwner: 'The owner',
 			someone: 'Someone',
 			/** @param {HistoryEntry} e */

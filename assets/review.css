@@ -79,6 +79,10 @@ body {
 .chrome b {
 	font-weight: 600;
 }
+/* A class that sets display, like .btn, would otherwise beat the hidden attribute. */
+.chrome [hidden] {
+	display: none !important;
+}
 /* The bar. Every control is 32px high and centered on the 48px row. */
 .bar {
 	position: fixed;
@@ -482,17 +486,46 @@ kbd {
 	font-style: italic;
 }
 
-/* The boxes next to a point: a new comment and a thread. */
+/* The boxes next to a point: a new comment and a thread. Three bands: the head and the
+   composer stay, the conversation between them is the only thing that scrolls. */
 .popover {
 	position: fixed;
-	width: min(320px, calc(100vw - 16px));
+	width: min(340px, calc(100vw - 16px));
+	max-height: min(560px, calc(100dvh - 64px));
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
-	padding: var(--pad);
 	border-radius: var(--box-r);
 	background: #fff;
 	box-shadow: var(--shadow);
+}
+.popover:focus {
+	outline: none;
+}
+.popover .head {
+	flex: none;
+	padding: var(--pad);
+}
+.popover .body {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 0 var(--pad) var(--pad);
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+.popover .foot {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: var(--pad);
+	border-top: 1px solid var(--line);
+}
+.popover.draft .foot {
+	gap: 12px;
+	border-top: 0;
 }
 .who {
 	color: var(--muted);
@@ -508,15 +541,10 @@ kbd {
 	gap: 8px;
 	min-height: var(--ctl);
 }
-.msgs {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-	max-height: 50vh;
-	margin: 0;
-	padding: 0;
-	overflow-y: auto;
-	list-style: none;
+.copied {
+	color: var(--ok-ink);
+	font-size: 12px;
+	white-space: nowrap;
 }
 .msg {
 	display: flex;
@@ -529,15 +557,53 @@ kbd {
 	gap: 6px;
 	min-height: 20px;
 }
-/* The edit and delete buttons are 32px like every control, and their negative margins keep the
-   byline as tall as its text. They sit in the column of the close button. */
+.by .edited,
+.by .btn.link.edited {
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+.by .btn.link.edited[aria-expanded='true'] {
+	color: var(--ink);
+}
+/* Edit and delete show on the message under the pointer or the focus, always on touch. They are
+   32px like every control; the negative margins keep the byline as tall as its text, in the
+   column of the close button. */
 .by .acts {
 	display: flex;
 	margin: -6px 0 -6px auto;
+	opacity: 0;
+}
+.msg:hover .acts,
+.msg:focus-within .acts {
+	opacity: 1;
 }
 .msg .text {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+.msg .text.clamp {
+	display: -webkit-box;
+	-webkit-line-clamp: 8;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.btn.link {
+	height: auto;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+}
+.btn.link:hover {
+	background: none;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.msg .more {
+	align-self: flex-start;
+	margin-top: 2px;
+	font-size: 12px;
 }
 .confirm {
 	display: flex;
@@ -552,6 +618,48 @@ kbd {
 }
 .msg .row {
 	margin-top: 6px;
+}
+/* What happened to the thread, at its moment among the messages. */
+.sys {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 16px;
+}
+.sys svg {
+	width: 14px;
+	height: 14px;
+}
+.sys b {
+	color: var(--ink);
+}
+.sys .btn,
+.msg .by .btn.quiet:not(.icon) {
+	margin: -8px 0;
+}
+.gap {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.gap::before,
+.gap::after {
+	content: '';
+	flex: 1;
+	height: 1px;
+	background: var(--line);
+}
+.gap .btn {
+	color: var(--accent);
+	font-size: 12px;
+}
+.incoming {
+	position: sticky;
+	bottom: 0;
+	align-self: center;
+	box-shadow: 0 4px 12px rgb(14 23 38 / 0.16);
 }
 .resolved {
 	display: grid;
@@ -593,65 +701,68 @@ kbd {
 	align-items: flex-end;
 	gap: 8px;
 }
-
-/* The history of a thread, under its messages. */
-.history {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	max-height: 240px;
-	padding-top: 12px;
-	overflow-y: auto;
-	border-top: 1px solid var(--line);
+.btn.primary:disabled {
+	border-color: var(--sunk);
+	background: var(--sunk);
+	color: #8a94a6;
+	cursor: default;
 }
-.history-title {
+.err .btn.link {
+	color: var(--danger);
 	font-size: 12px;
-	line-height: 16px;
-	font-weight: 600;
-	color: var(--muted);
-}
-.history ol {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-.history li {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-	font-size: 12px;
-	line-height: 16px;
-	color: var(--muted);
-}
-.history li b {
-	color: var(--ink);
-}
-.history .line {
-	display: flex;
-	align-items: baseline;
-	gap: 8px;
-}
-.history .line .meta {
-	flex: none;
-}
-.history .restore {
-	display: flex;
-	justify-content: flex-end;
 }
 .was {
+	margin-top: 4px;
 	padding: 6px 10px;
 	border-radius: var(--ctl-r);
 	background: var(--sunk);
 	color: var(--ink);
+	font-size: 12px;
+	line-height: 18px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
-.btn.quiet.on {
-	background: var(--sunk);
-	color: var(--ink);
+.was span {
+	display: block;
+	color: var(--muted);
+}
+.sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
+/* Touch: no hover to reveal actions, no keyboard to hint at, a thumb instead of a pointer, and
+   iOS zooms into any field under 16px. */
+@media (hover: none) {
+	.by .acts {
+		opacity: 1;
+	}
+	.popover .keys {
+		display: none;
+	}
+}
+@media (pointer: coarse) {
+	.popover {
+		--ctl: 40px;
+	}
+	.popover .field {
+		font-size: 16px;
+	}
+}
+/* A phone: the box is a sheet from the bottom, where the thumb is. */
+@media (max-width: 640px) {
+	.popover {
+		left: 0 !important;
+		right: 0;
+		top: auto !important;
+		bottom: 0;
+		width: 100%;
+		max-height: 70dvh;
+		border-radius: var(--box-r) var(--box-r) 0 0;
+	}
 }
 
 /* The list of threads, under the bar. */

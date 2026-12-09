@@ -13,7 +13,10 @@ The rules of this repository.
   controls 32px high with radius 8, as in the bar; boxes padded 12 with radius 20, so inner
   corners run parallel to outer ones. A thread's number in the overlay takes the state color of
   its pin in `assets/frame.js`. Type and color are inherited from `.chrome`, never set with a
-  font shorthand on every element.
+  font shorthand on every element. Where the pointer is coarse the controls of the boxes grow to
+  40px and their fields to 16px (iOS zooms below that): the one exception to the scale.
+- A box of the overlay has one region that scrolls, between a head and a composer that stay. An
+  error that belongs to a field shows under it; the toast is only for the page.
 - The CLI runs on Node's type stripping: no `enum`, no parameter properties, imports with the
   `.ts` extension (enforced by `erasableSyntaxOnly` in `cli/tsconfig.json`).
 
