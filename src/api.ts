@@ -2,25 +2,43 @@
 // everything on mocks; the owner also manages the team, and purges. Every change is
 // written to the activity log with its author. Uploads are multipart: each file is a field named
 // `file:<relative path>`, plus the optional `entry` (the page `/<id>/` opens, default
-// `index.html`), `label` and `ttl` (seconds, or `none`) fields. Under a mock, its comments and
-// the guests invited to it.
+// `index.html`), `label` and `ttl` (seconds, or `none`) fields. A push names the version it was
+// made from in `base`, and is refused when a newer one came out meanwhile, unless `force`. Under a
+// mock, its comments, the guests invited to it, its proposals, and the files of each version and
+// proposal for `shard pull`.
 
 import {
 	type Manifest,
 	type UploadFile,
 	MAX_FILES,
 	MAX_TOTAL_BYTES,
+	contentType,
+	dropDir,
+	findProposal,
+	findVersion,
+	getFile,
 	getManifest,
 	isLive,
 	isValidId,
 	isValidPath,
 	latest,
 	listManifests,
+	locate,
+	mutate,
 	newId,
+	openProposals,
 	purge,
-	putManifest,
 	writeVersion,
 } from './mocks';
+import {
+	accept,
+	discard,
+	mergeOpen,
+	propose,
+	proposalView,
+	since,
+	versionFiles,
+} from './proposals';
 import { signal } from './live';
 import { claimLabel, origins } from './origins';
 import {
@@ -31,13 +49,22 @@ import {
 	listReviewers,
 	missingThreads,
 	purgeComments,
-	resolveInVersion,
+	resolveThreads,
 	revokeReviewer,
 	threadByNumber,
 } from './comments';
 import { hashKey } from './crypto';
 import { notifyComment } from './webhook';
-import { BadRequest, Forbidden, json, methodNotAllowed, readJson, withErrors } from './http';
+import {
+	BadRequest,
+	Conflict,
+	Forbidden,
+	PUBLIC_HEADERS,
+	json,
+	methodNotAllowed,
+	readJson,
+	withErrors,
+} from './http';
 import {
 	type Actor,
 	addMember,
@@ -125,7 +152,11 @@ async function route(
 			}),
 		});
 	}
-	if (parts[1] !== 'mocks' || parts.length > 6) return json({ error: 'not found' }, 404);
+	// File paths make the only routes deeper than six segments: …/versions/<n>/files/<path>.
+	const files = parts[5] === 'files' && (parts[3] === 'versions' || parts[3] === 'proposals');
+	if (parts[1] !== 'mocks' || (parts.length > 6 && !files)) {
+		return json({ error: 'not found' }, 404);
+	}
 	const bucket = env.MOCKS;
 
 	if (parts.length === 2) {
@@ -139,7 +170,7 @@ async function route(
 			});
 		}
 		if (request.method === 'POST') {
-			const { files, entry, label, ttl, message, resolves } = await readUpload(request);
+			const { files, entry, label, ttl, message, resolves } = await readUpload(request, false);
 			if (resolves.length > 0) throw new BadRequest('a new mock has no threads to resolve');
 			const now = new Date();
 			const id = newId();
@@ -154,6 +185,7 @@ async function route(
 						files: files.map((f) => f.path),
 						createdAt: now.toISOString(),
 						...(message ? { message } : {}),
+						by: actorName(actor),
 					},
 				],
 				createdAt: now.toISOString(),
@@ -171,6 +203,8 @@ async function route(
 	const id = parts[2];
 	const current = isValidId(id) ? await getManifest(bucket, id) : null;
 	if (!current) return json({ error: 'not found' }, 404);
+	if (parts[3] === 'proposals') return routeProposals(request, env, ctx, actor, current, parts);
+	if (parts[3] === 'versions') return versionFile(request, env, current, parts);
 	if (parts.length > 3) {
 		return routeReview(request, env, ctx, actor, current, parts[3], parts[4], parts[5]);
 	}
@@ -183,54 +217,90 @@ async function route(
 		}
 		case 'PUT': {
 			if (current.deletedAt) return json({ error: 'deleted' }, 410);
-			const { files, entry, label, ttl, message, resolves } = await readUpload(request);
+			const up = await readUpload(request, false);
 			// Checked before anything is written: a typo in --resolves must not leave a version out.
-			const missing = await missingThreads(env.DB, current.id, resolves);
+			const missing = await missingThreads(env.DB, current.id, up.resolves);
 			if (missing.length > 0) {
 				throw new BadRequest(`no thread numbered ${missing.join(', ')} on this mock`);
 			}
-			const version = {
-				n: latest(current).n + 1,
-				entry,
-				files: files.map((f) => f.path),
-				createdAt: now.toISOString(),
-				...(message ? { message } : {}),
+			// A push made from an older version would undo the newer ones: it goes out only when
+			// forced. Checked before the upload is stored and again on the manifest it lands on.
+			const behind = (m: Manifest) => {
+				const top = latest(m).n;
+				if (up.base === null || up.base >= top || up.force) return;
+				throw new Conflict(`version ${top} came out after version ${up.base}, this push's base`, {
+					latest: top,
+					base: up.base,
+					since: since(m, up.base),
+				});
 			};
-			const next: Manifest = {
-				...current,
-				label: label ?? current.label,
-				versions: [...current.versions, version],
-				updatedAt: now.toISOString(),
-				expiresAt: ttl === undefined ? current.expiresAt : ttl === null ? null : expiry(now, ttl),
-			};
-			await writeVersion(bucket, next, files);
-			await resolveInVersion(env.DB, current.id, resolves, {
+			behind(current);
+			const stored = await versionFiles(bucket, current, up.files);
+			let done;
+			try {
+				done = await mutate(bucket, current.id, (m) => {
+					behind(m);
+					const version = {
+						n: latest(m).n + 1,
+						entry: up.entry,
+						files: stored.files,
+						createdAt: now.toISOString(),
+						...(up.message ? { message: up.message } : {}),
+						dir: stored.dir,
+						...(Object.keys(stored.from).length > 0 ? { from: stored.from } : {}),
+						by: actorName(actor),
+					};
+					const next: Manifest = {
+						...m,
+						label: up.label ?? m.label,
+						versions: [...m.versions, version],
+						updatedAt: now.toISOString(),
+						expiresAt:
+							up.ttl === undefined ? m.expiresAt : up.ttl === null ? null : expiry(now, up.ttl),
+					};
+					return { next, result: version };
+				});
+			} catch (e) {
+				await dropDir(bucket, current.id, stored.dir);
+				throw e;
+			}
+			if (!done) return json({ error: 'not found' }, 404);
+			const version = done.result;
+			await resolveThreads(env.DB, current.id, up.resolves, {
 				by: actorName(actor),
 				version: version.n,
-				note: message ?? null,
+				note: up.message ?? null,
 			});
 			await log(env.DB, actor, 'mock.push', current.id, {
 				version: version.n,
-				...(resolves.length > 0 ? { resolves } : {}),
+				...(up.resolves.length > 0 ? { resolves: up.resolves } : {}),
+				...(up.force && up.base !== null && up.base < version.n - 1 ? { forced: up.base } : {}),
 			});
+			// Open proposals move onto the new version, or are marked as in conflict with it.
+			await mergeOpen(env, ctx, current.id);
 			// Pages open on the mock learn there is a newer version.
 			signal(env, ctx, current.id);
-			return json(view(next, app, now));
+			return json(view((await getManifest(bucket, current.id)) ?? done.manifest, app, now));
 		}
 		case 'PATCH': {
 			const body = await readJson(request);
-			const next: Manifest = { ...current, updatedAt: now.toISOString() };
-			if ('label' in body) next.label = parseLabel(body.label) ?? '';
+			const patch: Partial<Manifest> = {};
+			if ('label' in body) patch.label = parseLabel(body.label) ?? '';
 			if ('ttl' in body) {
 				const ttl = parseTtl(body.ttl);
-				next.expiresAt = ttl === null || ttl === undefined ? null : expiry(now, ttl);
+				patch.expiresAt = ttl === null || ttl === undefined ? null : expiry(now, ttl);
 			}
-			if (body.restore === true) next.deletedAt = null;
+			if (body.restore === true) patch.deletedAt = null;
 			if ('comments' in body) {
 				if (typeof body.comments !== 'boolean') throw new BadRequest('comments must be a boolean');
-				next.comments = body.comments;
+				patch.comments = body.comments;
 			}
-			await putManifest(bucket, next);
+			const done = await mutate(bucket, current.id, (m) => {
+				const next: Manifest = { ...m, ...patch, updatedAt: now.toISOString() };
+				return { next, result: next };
+			});
+			if (!done) return json({ error: 'not found' }, 404);
+			const next = done.manifest;
 			const changed = Object.fromEntries(
 				['label', 'ttl', 'restore', 'comments']
 					.filter((k) => k in body)
@@ -248,8 +318,12 @@ async function route(
 				await log(env.DB, actor, 'mock.purge', current.id, { label: current.label });
 				return new Response(null, { status: 204 });
 			}
-			const next: Manifest = { ...current, deletedAt: current.deletedAt ?? now.toISOString() };
-			await putManifest(bucket, next);
+			const done = await mutate(bucket, current.id, (m) => {
+				const next: Manifest = { ...m, deletedAt: m.deletedAt ?? now.toISOString() };
+				return { next, result: next };
+			});
+			if (!done) return json({ error: 'not found' }, 404);
+			const next = done.manifest;
 			await log(env.DB, actor, 'mock.remove', current.id);
 			return json(view(next, app, now));
 		}
@@ -258,7 +332,122 @@ async function route(
 	}
 }
 
-async function readUpload(request: Request) {
+// The proposals of a mock: list and create, read and update one, accept or discard it, and read
+// its files. Creating and updating take an upload like a push, with `base`, `message`,
+// `resolves` and `inherit`.
+async function routeProposals(
+	request: Request,
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	m: Manifest,
+	parts: string[],
+): Promise<Response> {
+	const app = origins(env).app;
+	const [, , , , item, action, ...rest] = parts;
+	if (item === undefined) {
+		if (request.method === 'GET') {
+			return json({ proposals: (m.proposals ?? []).map((p) => proposalView(p, app, m.id)) });
+		}
+		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+		const up = await readUpload(request, true);
+		const p = await propose(env, ctx, actor, m.id, {
+			files: up.files,
+			entry: up.entry,
+			base: up.base,
+			message: up.message ?? null,
+			resolves: up.resolves,
+			inherit: up.inherit,
+		});
+		return json(proposalView(p, app, m.id), 201);
+	}
+	if (!/^[1-9]\d{0,8}$/.test(item)) return json({ error: 'not found' }, 404);
+	const n = Number(item);
+	const p = findProposal(m, n);
+	if (!p) return json({ error: `no proposal ${n}` }, 404);
+	if (action === undefined) {
+		if (request.method === 'GET') return json(proposalView(p, app, m.id));
+		if (request.method !== 'PUT') return methodNotAllowed('GET, PUT');
+		const up = await readUpload(request, true);
+		const next = await propose(
+			env,
+			ctx,
+			actor,
+			m.id,
+			{
+				files: up.files,
+				entry: up.entry,
+				base: up.base,
+				message: up.message ?? null,
+				resolves: up.resolvesGiven ? up.resolves : null,
+				inherit: up.inherit,
+			},
+			n,
+		);
+		return json(proposalView(next, app, m.id));
+	}
+	if (action === 'files') {
+		if (request.method !== 'GET') return methodNotAllowed('GET');
+		return snapshotFile(env, m.id, p, rest);
+	}
+	if (rest.length > 0) return json({ error: 'not found' }, 404);
+	if (action === 'accept') {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		const { version, proposal } = await accept(env, ctx, actor, m.id, n);
+		return json({ version, proposal: proposalView(proposal, app, m.id) });
+	}
+	if (action === 'discard') {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		const body = await readJson(request);
+		if (body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') {
+			throw new BadRequest('reason must be text');
+		}
+		const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, MAX_MESSAGE) : '';
+		const decided = await discard(env, ctx, actor, m.id, n, reason || null);
+		return json(proposalView(decided, app, m.id));
+	}
+	return json({ error: 'not found' }, 404);
+}
+
+// `…/versions/<n>/files/<path>`: one file of a version, for `shard pull` and the MCP server.
+async function versionFile(request: Request, env: Env, m: Manifest, parts: string[]) {
+	const [, , , , item, action, ...rest] = parts;
+	if (action !== 'files' || !item || !/^[1-9]\d{0,8}$/.test(item)) {
+		return json({ error: 'not found' }, 404);
+	}
+	if (request.method !== 'GET') return methodNotAllowed('GET');
+	const v = findVersion(m, Number(item));
+	if (!v) return json({ error: `no version ${item}` }, 404);
+	return snapshotFile(env, m.id, v, rest);
+}
+
+async function snapshotFile(
+	env: Env,
+	id: string,
+	s: Parameters<typeof locate>[0],
+	segments: string[],
+): Promise<Response> {
+	let path: string;
+	try {
+		path = segments.map(decodeURIComponent).join('/');
+	} catch {
+		return json({ error: 'not found' }, 404);
+	}
+	if (!s.files.includes(path)) return json({ error: `no file ${path}` }, 404);
+	const obj = await getFile(env.MOCKS, id, locate(s, path), path);
+	if (!obj) return json({ error: `no file ${path}` }, 404);
+	return new Response(obj.body, {
+		headers: {
+			...PUBLIC_HEADERS,
+			'Content-Type': contentType(path),
+			'Cache-Control': 'no-store',
+		},
+	});
+}
+
+// With `inherit`, the files sent are only those that changed: the entry page may be one of the
+// base version's, checked once the two are put together.
+async function readUpload(request: Request, inherit: boolean) {
 	const type = request.headers.get('Content-Type') ?? '';
 	if (!type.startsWith('multipart/form-data')) throw new BadRequest('expected multipart/form-data');
 	const form = await request.formData();
@@ -274,16 +463,25 @@ async function readUpload(request: Request) {
 		total += body.byteLength;
 		files.push({ path, body });
 	}
-	if (files.length === 0) throw new BadRequest('no files');
+	const inherits = inherit && form.get('inherit') === '1';
+	if (files.length === 0 && !inherits) throw new BadRequest('no files');
 	if (files.length > MAX_FILES) throw new BadRequest(`more than ${MAX_FILES} files`);
 	if (total > MAX_TOTAL_BYTES) throw new BadRequest(`more than ${MAX_TOTAL_BYTES} bytes`);
 	const entry = form.get('entry') ?? 'index.html';
 	if (
 		typeof entry !== 'string' ||
 		!/\.html?$/i.test(entry) ||
-		!files.some((f) => f.path === entry)
+		(!inherits && !files.some((f) => f.path === entry))
 	) {
 		throw new BadRequest(`entry page is missing: ${String(entry)}`);
+	}
+	const baseField = form.get('base');
+	let base: number | null = null;
+	if (baseField !== null && baseField !== '') {
+		if (typeof baseField !== 'string' || !/^[1-9]\d{0,8}$/.test(baseField)) {
+			throw new BadRequest('base must be a version number');
+		}
+		base = Number(baseField);
 	}
 	const ttlField = form.get('ttl');
 	const message = form.get('message');
@@ -293,7 +491,12 @@ async function readUpload(request: Request) {
 	return {
 		files,
 		entry,
+		base,
+		force: form.get('force') === '1',
+		inherit: inherits,
 		message: message ? message.trim() : undefined,
+		// Absent and empty differ on a proposal's update: absent keeps the threads it answers.
+		resolvesGiven: form.get('resolves') !== null,
 		resolves: parseNumbers(form.get('resolves')),
 		label: parseLabel(form.get('label') ?? undefined),
 		ttl: ttlField === null ? undefined : parseTtl(ttlField === 'none' ? null : Number(ttlField)),
@@ -340,7 +543,9 @@ async function routeReview(
 			if (request.method !== 'POST') return methodNotAllowed('GET, POST');
 			if (m.deletedAt) return json({ error: 'deleted' }, 410);
 			const { reviewer, key } = await createReviewer(env.DB, m.id, await readJson(request));
-			if (!m.comments) await putManifest(env.MOCKS, { ...m, comments: true });
+			if (!m.comments) {
+				await mutate(env.MOCKS, m.id, (x) => ({ next: { ...x, comments: true }, result: null }));
+			}
 			await log(env.DB, actor, 'guest.invite', m.id, { name: reviewer.name });
 			return json({ ...reviewer, url: `${origins(env).app}/${m.id}/#r=${key}` }, 201);
 		}
@@ -477,6 +682,8 @@ function view(m: Manifest, app: string, now: Date) {
 	const { n, entry, files } = latest(m);
 	return {
 		...m,
+		proposals: (m.proposals ?? []).map((p) => proposalView(p, app, m.id)),
+		openProposals: openProposals(m).length,
 		version: n,
 		comments: m.comments ?? false,
 		entry,

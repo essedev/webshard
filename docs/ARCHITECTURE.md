@@ -17,10 +17,13 @@ webshard does not ask which, and serves and comments them the same way.
   path with a permanent redirect to the same path on the app. `workers.dev` and preview URLs are off, so there is no second
   way into the same links.
 - **R2**, the bucket named in `wrangler.jsonc`:
-  - `m/<id>/<n>/<path>`: the files of version `n` of the mock;
+  - `m/<id>/<dir>/<path>`: the files of a version or a proposal, each written to a directory
+    of its own (`<n>` for versions pushed before proposals existed);
   - `_meta/<id>.json`: the manifest, with `label`, `subdomain`, `versions` (each with `n`,
-    `entry`, `files`, `createdAt`, `message`), `comments`, `createdAt`, `updatedAt`,
-    `expiresAt`, `deletedAt`.
+    `entry`, `files`, `createdAt`, `message`, `dir`, `from`, `by`, `fromProposal`),
+    `proposals` ([features/PROPOSALS.md](features/PROPOSALS.md)), `comments`, `createdAt`,
+    `updatedAt`, `expiresAt`, `deletedAt`. `from` maps a file to the directory that already
+    holds its bytes, so an unchanged image is stored once.
 - **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
   offers): the review pages open on it, as hibernating WebSockets, to tell when something
   changed.
@@ -64,6 +67,15 @@ webshard does not ask which, and serves and comments them the same way.
   given on it keeps pointing at what the reviewer saw.
 - **Write order**: a new version writes its files, then the manifest that lists it. A reader
   never sees a manifest pointing at a missing file, and nothing is deleted on a push.
+- **Conditional manifest writes**: every change to a manifest is computed from the one it
+  replaces and written only over it (R2's `etagMatches`); a writer that loses the race reads
+  again and starts over (`mutate` in `src/mocks.ts`). Files go to a fresh directory before the
+  manifest names them, so the loser has overwritten nothing and its files are dropped. Two
+  pushes at once make two versions, never one that hides the other.
+- **A push names its base**: the version it was made from. One made from an older version than
+  the latest is refused (409, with the versions it would undo) unless forced, so a stale local
+  copy never replaces what the team published meanwhile. A push without a base, from an older
+  CLI, goes out as before.
 - **The owner's token, compared in constant time** (SHA-256 digests with `timingSafeEqual`):
   the root of trust; members' keys are checked by their digest in D1.
 - **No default host in the CLI**: the host comes from `shard login --url`, so a token never goes to

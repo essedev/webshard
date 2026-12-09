@@ -198,7 +198,7 @@ describe('serving', () => {
 		const m = await create({ 'index.html': '<p>x</p>' });
 		const html = await (await file(m)).text();
 		expect(html).toContain(
-			`<script src="/_webshard/frame.js" defer data-webshard-id="${m.id}" data-webshard-version="1" data-webshard-page="index.html" data-webshard-comments="" data-webshard-app="${BASE}"></script>`,
+			`<script src="/_webshard/frame.js" defer data-webshard-id="${m.id}" data-webshard-version="1" data-webshard-proposal="" data-webshard-page="index.html" data-webshard-comments="" data-webshard-app="${BASE}"></script>`,
 		);
 		const script = await SELF.fetch(`${await origin(m.id)}/_webshard/frame.js`);
 		expect(script.status).toBe(200);

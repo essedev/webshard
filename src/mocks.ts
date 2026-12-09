@@ -1,6 +1,11 @@
-// Storage of a mock in R2: the files of version `n` under `m/<id>/<n>/`, the manifest under
-// `_meta/<id>.json`. The manifest is the source of truth on whether a mock is served: a file
-// without a live manifest, or outside the versions it lists, is never returned.
+// Storage of a mock in R2: the files of each version and proposal under `m/<id>/<dir>/`, the
+// manifest under `_meta/<id>.json`. The manifest is the source of truth on whether a mock is
+// served: a file without a live manifest, or outside the versions and proposals it lists, is never
+// returned. Every write of a manifest is conditional on the one it was computed from (`mutate`),
+// so two writers never lose each other's version; files go to a directory of their own first, so
+// a writer that loses the race has overwritten nothing.
+
+import type { Files } from './merge';
 
 /** One upload of a mock: every push adds a version, and none is ever rewritten. */
 export interface Version {
@@ -12,6 +17,51 @@ export interface Version {
 	createdAt: string;
 	// What the push changed, in the words of whoever pushed it (`shard push -m`).
 	message?: string;
+	// Where its files are, under `m/<id>/`: absent on versions written before proposals, whose
+	// files are under their number.
+	dir?: string;
+	// Files whose bytes live in another directory of the mock: kept from an earlier version or
+	// proposal instead of copied, since R2 has no copy and a merge changes few files.
+	from?: Record<string, string>;
+	// Who pushed it or accepted the proposal it came from; absent on older versions.
+	by?: string;
+	// The proposal it was accepted from.
+	fromProposal?: number;
+}
+
+/** Where a proposal stands: open, open but unmergeable with the latest version, or decided. */
+export type ProposalState = 'open' | 'conflict' | 'accepted' | 'discarded';
+
+/**
+ * A set of files offered to the team on the mock's link without being served there: the link
+ * keeps serving the latest version until a member accepts it (docs/features/PROPOSALS.md).
+ */
+export interface Proposal {
+	n: number;
+	// The secret of its preview, `/<id>/~<token>/`: the team gets it through the API.
+	token: string;
+	// Bumped by every update, by whoever made it or by a merge onto a newer version.
+	rev: number;
+	// The version its files were made from, or merged onto.
+	base: number;
+	dir: string;
+	from?: Record<string, string>;
+	entry: string;
+	files: string[];
+	message: string | null;
+	// The thread numbers it answers, resolved when it is accepted.
+	resolves: number[];
+	by: string;
+	byMember: string | null;
+	state: ProposalState;
+	// The paths a merge onto the latest version left in conflict, while the state says so.
+	conflicts: string[];
+	createdAt: string;
+	updatedAt: string;
+	decidedBy?: string;
+	decidedAt?: string;
+	acceptedAs?: number;
+	reason?: string | null;
 }
 
 /** The record of a mock: its versions, the last one being the one `/<id>/` serves. */
@@ -23,6 +73,8 @@ export interface Manifest {
 	subdomain: string;
 	// Whether the comments overlay is on. Absent on mocks pushed before comments existed: off.
 	comments?: boolean;
+	// Absent on mocks that never had one.
+	proposals?: Proposal[];
 	createdAt: string;
 	updatedAt: string;
 	expiresAt: string | null;
@@ -80,37 +132,150 @@ export function findVersion(m: Manifest, n: number): Version | null {
 	return m.versions.find((v) => v.n === n) ?? null;
 }
 
+/** A proposal of a mock by its number, or null. */
+export function findProposal(m: Manifest, n: number): Proposal | null {
+	return m.proposals?.find((p) => p.n === n) ?? null;
+}
+
+/** The proposals still waiting for a decision. */
+export function openProposals(m: Manifest): Proposal[] {
+	return (m.proposals ?? []).filter((p) => p.state === 'open' || p.state === 'conflict');
+}
+
+/** The directory, under `m/<id>/`, of a version's or a proposal's files. */
+export function dirOf(s: Version | Proposal): string {
+	return s.dir ?? String(s.n);
+}
+
+/** The directory a file of a version or a proposal is stored under. */
+export function locate(s: Version | Proposal, path: string): string {
+	return s.from?.[path] ?? dirOf(s);
+}
+
+/** A fresh directory for files about to be written, never one a manifest already lists. */
+export function newDir(prefix: string): string {
+	return `${prefix}-${newId().slice(0, 12)}`;
+}
+
 const metaKey = (id: string) => `_meta/${id}.json`;
-const fileKey = (id: string, n: number, path: string) => `m/${id}/${n}/${path}`;
+const fileKey = (id: string, dir: string, path: string) => `m/${id}/${dir}/${path}`;
 
 export async function getManifest(bucket: R2Bucket, id: string): Promise<Manifest | null> {
+	return (await readManifest(bucket, id))?.manifest ?? null;
+}
+
+/** The manifest with the ETag a conditional write of it needs. */
+export async function readManifest(
+	bucket: R2Bucket,
+	id: string,
+): Promise<{ manifest: Manifest; etag: string } | null> {
 	const obj = await bucket.get(metaKey(id));
-	return obj ? ((await obj.json()) as Manifest) : null;
+	return obj ? { manifest: (await obj.json()) as Manifest, etag: obj.etag } : null;
 }
 
-export async function putManifest(bucket: R2Bucket, m: Manifest): Promise<void> {
-	await bucket.put(metaKey(m.id), JSON.stringify(m), {
+/**
+ * Writes a manifest; with `etag`, only over the manifest it was computed from, and false when
+ * someone wrote another one in between.
+ */
+export async function putManifest(bucket: R2Bucket, m: Manifest, etag?: string): Promise<boolean> {
+	const written = await bucket.put(metaKey(m.id), JSON.stringify(m), {
 		httpMetadata: { contentType: 'application/json' },
+		...(etag ? { onlyIf: { etagMatches: etag } } : {}),
 	});
+	return written !== null;
 }
 
-export function getFile(bucket: R2Bucket, id: string, n: number, path: string, onlyIf?: Headers) {
-	return bucket.get(fileKey(id, n, path), onlyIf ? { onlyIf } : undefined);
+/** How many times `mutate` reads again after losing a race before it gives up. */
+const MUTATE_TRIES = 8;
+
+/**
+ * Applies `change` to the current manifest and writes the result only over that manifest: when
+ * another writer got there first, it reads again and applies `change` again, so a change is
+ * always computed from what it replaces. `change` throws to give up. Null when there is no mock.
+ */
+export async function mutate<T>(
+	bucket: R2Bucket,
+	id: string,
+	change: (m: Manifest) => { next: Manifest; result: T } | Promise<{ next: Manifest; result: T }>,
+): Promise<{ manifest: Manifest; result: T } | null> {
+	for (let attempt = 0; attempt < MUTATE_TRIES; attempt++) {
+		const current = await readManifest(bucket, id);
+		if (!current) return null;
+		const { next, result } = await change(current.manifest);
+		if (await putManifest(bucket, next, current.etag)) return { manifest: next, result };
+	}
+	throw new Error(`manifest of ${id}: too many writers at once`);
 }
 
-// Writes the files of the manifest's last version, then the manifest that lists it: a reader
-// never sees a manifest pointing at a missing file. Older versions stay untouched.
+export function getFile(bucket: R2Bucket, id: string, dir: string, path: string, onlyIf?: Headers) {
+	return bucket.get(fileKey(id, dir, path), onlyIf ? { onlyIf } : undefined);
+}
+
+/** Writes files under a directory of a mock; the manifest that lists them comes after. */
+export async function writeFiles(
+	bucket: R2Bucket,
+	id: string,
+	dir: string,
+	files: UploadFile[],
+): Promise<void> {
+	for (const f of files) {
+		await bucket.put(fileKey(id, dir, f.path), f.body, {
+			httpMetadata: { contentType: contentType(f.path) },
+		});
+	}
+}
+
+/** The files of a version or a proposal, read whole: what a merge works on. */
+export async function readFiles(
+	bucket: R2Bucket,
+	id: string,
+	s: Version | Proposal,
+): Promise<Files> {
+	const out: Files = new Map();
+	for (const path of s.files) {
+		const obj = await bucket.get(fileKey(id, locate(s, path), path));
+		if (!obj) throw new Error(`m/${id}/${locate(s, path)}/${path} is missing`);
+		out.set(path, new Uint8Array(await obj.arrayBuffer()));
+	}
+	return out;
+}
+
+/** Where each file of a version or a proposal is, with its ETag: equal ETags, equal bytes. */
+export async function statFiles(
+	bucket: R2Bucket,
+	id: string,
+	s: Version | Proposal,
+): Promise<Map<string, { key: string; etag: string }>> {
+	const etags = new Map<string, string>();
+	for (const dir of new Set(s.files.map((p) => locate(s, p)))) {
+		let cursor: string | undefined;
+		do {
+			const page = await bucket.list({ prefix: `m/${id}/${dir}/`, cursor });
+			for (const o of page.objects) etags.set(o.key, o.etag);
+			cursor = page.truncated ? page.cursor : undefined;
+		} while (cursor);
+	}
+	const out = new Map<string, { key: string; etag: string }>();
+	for (const path of s.files) {
+		const key = fileKey(id, locate(s, path), path);
+		out.set(path, { key, etag: etags.get(key) ?? '' });
+	}
+	return out;
+}
+
+/** Files left behind by a write that lost its race: no manifest will ever list them. */
+export function dropDir(bucket: R2Bucket, id: string, dir: string): Promise<void> {
+	return deletePrefix(bucket, `m/${id}/${dir}/`);
+}
+
+// The first version of a new mock: its files, then the manifest that lists it. A fresh id has no
+// manifest to race with.
 export async function writeVersion(
 	bucket: R2Bucket,
 	manifest: Manifest,
 	files: UploadFile[],
 ): Promise<void> {
-	const { n } = latest(manifest);
-	for (const f of files) {
-		await bucket.put(fileKey(manifest.id, n, f.path), f.body, {
-			httpMetadata: { contentType: contentType(f.path) },
-		});
-	}
+	await writeFiles(bucket, manifest.id, dirOf(latest(manifest)), files);
 	await putManifest(bucket, manifest);
 }
 

@@ -6,6 +6,7 @@
 import { PUBLIC_HEADERS, notFound } from './http';
 import { PAGE_CSP, homePage, language } from './pages';
 import {
+	type Proposal,
 	type Version,
 	contentType,
 	findVersion,
@@ -14,6 +15,8 @@ import {
 	isLive,
 	isValidId,
 	latest,
+	locate,
+	openProposals,
 } from './mocks';
 import type { Origins } from './origins';
 
@@ -23,13 +26,16 @@ type Resolved =
 			kind: 'file';
 			id: string;
 			subdomain: string;
-			version: Version;
+			version: Version | Proposal;
+			// Set when the files are a proposal's, served at its secret path.
+			proposal: number | null;
 			path: string;
 			comments: boolean;
 	  };
 
-// `/<id>/<path>` is the last version, `/<id>/@<n>/<path>` version n. `@` is outside the
-// characters a file path may use, so a version segment never shadows a file of the mock.
+// `/<id>/<path>` is the last version, `/<id>/@<n>/<path>` version n, `/<id>/~<token>/<path>` an
+// open proposal, whose token only the team gets. `@` and `~` are outside the characters a file
+// path may use, so these segments never shadow a file of the mock.
 // On a mock's subdomain, `label` must be that mock's: another mock's id under it is not found.
 async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | null> {
 	const [, id = '', ...rest] = url.pathname.split('/');
@@ -38,14 +44,23 @@ async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | n
 	if (!manifest || !isLive(manifest)) return null;
 	if (label !== undefined && manifest.subdomain !== label) return null;
 
-	let version = latest(manifest);
+	let version: Version | Proposal = latest(manifest);
+	let proposal: number | null = null;
 	let base = `/${id}/`;
 	const pinned = /^@([1-9]\d{0,8})$/.exec(rest[0] ?? '');
+	const offered = /^~([0-9A-Za-z]{22})$/.exec(rest[0] ?? '');
 	if (pinned) {
 		const found = findVersion(manifest, Number(pinned[1]));
 		if (!found) return null;
 		version = found;
 		base = `/${id}/@${found.n}/`;
+		rest.shift();
+	} else if (offered) {
+		const found = openProposals(manifest).find((p) => p.token === offered[1]);
+		if (!found) return null;
+		version = found;
+		proposal = found.n;
+		base = `/${id}/~${found.token}/`;
 		rest.shift();
 	}
 
@@ -68,6 +83,7 @@ async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | n
 		id,
 		subdomain: manifest.subdomain,
 		version,
+		proposal,
 		path,
 		comments: manifest.comments ?? false,
 	};
@@ -147,7 +163,7 @@ export async function serveMockFile(
 	headers.set('Cache-Control', 'private, no-cache');
 
 	if (!isHtml(r.path)) {
-		const obj = await getFile(env.MOCKS, r.id, r.version.n, r.path, request.headers);
+		const obj = await getFile(env.MOCKS, r.id, locate(r.version, r.path), r.path, request.headers);
 		if (!obj) return notFound();
 		obj.writeHttpMetadata(headers);
 		headers.set('ETag', obj.httpEtag);
@@ -155,11 +171,12 @@ export async function serveMockFile(
 		return new Response(request.method === 'HEAD' ? null : obj.body, { headers });
 	}
 
-	const obj = await getFile(env.MOCKS, r.id, r.version.n, r.path);
+	const obj = await getFile(env.MOCKS, r.id, locate(r.version, r.path), r.path);
 	if (!obj) return notFound();
 	obj.writeHttpMetadata(headers);
-	// The script carries whether comments are on: turning them on must not get a 304.
-	const etag = `"${obj.etag}-f${r.comments ? 1 : 0}"`;
+	// The script carries whether comments are on and what it shows: neither may get a 304 from
+	// a copy that said otherwise.
+	const etag = `"${obj.etag}-f${r.comments ? 1 : 0}${r.proposal === null ? '' : `p${r.proposal}`}"`;
 	headers.set('ETag', etag);
 	if (request.headers.get('If-None-Match') === etag || request.method === 'HEAD') {
 		await obj.body.cancel();
@@ -167,7 +184,8 @@ export async function serveMockFile(
 	}
 	const script =
 		`<script src="/_webshard/frame.js" defer data-webshard-id="${r.id}" ` +
-		`data-webshard-version="${r.version.n}" data-webshard-page="${escapeAttr(r.path)}" ` +
+		`data-webshard-version="${r.proposal === null ? r.version.n : (r.version as Proposal).base}" ` +
+		`data-webshard-proposal="${r.proposal ?? ''}" data-webshard-page="${escapeAttr(r.path)}" ` +
 		`data-webshard-comments="${r.comments ? '1' : ''}" data-webshard-app="${escapeAttr(o.app)}"></script>`;
 	return new HTMLRewriter()
 		.onDocument({ end: (end) => void end.append(script, { html: true }) })

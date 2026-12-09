@@ -10,7 +10,7 @@
 
 import { hashKey } from './crypto';
 import { BadRequest, Forbidden } from './http';
-import { type Manifest, findVersion, newId } from './mocks';
+import { type Manifest, findProposal, findVersion, newId } from './mocks';
 import { type Member, memberByKey } from './team';
 
 const KEY_PATTERN = /^[0-9A-Za-z_-]{22,64}$/;
@@ -61,6 +61,7 @@ interface CommentRow {
 	resolved_by: string | null;
 	resolved_version: number | null;
 	resolved_note: string | null;
+	proposal: number | null;
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
@@ -77,6 +78,8 @@ export interface CommentView {
 	parentId: string | null;
 	deleted: boolean;
 	version: number;
+	// The proposal it was written on, or null for a thread on a version.
+	proposal: number | null;
 	page: string;
 	anchor: unknown;
 	body: string;
@@ -201,6 +204,7 @@ export async function createComment(
 	}
 	let place: {
 		version: number;
+		proposal: number | null;
 		page: string;
 		anchor: string;
 		parent: string | null;
@@ -220,18 +224,36 @@ export async function createComment(
 		if (teamOnly && author.kind !== 'member') {
 			throw new Forbidden('only members write team-only comments');
 		}
-		const version = findVersion(manifest, Number(input.version));
-		if (!version) throw new BadRequest('unknown version');
+		// A proposal exists only for the team, and so do the threads written on it.
+		let snapshot: { files: string[] };
+		let version: number;
+		let proposal: number | null = null;
+		if (input.proposal !== undefined && input.proposal !== null) {
+			if (author.kind !== 'member') throw new Forbidden('only members comment on proposals');
+			const p = findProposal(manifest, Number(input.proposal));
+			if (!p || (p.state !== 'open' && p.state !== 'conflict')) {
+				throw new BadRequest('unknown proposal');
+			}
+			snapshot = p;
+			version = p.base;
+			proposal = p.n;
+		} else {
+			const v = findVersion(manifest, Number(input.version));
+			if (!v) throw new BadRequest('unknown version');
+			snapshot = v;
+			version = v.n;
+		}
 		const page = input.page;
-		if (typeof page !== 'string' || !version.files.includes(page) || !/\.html?$/i.test(page)) {
+		if (typeof page !== 'string' || !snapshot.files.includes(page) || !/\.html?$/i.test(page)) {
 			throw new BadRequest('unknown page');
 		}
 		place = {
-			version: version.n,
+			version,
+			proposal,
 			page,
 			anchor: parseAnchor(input.anchor),
 			parent: null,
-			teamOnly,
+			teamOnly: teamOnly || proposal !== null,
 		};
 	}
 	const body = parseBody(input.body);
@@ -267,6 +289,7 @@ export async function createComment(
 		resolved_by: null,
 		resolved_version: null,
 		resolved_note: null,
+		proposal: place.proposal,
 		created_at: now,
 		updated_at: now,
 		deleted_at: null,
@@ -277,10 +300,10 @@ export async function createComment(
 		.prepare(
 			`INSERT INTO comments (id, mock_id, version, page, anchor, body, author_key_hash,
 			 author_name, reviewer_id, member_id, team_only, parent_id, created_at, updated_at, number,
-			 request_id)
+			 request_id, proposal)
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
 			   CASE WHEN ?12 IS NULL THEN
-			     (SELECT COALESCE(MAX(number), 0) + 1 FROM comments WHERE mock_id = ?2) END, ?15)
+			     (SELECT COALESCE(MAX(number), 0) + 1 FROM comments WHERE mock_id = ?2) END, ?15, ?16)
 			 ON CONFLICT (mock_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
 			 RETURNING number`,
 		)
@@ -300,6 +323,7 @@ export async function createComment(
 			row.created_at,
 			row.updated_at,
 			requestId,
+			row.proposal,
 		)
 		.first<{ number: number | null }>();
 	// Nothing inserted: the same request won a race with this one.
@@ -678,12 +702,33 @@ export async function missingThreads(
 	return numbers.filter((n) => !found.has(n));
 }
 
-/** Resolves the threads with these numbers as done in a pushed version, with its note. */
-export async function resolveInVersion(
+/** The thread numbers among `numbers` that were written on proposal `proposal`. */
+export async function proposalThreads(
+	db: D1Database,
+	mockId: string,
+	proposal: number,
+	numbers: number[],
+): Promise<number[]> {
+	if (numbers.length === 0) return [];
+	const { results } = await db
+		.prepare(
+			`SELECT number FROM comments WHERE mock_id = ? AND parent_id IS NULL AND proposal = ?
+			 AND number IN (${numbers.map(() => '?').join(', ')})`,
+		)
+		.bind(mockId, proposal, ...numbers)
+		.all<{ number: number }>();
+	return results.map((r) => r.number);
+}
+
+/**
+ * Resolves the threads with these numbers, with a note: done in a version (a push, an accepted
+ * proposal), or with no version when an update of a proposal answers threads written on it.
+ */
+export async function resolveThreads(
 	db: D1Database,
 	mockId: string,
 	numbers: number[],
-	resolution: { by: string; version: number; note: string | null },
+	resolution: { by: string; version: number | null; note: string | null },
 ): Promise<void> {
 	if (numbers.length === 0) return;
 	const now = new Date().toISOString();
@@ -779,6 +824,7 @@ function toView(row: CommentRow, identity: Identity): CommentView {
 			mayResolve(row, identity),
 		teamOnly: row.team_only === 1,
 		number: row.number,
+		proposal: row.proposal ?? null,
 		resolution: row.resolved_at
 			? { by: row.resolved_by, version: row.resolved_version, note: row.resolved_note }
 			: null,

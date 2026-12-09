@@ -8,6 +8,15 @@ export class BadRequest extends Error {}
 /** Thrown when the caller's identity may not make a write: a JSON 403. */
 export class Forbidden extends Error {}
 
+/** Thrown when a write would undo someone else's: a JSON 409 with what the caller needs to catch up. */
+export class Conflict extends Error {
+	detail: Record<string, unknown>;
+	constructor(message: string, detail: Record<string, unknown> = {}) {
+		super(message);
+		this.detail = detail;
+	}
+}
+
 // On every public response: the link is the only secret, so it must not travel in a Referer
 // to the fonts or CDNs a mock loads, and search engines must not keep it.
 /** The headers every public response carries. */
@@ -66,13 +75,14 @@ export async function readJson(request: Request): Promise<Record<string, unknown
 	throw new BadRequest('expected a JSON object');
 }
 
-/** BadRequest and Forbidden as JSON errors; anything else propagates to the Workers logs. */
+/** BadRequest, Forbidden and Conflict as JSON errors; anything else propagates to the Workers logs. */
 export async function withErrors(handler: () => Promise<Response>): Promise<Response> {
 	try {
 		return await handler();
 	} catch (e) {
 		if (e instanceof BadRequest) return json({ error: e.message }, 400);
 		if (e instanceof Forbidden) return json({ error: e.message }, 403);
+		if (e instanceof Conflict) return json({ error: e.message, ...e.detail }, 409);
 		throw e;
 	}
 }

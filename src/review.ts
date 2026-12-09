@@ -11,7 +11,8 @@ import {
 	updateComment,
 } from './comments';
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
-import { getManifest, isLive, isValidId, latest } from './mocks';
+import { getManifest, isLive, isValidId, latest, openProposals } from './mocks';
+import { proposalView } from './proposals';
 import { joinRoom, signal } from './live';
 import { origins } from './origins';
 import { notifyComment } from './webhook';
@@ -75,7 +76,17 @@ export async function handleReview(
 						n: v.n,
 						createdAt: v.createdAt,
 						message: v.message ?? null,
+						by: v.by ?? null,
+						fromProposal: v.fromProposal ?? null,
 					})),
+					// Proposals exist only for the team: anyone else gets none, not even a count.
+					...(identity.kind === 'member'
+						? {
+								proposals: openProposals(manifest).map((p) =>
+									proposalView(p, origins(env).app, id),
+								),
+							}
+						: {}),
 					comments: await listComments(env.DB, id, identity),
 				});
 			}
