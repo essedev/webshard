@@ -603,7 +603,7 @@ code {
 }
 .mrow {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 72px 168px 140px 110px;
+	grid-template-columns: minmax(0, 1fr) 72px 200px 140px 110px;
 	align-items: center;
 	gap: 16px;
 	min-height: 56px;
@@ -619,10 +619,14 @@ code {
 	font-size: 12px;
 	font-weight: 600;
 }
+/* Comments, proposals and a conflict mark may not fit on one line: they wrap inside the cell
+   instead of running into the next column. */
 .mopen {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 8px;
+	gap: 4px 8px;
+	min-width: 0;
 }
 a.mrow:hover {
 	background: var(--sunk);

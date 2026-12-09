@@ -641,13 +641,24 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 	}
 	const moved = hidden.size > 0 ? closeGaps(b, frames) : new Map<string, number>();
 	const kept = (id: string | null) => id === null || !hidden.has(id);
+	// How far right each section's frames still reach once hidden ones are gone.
+	const rights = new Map<string | null, number>();
+	for (const f of frames) rights.set(f.section, Math.max(rights.get(f.section) ?? 0, f.x + f.w));
 	return {
 		id: b.id,
 		title: b.title,
 		rev: b.rev,
 		by: b.by,
 		updatedAt: b.updatedAt,
-		sections: b.sections,
+		// A row that lost frames is narrower: its section shrinks to what it still holds.
+		sections:
+			hidden.size === 0
+				? b.sections
+				: b.sections.map((section) => {
+						const right = rights.get(section.id);
+						if (right === undefined) return section;
+						return { ...section, w: Math.min(section.w, right - section.x + PAD) };
+					}),
 		frames,
 		notes: b.notes
 			.filter((n) => kept(n.near))

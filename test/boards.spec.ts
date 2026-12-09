@@ -275,6 +275,8 @@ describe('boards', () => {
 			['about c', stored.c.x - stored.p.w - 120],
 		]);
 		expect(guest.order).toEqual(['a', 'c']);
+		const view = guest as unknown as { sections: { w: number }[] };
+		expect(view.sections[0].w).toBe(b.sections[0].w - stored.p.w - 120);
 	});
 
 	it('show the version a proposal became once accepted', async () => {

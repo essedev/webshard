@@ -959,7 +959,8 @@
 					team && v.fromProposal
 						? T.fromProposal(v.fromProposal, v.proposedBy ? person(v.proposedBy) : null)
 						: '';
-				const msg = [v.message ?? '', from].filter(Boolean).join(' · ');
+				// Where the version came from first: a long message is cut at the end of the line.
+				const msg = [from, v.message ?? ''].filter(Boolean).join(' · ');
 				return h(
 					'button',
 					{

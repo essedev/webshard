@@ -598,11 +598,12 @@
 	function naming(m) {
 		const label = (m.label || '').replace(/\/+$/, '');
 		if (!label) return { name: m.id, where: '' };
-		if (!label.includes('/')) return { name: label, where: '' };
+		if (!label.includes('/')) return { name: label.replace(/\.html?$/i, '') || label, where: '' };
 		const parts = label.split('/');
 		let name = parts.pop() ?? label;
 		if (/^index\.html?$/i.test(name) && parts.length > 0) name = parts.pop() ?? name;
-		return { name, where: label };
+		// Without the extension, as the CLI and the boards name a shard.
+		return { name: name.replace(/\.html?$/i, '') || name, where: label };
 	}
 
 	// A board names a frame as the server does for whoever opens the board: the last part of the
