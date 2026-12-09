@@ -20,13 +20,22 @@ import { parseArgs } from 'node:util';
 import { type Files, type Labels, isText, mergeFiles } from '../src/merge.ts';
 import {
 	type Activity,
+	type Board,
+	type BoardInput,
+	type BoardShard,
 	type Comment,
+	type FrameInput,
 	type Proposal,
+	type QuickShard,
 	type Since,
 	type VersionInfo,
+	addFrame,
+	boardInput,
 	count,
+	describeBoard,
 	folderName,
 	formatActivity,
+	formatBoard,
 	formatComments,
 	formatDate,
 	formatProposals,
@@ -38,6 +47,10 @@ import {
 	parseDuration,
 	parseInvite,
 	parseShardLink,
+	parseSize,
+	boardPages,
+	quickBoard,
+	resolveFrames,
 } from './lib.ts';
 
 const CONFIG_DIR = join(homedir(), '.config', 'webshard');
@@ -55,6 +68,9 @@ const WITH_FILE = join(CONFIG_DIR, 'with.json');
 // What each registered path was last synced with: its own file, so registry.json keeps the
 // format (path to id) that older versions of the CLI read and write.
 const BASES_FILE = join(CONFIG_DIR, 'bases.json');
+// Each board file pushed: the board it made and the revision last read, so pushing the file again
+// replaces that board at the same link, and is refused when someone changed it meanwhile.
+const BOARDS_FILE = join(CONFIG_DIR, 'boards.json');
 
 const HELP = `shard - self-hosted artifacts for any HTML, on webshard
 
@@ -100,6 +116,29 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
   shard team rm <name>             Removes a member: their keys stop, their comments stay (owner)
   shard log [<id|path>] [--limit n] Who did what, newest first
   shard login [--url https://host]  Saves the server and the token, or a team invite (from stdin)
+
+Boards lay pages of shards side by side at one link: the variants of a proposal, the screens of
+a flow, one page at two widths. They show the shards live; a pinned version stays pinned.
+<shard> is a pushed path, a link or an id; <board> is a board file pushed, a link or an id.
+  shard board new "<title>" <shard>... [--proposals] [--pages] [--at 390|1440|WxH]...
+            [--section "title"] [--order] [--ttl 30d] [--no-copy]
+      One section with a frame per shard, and prints the link. --proposals puts each open
+      proposal next to the latest version; --pages shows every page of each shard, so the links
+      between them become arrows; each --at is a width, in a section of its own when there are
+      several; --order makes the frames a sequence to play.
+  shard board push <board.json> [--ttl 30d] [--new] [--force]
+      The board a JSON layout describes (docs/features/BOARDS.md), at the same link when that
+      file was pushed before. A frame's "shard" may be a path pushed, relative to the file, or a
+      link. Refused when the board changed since it was last read; --force replaces it anyway.
+  shard board add <board> <shard> [--page p] [--version n | --proposal n] [--at W[xH]]
+            [--section "title"] [--title "..."]
+      One more frame, at the end of that section (a new one when no section has that title) or
+      of the last one; without --at, as wide as the frame before it.
+  shard board show <board>         Sections and frames with their ids, notes, order and arrows
+  shard board ls [--all]           Live boards (--all: also removed and expired)
+  shard board title <board> "<title>"  Renames it
+  shard board rm <board> [--purge]  Stops serving it (--purge: deletes it for good)
+  shard board restore <board>      Serves a removed board again
 
 Config: WEBSHARD_URL and WEBSHARD_TOKEN, or ${CONFIG_FILE}.`;
 
@@ -1141,6 +1180,309 @@ async function login(given: string | undefined) {
 	console.log(`saved in ${CONFIG_FILE}, ${server} accepts the key`);
 }
 
+/** A board file pushed: the board it made and the revision last read of it. */
+interface BoardRef {
+	id: string;
+	rev: number;
+}
+
+const readBoards = () => readJsonFile<Record<string, BoardRef>>(BOARDS_FILE, {});
+
+// A 400 from the board routes is a layout the server cannot honor: its message is the whole
+// story for whoever composed it, so it is printed alone.
+async function boardApi<T>(method: string, path: string, body?: object): Promise<T> {
+	try {
+		const res = await api(method, path, body);
+		return (res.status === 204 ? undefined : await res.json()) as T;
+	} catch (e) {
+		if (e instanceof ApiError && e.status === 400 && typeof e.body.error === 'string') {
+			throw new Error(e.body.error);
+		}
+		throw e;
+	}
+}
+
+async function getBoard(id: string): Promise<Board> {
+	try {
+		return await boardApi<Board>('GET', `/boards/${id}`);
+	} catch (e) {
+		if (e instanceof ApiError && e.status === 404) throw new Error(`no board ${id}`);
+		throw e;
+	}
+}
+
+const changed = (id: string) =>
+	`the board changed since you read it: shard board show ${id} to see it, then push again` +
+	' (--force replaces it as it is)';
+
+/** The board a board file pushed, a link or an id names. */
+async function resolveBoard(target: string): Promise<string> {
+	if (existsSync(target)) {
+		const known = (await readBoards())[await realpath(target)];
+		if (!known)
+			throw new Error(`${target} was never pushed as a board: shard board push ${target}`);
+		return known.id;
+	}
+	const link = parseShardLink(target);
+	if (link) return link.id;
+	throw new Error(`${target} is neither a board file pushed nor a board link or id`);
+}
+
+/** The shard a path pushed (relative to `from`), a link or an id names, and a link's proposal. */
+async function shardRef(
+	target: string,
+	from = process.cwd(),
+): Promise<{ id: string; proposal: number | null }> {
+	const full = resolve(from, target);
+	if (existsSync(full)) {
+		const found = await registered(full);
+		if (!found) throw new Error(`${target} was never pushed or pulled: shard push ${target}`);
+		return { id: found.id, proposal: null };
+	}
+	const link = parseShardLink(target);
+	if (link) return link;
+	throw new Error(`${target} is neither a pushed file nor a shard link or id`);
+}
+
+function printBoard(b: Board, noCopy: unknown): void {
+	console.log(describeBoard(b));
+	if (!b.live) console.warn('  not served: it was removed or has expired');
+	if (!noCopy && copy(b.url)) console.log('  link copied');
+}
+
+// `board push`: the layout of a JSON file, as a new board or over the one that file made, named
+// with the revision last read so a change someone made meanwhile is never overwritten unseen.
+async function boardPush(file: string, values: Record<string, unknown>) {
+	if (!existsSync(file)) throw new Error(`${file} does not exist`);
+	const key = await realpath(file);
+	let raw: unknown;
+	try {
+		raw = JSON.parse(await readFile(key, 'utf8'));
+	} catch (e) {
+		throw new Error(`${file} is not JSON: ${e instanceof Error ? e.message : String(e)}`);
+	}
+	// A first pass names the shards; each is resolved once, then the layout is built with them.
+	const names = new Set<string>();
+	resolveFrames(raw, (s) => {
+		names.add(s);
+		return { id: s, proposal: null };
+	});
+	const refs = new Map<string, { id: string; proposal: number | null }>();
+	for (const name of names) refs.set(name, await shardRef(name, dirname(key)));
+	const { rev: _ignored, ...layout } = resolveFrames(raw, (s) => refs.get(s)!);
+	const ttl = values.ttl === undefined ? undefined : parseDuration(values.ttl as string);
+
+	const boards = await readBoards();
+	const known = values.new ? undefined : boards[key];
+	let board: Board | undefined;
+	if (known) {
+		try {
+			board = await boardApi<Board>(
+				'PUT',
+				`/boards/${known.id}`,
+				values.force ? layout : { ...layout, rev: known.rev },
+			);
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 409) throw new Error(changed(known.id));
+			if (e instanceof ApiError && e.status === 404) {
+				console.warn('the previous board was deleted: this push makes a new one');
+			} else {
+				const now = await getBoard(known.id).catch(() => null);
+				if (now?.deletedAt) {
+					throw new Error(
+						`the board of ${file} was removed: "shard board restore ${file}" serves it again,` +
+							' --new gives the file a new board',
+					);
+				}
+				throw e;
+			}
+		}
+		if (board && ttl !== undefined) {
+			board = await boardApi<Board>('PATCH', `/boards/${board.id}`, { ttl });
+		}
+	}
+	board ??= await boardApi<Board>('POST', '/boards', {
+		...layout,
+		...(ttl !== undefined ? { ttl } : {}),
+	});
+	boards[key] = { id: board.id, rev: board.rev };
+	await writePrivate(BOARDS_FILE, boards);
+	printBoard(board, values['no-copy']);
+}
+
+// `board new`: the quick board, one section of the shards named, built by `quickBoard`.
+async function boardNew(title: string, targets: string[], values: Record<string, unknown>) {
+	const at = ((values.at as string[] | undefined) ?? []).map(parseSize);
+	const shards: QuickShard[] = [];
+	for (const target of targets) {
+		const ref = await shardRef(target);
+		const m = values.proposals || values.pages ? await getMock(ref.id) : undefined;
+		const open = (m?.proposals ?? []).filter((p) => p.state === 'open' || p.state === 'conflict');
+		if (values.proposals && open.length === 0) console.warn(`${target} has no open proposals`);
+		shards.push({
+			id: ref.id,
+			proposal: ref.proposal,
+			open: open.map((p) => ({ n: p.n, by: p.by, message: p.message })),
+			pages: m ? boardPages(m.entry, m.files) : [],
+		});
+	}
+	const layout = quickBoard(title, shards, {
+		at,
+		proposals: Boolean(values.proposals),
+		pages: Boolean(values.pages),
+		section: values.section as string | undefined,
+		order: Boolean(values.order),
+	});
+	const ttl = values.ttl === undefined ? undefined : parseDuration(values.ttl as string);
+	const board = await boardApi<Board>('POST', '/boards', {
+		...layout,
+		...(ttl !== undefined ? { ttl } : {}),
+	});
+	printBoard(board, values['no-copy']);
+}
+
+// `board add`: read, append, write with the revision read. A change that lands in between is
+// someone else's append or edit: the frame is added again on top of it, a few times at most.
+async function boardAdd(
+	target: string,
+	shard: string,
+	frame: Omit<FrameInput, 'shard'>,
+	section?: string,
+) {
+	const id = await resolveBoard(target);
+	const ref = await shardRef(shard);
+	const pinned = frame.version !== undefined || frame.proposal !== undefined;
+	const added: FrameInput = {
+		shard: ref.id,
+		...(!pinned && ref.proposal !== null ? { proposal: ref.proposal } : {}),
+		...frame,
+	};
+	for (let attempt = 1; ; attempt++) {
+		const before = await getBoard(id);
+		if (before.deletedAt) throw new Error(`the board was removed: shard board restore ${target}`);
+		const layout: BoardInput = addFrame(boardInput(before), added, section);
+		try {
+			const next = await boardApi<Board>('PUT', `/boards/${id}`, layout);
+			const known = new Set(before.frames.map((f) => f.id));
+			const f = next.frames.find((x) => !known.has(x.id));
+			const s = next.sections.find((x) => x.id === f?.section);
+			console.log(describeBoard(next));
+			console.log(`  added ${f?.id}, ${f?.w}x${f?.h}, to "${s?.title || s?.id}"`);
+			return;
+		} catch (e) {
+			if (!(e instanceof ApiError) || e.status !== 409) throw e;
+			if (attempt === 3) throw new Error(changed(id));
+		}
+	}
+}
+
+async function boardShow(target: string) {
+	const id = await resolveBoard(target);
+	const b = await getBoard(id);
+	const shards: Record<string, BoardShard> = {};
+	for (const shard of new Set(b.frames.map((f) => f.shard))) {
+		try {
+			const m = await getMock(shard);
+			const state = m.deletedAt ? 'removed' : m.live ? 'live' : 'expired';
+			shards[shard] = { label: m.label, url: m.url, state };
+		} catch (e) {
+			if (!(e instanceof ApiError) || e.status !== 404) throw e;
+		}
+	}
+	console.log(formatBoard(b, shards));
+	// Reading the board is what lets a board file go over it: its next push starts from here.
+	const boards = await readBoards();
+	const files = Object.keys(boards).filter((k) => boards[k].id === id);
+	for (const k of files) boards[k].rev = b.rev;
+	if (files.length > 0) await writePrivate(BOARDS_FILE, boards);
+}
+
+async function board(sub: string | undefined, args: string[], values: Record<string, unknown>) {
+	const need = (n: number) => {
+		if (args.length !== n) throw new Error(`usage: see "shard --help"`);
+	};
+	const number = (value: unknown, what: string) => {
+		if (value === undefined) return undefined;
+		if (typeof value !== 'string' || !/^[1-9]\d{0,8}$/.test(value)) {
+			throw new Error(`${what} must be a number, not "${String(value)}"`);
+		}
+		return Number(value);
+	};
+	switch (sub) {
+		case 'new':
+			if (args.length < 2) throw new Error('usage: shard board new "<title>" <shard>...');
+			return boardNew(args[0], args.slice(1), values);
+		case 'push':
+			need(1);
+			return boardPush(args[0], values);
+		case 'add': {
+			need(2);
+			const at = (values.at as string[] | undefined) ?? [];
+			if (at.length > 1) throw new Error('board add takes one --at');
+			const version = number(values.version, '--version');
+			const proposal = number(values.proposal, '--proposal');
+			if (version !== undefined && proposal !== undefined) {
+				throw new Error('--version or --proposal, not both');
+			}
+			const size = at.length === 1 ? parseSize(at[0]) : undefined;
+			return boardAdd(
+				args[0],
+				args[1],
+				{
+					...(values.page !== undefined ? { page: values.page as string } : {}),
+					...(version !== undefined ? { version } : {}),
+					...(proposal !== undefined ? { proposal } : {}),
+					...(size ? { width: size.width, ...(size.height ? { height: size.height } : {}) } : {}),
+					...(values.title !== undefined ? { title: values.title as string } : {}),
+				},
+				values.section as string | undefined,
+			);
+		}
+		case 'show':
+			need(1);
+			return boardShow(args[0]);
+		case 'ls': {
+			need(0);
+			const { boards } = await boardApi<{ boards: Board[] }>(
+				'GET',
+				`/boards${values.all ? '?all=1' : ''}`,
+			);
+			if (boards.length === 0) return console.log('no boards');
+			return console.log(boards.map(describeBoard).join('\n'));
+		}
+		case 'title': {
+			need(2);
+			const id = await resolveBoard(args[0]);
+			return console.log(
+				describeBoard(await boardApi<Board>('PATCH', `/boards/${id}`, { title: args[1] })),
+			);
+		}
+		case 'rm': {
+			need(1);
+			const id = await resolveBoard(args[0]);
+			if (values.purge) {
+				await boardApi('DELETE', `/boards/${id}?purge=1`);
+				const boards = await readBoards();
+				for (const k of Object.keys(boards)) if (boards[k].id === id) delete boards[k];
+				await writePrivate(BOARDS_FILE, boards);
+				return console.log(`${id} deleted for good`);
+			}
+			return console.log(describeBoard(await boardApi<Board>('DELETE', `/boards/${id}`)));
+		}
+		case 'restore': {
+			need(1);
+			const id = await resolveBoard(args[0]);
+			return console.log(
+				describeBoard(await boardApi<Board>('PATCH', `/boards/${id}`, { restore: true })),
+			);
+		}
+		default:
+			throw new Error(
+				'usage: shard board new|push|add|show|ls|title|rm|restore, see "shard --help"',
+			);
+	}
+}
+
 async function main() {
 	const { positionals, values } = parseArgs({
 		allowPositionals: true,
@@ -1161,6 +1503,15 @@ async function main() {
 			// `--propose` alone creates a proposal; the number after it, a positional, names one.
 			propose: { type: 'boolean' },
 			proposal: { type: 'string' },
+			// Boards.
+			at: { type: 'string', multiple: true },
+			proposals: { type: 'boolean' },
+			pages: { type: 'boolean' },
+			section: { type: 'string' },
+			order: { type: 'boolean' },
+			page: { type: 'string' },
+			version: { type: 'string' },
+			title: { type: 'string' },
 			help: { type: 'boolean', short: 'h' },
 		},
 	});
@@ -1173,9 +1524,9 @@ async function main() {
 		if (!/^[1-9]\d{0,8}$/.test(value)) throw new Error(`${what} must be a number, not "${value}"`);
 		return Number(value);
 	};
-	const proposal = number(values.proposal as string | undefined, '--proposal');
-
 	if (!command || values.help) return console.log(HELP);
+	if (command === 'board') return board(args[0], args.slice(1), values);
+	const proposal = number(values.proposal as string | undefined, '--proposal');
 	switch (command) {
 		case 'push': {
 			if (values.propose && args.length === 2) {

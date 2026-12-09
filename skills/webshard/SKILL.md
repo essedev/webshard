@@ -1,6 +1,6 @@
 ---
 name: webshard
-description: Use when the user wants to share an HTML page, mock, prototype or document for feedback, publish or update a mock, send a link to a client or colleague, read the comments left on a mock, apply the feedback, or answer and resolve comments. Also when they say "push the mock", "what did they say on the mock", "apply the comments", "propose a change", "propose a version", "make a variant", "pull the mock", "accept the proposal".
+description: Use when the user wants to share an HTML page, mock, prototype or document for feedback, publish or update a mock, send a link to a client or colleague, read the comments left on a mock, apply the feedback, or answer and resolve comments. Also when they say "push the mock", "what did they say on the mock", "apply the comments", "propose a change", "propose a version", "make a variant", "pull the mock", "accept the proposal", "put the variants side by side", "make a board", "show the flow", "compare on a board".
 ---
 
 # webshard: the review loop
@@ -58,6 +58,47 @@ others have open proposals (`shard proposals <file>`).
   version's, which the CLI prints). Never drop a side silently; when the two intents cannot
   coexist, ask the user which wins. Then look at the page and push (or `--propose <n>`) again.
   A push with markers left is refused.
+
+## Boards
+
+A board lays pages of shards side by side at one link. Make one when the user wants to compare or
+walk through several pages: the variants of a proposal, the screens of a flow, one page on a phone
+and on a desktop. Send the board's link instead of several shard links.
+
+- **Variants:** `shard board new "<title>" <file> --proposals` puts every open proposal next to the
+  latest version.
+- **A flow:** `shard board new "<title>" <file> --pages --order` shows every page of the shard in
+  a sequence, with an arrow where a page links to another.
+- **Two widths:** `shard board new "<title>" <file> --at 390 --at 1440`, a section per width.
+- **One more frame:** `shard board add <board> <file> [--page p] [--proposal n] [--section "..."]`.
+- **Anything else:** write the layout as JSON and `shard board push <board.json>`:
+
+  ```json
+  {
+  	"title": "Checkout",
+  	"sections": [
+  		{
+  			"title": "Phone",
+  			"frames": [
+  				{ "id": "now", "shard": "shop.html", "width": 390 },
+  				{ "id": "p2", "shard": "shop.html", "proposal": 2, "width": 390, "title": "Anna's" },
+  				{ "shard": "shop.html", "page": "pay.html", "version": 3, "width": 390 }
+  			]
+  		}
+  	],
+  	"notes": [{ "text": "One screen to pay", "near": "p2" }],
+  	"order": "sections"
+  }
+  ```
+
+  A frame's `shard` is a pushed path (relative to the file), a link or an id; no `version` or
+  `proposal` means the latest version, no `page` the entry page, no `width` 1440. Pushing the same
+  file again keeps the link; if someone changed the board meanwhile it is refused:
+  `shard board show <board>`, then push again or tell the user.
+
+A board shows the shards live: a new version of a shard appears on it, so it never needs pushing
+again for that; a frame pinned to a version (`--version n`) stays on it. Proposals on a board are
+seen by the team only: a client opening it sees an empty frame in their place.
 
 Other commands: `shard versions <file>` (every version, who pushed it, the proposal it came from),
 `shard log <file>` (who did what), `shard open <file>` (open it in the browser as yourself),

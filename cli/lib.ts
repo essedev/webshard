@@ -374,3 +374,341 @@ export function folderName(label: string, id: string): string {
 export function hasConflictMarkers(text: string): boolean {
 	return /^<{7} .*$[\s\S]*?^={7}$[\s\S]*?^>{7} /m.test(text);
 }
+
+/** A frame of a board as the API stores it, placed. */
+export interface BoardFrame {
+	id: string;
+	shard: string;
+	version: number | null;
+	proposal: number | null;
+	page: string | null;
+	title: string | null;
+	section: string | null;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	// Placed by hand: rebuilding the layout keeps its position.
+	placed?: true;
+}
+
+/** A board as `/_api/boards/<id>` returns it. */
+export interface Board {
+	id: string;
+	url: string;
+	live: boolean;
+	title: string;
+	sections: { id: string; title: string; note: string | null }[];
+	frames: BoardFrame[];
+	notes: { id: string; text: string; by: string | null; near: string | null }[];
+	arrows: { from: string; to: string; kind: 'link' | 'fork' }[];
+	order: string[];
+	rev: number;
+	by: string;
+	updatedAt: string;
+	expiresAt: string | null;
+	deletedAt: string | null;
+}
+
+/** A frame as a composer sends it: the shard and what of it to show; the server places it. */
+export interface FrameInput {
+	id?: string;
+	shard: string;
+	version?: number;
+	proposal?: number;
+	page?: string;
+	title?: string;
+	width?: number;
+	height?: number;
+	x?: number;
+	y?: number;
+}
+
+/** A board's layout as a composer sends it (docs/features/BOARDS.md). */
+export interface BoardInput {
+	title?: string;
+	sections: { id?: string; title?: string; note?: string; frames: FrameInput[] }[];
+	notes?: { id?: string; text: string; by?: string; near?: string }[];
+	order?: 'sections' | string[];
+	rev?: number;
+}
+
+/** The width a page renders at on a board, and its height when given. */
+export interface Size {
+	width: number;
+	height?: number;
+}
+
+/** `390`, `1440` or `390x844` as a frame's size. */
+export function parseSize(value: string): Size {
+	const match = /^(\d{3,4})(?:x(\d{3,4}))?$/.exec(value.trim());
+	if (!match) throw new Error(`invalid size "${value}": use a width like 390 or 1440, or 390x844`);
+	return match[2]
+		? { width: Number(match[1]), height: Number(match[2]) }
+		: { width: Number(match[1]) };
+}
+
+const TITLE_MAX = 200;
+const clip = (text: string) =>
+	text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 3)}...` : text;
+
+/** A shard named on the command line, with what `board new` needs to know of it. */
+export interface QuickShard {
+	id: string;
+	// The proposal the link named (`?p=<n>`): that frame shows it instead of the latest version.
+	proposal: number | null;
+	// The open proposals of the shard, for --proposals.
+	open: { n: number; by: string; message: string | null }[];
+	// Its pages, the entry first, for --pages.
+	pages: string[];
+}
+
+/**
+ * The layout `shard board new` sends: one section with a frame per shard, or one section per
+ * width when several are asked for. With `proposals` each shard's open proposals follow its
+ * latest version, so the server draws a fork to each; with `pages` each page of a shard gets a
+ * frame, so the links between them become arrows.
+ */
+export function quickBoard(
+	title: string,
+	shards: QuickShard[],
+	opts: { at?: Size[]; proposals?: boolean; pages?: boolean; section?: string; order?: boolean },
+): BoardInput {
+	const frames: FrameInput[] = [];
+	for (const s of shards) {
+		const pages = opts.pages && s.pages.length > 0 ? s.pages : [null];
+		for (const [i, page] of pages.entries()) {
+			// The entry page is the shard's default: leaving it out keeps the frame on it if it moves.
+			const on = page !== null && i > 0 ? { page } : {};
+			if (opts.proposals) {
+				frames.push({ shard: s.id, ...on });
+				for (const p of s.open) {
+					const what = `Proposal ${p.n} by ${p.by}${p.message ? `: ${p.message}` : ''}`;
+					frames.push({ shard: s.id, proposal: p.n, ...on, title: clip(what) });
+				}
+			} else {
+				frames.push({
+					shard: s.id,
+					...on,
+					...(s.proposal !== null ? { proposal: s.proposal } : {}),
+				});
+			}
+		}
+	}
+	const sizes = opts.at && opts.at.length > 0 ? opts.at : [undefined];
+	const sections = sizes.map((size) => {
+		const label =
+			sizes.length > 1 && size
+				? `${opts.section ? `${opts.section}, ` : ''}${size.width} px`
+				: (opts.section ?? '');
+		return {
+			...(label ? { title: label } : {}),
+			frames: frames.map((f) => ({
+				...f,
+				...(size ? { width: size.width } : {}),
+				...(size?.height ? { height: size.height } : {}),
+			})),
+		};
+	});
+	return { title, sections, ...(opts.order ? { order: 'sections' as const } : {}) };
+}
+
+/**
+ * A stored board back as a composer's layout, to change and send again. Positions are left out:
+ * the server places every frame again, so one added to a section pushes the next ones down
+ * instead of overlapping them. A board read in section order stays so, the added frame included.
+ */
+export function boardInput(b: Board): BoardInput {
+	const sections = b.sections.map((s) => ({
+		id: s.id,
+		...(s.title ? { title: s.title } : {}),
+		...(s.note ? { note: s.note } : {}),
+		frames: b.frames
+			.filter((f) => f.section === s.id)
+			.map((f): FrameInput => ({
+				id: f.id,
+				shard: f.shard,
+				...(f.version !== null ? { version: f.version } : {}),
+				...(f.proposal !== null ? { proposal: f.proposal } : {}),
+				...(f.page !== null ? { page: f.page } : {}),
+				...(f.title !== null ? { title: f.title } : {}),
+				width: f.w,
+				height: f.h,
+				...(f.placed ? { x: f.x, y: f.y } : {}),
+			})),
+	}));
+	const reading = sections.flatMap((s) => s.frames.map((f) => f.id!));
+	const bySections =
+		b.order.length > 0 &&
+		b.order.length === reading.length &&
+		b.order.every((id, i) => id === reading[i]);
+	return {
+		title: b.title,
+		sections,
+		notes: b.notes.map((n) => ({
+			id: n.id,
+			text: n.text,
+			...(n.by ? { by: n.by } : {}),
+			...(n.near ? { near: n.near } : {}),
+		})),
+		...(bySections ? { order: 'sections' as const } : b.order.length > 0 ? { order: b.order } : {}),
+		rev: b.rev,
+	};
+}
+
+// Sections, frames and notes share one space of ids on a board.
+function freeId(prefix: string, input: BoardInput): string {
+	const taken = new Set<string>();
+	for (const s of input.sections) {
+		if (s.id) taken.add(s.id);
+		for (const f of s.frames) if (f.id) taken.add(f.id);
+	}
+	for (const n of input.notes ?? []) if (n.id) taken.add(n.id);
+	let i = 1;
+	while (taken.has(`${prefix}${i}`)) i++;
+	return `${prefix}${i}`;
+}
+
+/**
+ * A layout with one more frame: at the end of the section of that title (a new one at the bottom
+ * when none has it), or of the last section. Without a width it takes the width of the last
+ * frame of its section, so a frame added to a phone section is a phone too.
+ */
+export function addFrame(input: BoardInput, frame: FrameInput, section?: string): BoardInput {
+	const sections = input.sections.map((s) => ({ ...s, frames: [...s.frames] }));
+	const next = { ...input, sections };
+	let target = section
+		? sections.find((s) => (s.title ?? '').trim().toLowerCase() === section.trim().toLowerCase())
+		: sections.at(-1);
+	if (!target) {
+		target = { id: freeId('s', next), title: section, frames: [] };
+		sections.push(target);
+	}
+	const last = target.frames.at(-1);
+	const sized =
+		frame.width === undefined && last?.width !== undefined
+			? { ...frame, width: last.width, height: last.height }
+			: frame;
+	target.frames.push({ ...sized, id: frame.id ?? freeId('f', next) });
+	return next;
+}
+
+/**
+ * A board file's layout with each frame's shard as an id: `resolve` turns a local path or a link
+ * into the shard, and a link's proposal (`?p=<n>`) holds when the frame names no version or
+ * proposal of its own.
+ */
+export function resolveFrames(
+	input: unknown,
+	resolve: (shard: string) => { id: string; proposal: number | null },
+): BoardInput {
+	if (!input || typeof input !== 'object' || Array.isArray(input)) {
+		throw new Error('a board file holds a JSON object: {"title": ..., "sections": [...]}');
+	}
+	const layout = input as BoardInput;
+	if (!Array.isArray(layout.sections)) throw new Error('a board file needs "sections", a list');
+	return {
+		...layout,
+		sections: layout.sections.map((s, si) => {
+			if (!s || typeof s !== 'object' || !Array.isArray(s.frames)) {
+				throw new Error(`section ${si + 1} needs "frames", a list`);
+			}
+			return {
+				...s,
+				frames: s.frames.map((f) => {
+					if (!f || typeof f !== 'object' || typeof f.shard !== 'string') {
+						throw new Error(`a frame of section ${si + 1} needs "shard": a path, a link or an id`);
+					}
+					const found = resolve(f.shard);
+					const pinned = f.version !== undefined || f.proposal !== undefined;
+					return {
+						...f,
+						shard: found.id,
+						...(!pinned && found.proposal !== null ? { proposal: found.proposal } : {}),
+					};
+				}),
+			};
+		}),
+	};
+}
+
+/** A board in a few lines: its link, state, revision, size, title and dates. */
+export function describeBoard(b: Board): string {
+	const state = b.deletedAt ? 'removed' : b.live ? 'live' : 'expired';
+	return [
+		b.url,
+		`  ${state}, rev ${b.rev}, ${count(b.frames.length, 'frame')}` +
+			(b.sections.length > 1 ? ` in ${b.sections.length} sections` : '') +
+			`, "${b.title}"`,
+		`  updated ${formatDate(b.updatedAt)} by ${b.by}, expires ${formatDate(b.expiresAt)}`,
+	].join('\n');
+}
+
+/** A shard a board shows, as `shard board show` names it: its label, link and state. */
+export interface BoardShard {
+	label: string;
+	url: string;
+	state: 'live' | 'removed' | 'expired';
+}
+
+/**
+ * A board as an agent or a person reads it before changing it: the shards it shows, each once
+ * with its link, then each section with its frames (id, shard, page, what of it, size, title),
+ * the notes, the reading order and the arrows. A shard missing from `shards` is gone for good.
+ */
+export function formatBoard(b: Board, shards: Record<string, BoardShard>): string {
+	const out = [describeBoard(b), '', 'Shards:'];
+	const name = (id: string) => shards[id]?.label || id;
+	for (const id of new Set(b.frames.map((f) => f.shard))) {
+		const s = shards[id];
+		out.push(
+			s
+				? `- ${name(id)}: ${s.url}${s.state === 'live' ? '' : ` (${s.state})`}`
+				: `- ${id}: deleted`,
+		);
+	}
+	for (const s of b.sections) {
+		out.push('', `## ${s.title || '(untitled section)'} [${s.id}]`);
+		if (s.note) out.push(`  ${s.note}`);
+		for (const f of b.frames.filter((x) => x.section === s.id)) {
+			const what =
+				f.proposal !== null
+					? `proposal ${f.proposal}`
+					: f.version !== null
+						? `version ${f.version}`
+						: 'latest version';
+			out.push(
+				`- ${f.id}: ${name(f.shard)}, ${f.page ?? 'entry page'}, ${what},` +
+					` ${f.w}x${f.h}` +
+					(f.title ? `, "${f.title}"` : ''),
+			);
+		}
+	}
+	if (b.notes.length > 0) {
+		out.push('', 'Notes:');
+		for (const n of b.notes) {
+			out.push(
+				`- ${n.id}${n.near ? ` near ${n.near}` : ''}${n.by ? ` by ${n.by}` : ''}: ${n.text}`,
+			);
+		}
+	}
+	out.push(
+		'',
+		b.order.length > 0
+			? `Order: ${b.order.join(' > ')} (plays as a sequence)`
+			: 'Order: none (not a sequence)',
+	);
+	if (b.arrows.length > 0) {
+		out.push('Arrows:');
+		for (const a of b.arrows) {
+			out.push(`- ${a.from} > ${a.to}, ${a.kind === 'link' ? 'a link' : 'a proposal of it'}`);
+		}
+	}
+	return out.join('\n');
+}
+
+/** The pages of a shard a board can show, its entry first, then the others by path. */
+export function boardPages(entry: string, files: string[]): string[] {
+	const others = files.filter((f) => f !== entry && /\.html?$/i.test(f)).sort();
+	return [entry, ...others];
+}

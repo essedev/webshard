@@ -176,6 +176,8 @@ async function boardDetail(env: Env, b: Board, app: string) {
 					title: f.title,
 					width: f.w,
 					height: f.h,
+					// A frame placed by hand keeps x and y, to send back on update_board.
+					...(f.placed ? { x: f.x, y: f.y } : {}),
 				})),
 		})),
 		notes: b.notes.map((n) => ({ id: n.id, text: n.text, near: n.near, by: n.by })),
@@ -320,6 +322,12 @@ const layoutArgs = {
 								.describe(
 									'The window height, 280 to 4000; a phone, tablet or desktop window for that width when absent.',
 								),
+							x: z
+								.number()
+								.int()
+								.optional()
+								.describe('Only to keep a frame get_board returned with x and y: placed by hand.'),
+							y: z.number().int().optional().describe('With x.'),
 						}),
 					)
 					.describe('The frames of the row, left to right.'),

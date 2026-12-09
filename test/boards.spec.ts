@@ -117,6 +117,16 @@ describe('boards', () => {
 		expect(b.order).toEqual(['home', 'plans', 'pay', 'f4']);
 	});
 
+	it('keep a frame placed by hand where it was put, and say so', async () => {
+		const id = await shard({ 'index.html': 'x' });
+		const res = await api('POST', '/boards', {
+			sections: [{ frames: [{ shard: id }, { shard: id, x: 5000, y: 40 }] }],
+		});
+		const b = (await res.json()) as Board & { frames: (Frame & { placed?: boolean })[] };
+		expect(b.frames[0].placed).toBeUndefined();
+		expect(b.frames[1]).toMatchObject({ x: 5000, y: 40, placed: true });
+	});
+
 	it('refuse what they cannot show', async () => {
 		const id = await shard(FLOW);
 		const bad = async (body: object) => (await api('POST', '/boards', body)).status;

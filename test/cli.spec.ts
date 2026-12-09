@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+	type Board,
 	type Comment,
 	type Proposal,
+	addFrame,
+	boardInput,
+	boardPages,
 	count,
+	describeBoard,
+	formatBoard,
+	parseSize,
+	quickBoard,
+	resolveFrames,
 	folderName,
 	formatActivity,
 	formatComments,
@@ -392,5 +401,243 @@ describe('hasConflictMarkers', () => {
 		);
 		expect(hasConflictMarkers('<<<<<<< local\nonly an opening\n')).toBe(false);
 		expect(hasConflictMarkers('<p>=======</p>')).toBe(false);
+	});
+});
+
+describe('parseSize', () => {
+	it('takes a width, or a width and a height', () => {
+		expect(parseSize('390')).toEqual({ width: 390 });
+		expect(parseSize('390x844')).toEqual({ width: 390, height: 844 });
+		for (const v of ['', 'wide', '39', '390x', 'x844', '1440px'])
+			expect(() => parseSize(v), v).toThrow();
+	});
+});
+
+describe('quickBoard', () => {
+	const a = { id: 'A', proposal: null, open: [], pages: ['index.html', 'cart.html'] };
+	const b = {
+		id: 'B',
+		proposal: null,
+		open: [
+			{ n: 1, by: 'Anna', message: 'dense table' },
+			{ n: 3, by: 'Luca', message: null },
+		],
+		pages: ['index.html'],
+	};
+
+	it('puts one frame per shard in one section, a link to a proposal on that proposal', () => {
+		expect(quickBoard('T', [a, { ...b, proposal: 3 }], {})).toEqual({
+			title: 'T',
+			sections: [{ frames: [{ shard: 'A' }, { shard: 'B', proposal: 3 }] }],
+		});
+	});
+
+	it('follows each latest version with its open proposals, titled by who and what', () => {
+		const layout = quickBoard('T', [b], { proposals: true, section: 'Variants', order: true });
+		expect(layout.order).toBe('sections');
+		expect(layout.sections).toEqual([
+			{
+				title: 'Variants',
+				frames: [
+					{ shard: 'B' },
+					{ shard: 'B', proposal: 1, title: 'Proposal 1 by Anna: dense table' },
+					{ shard: 'B', proposal: 3, title: 'Proposal 3 by Luca' },
+				],
+			},
+		]);
+	});
+
+	it('gives each width its own section, and every page with pages', () => {
+		const layout = quickBoard('T', [a], {
+			pages: true,
+			at: [{ width: 390 }, { width: 1440, height: 1000 }],
+		});
+		expect(layout.sections).toEqual([
+			{
+				title: '390 px',
+				frames: [
+					{ shard: 'A', width: 390 },
+					{ shard: 'A', page: 'cart.html', width: 390 },
+				],
+			},
+			{
+				title: '1440 px',
+				frames: [
+					{ shard: 'A', width: 1440, height: 1000 },
+					{ shard: 'A', page: 'cart.html', width: 1440, height: 1000 },
+				],
+			},
+		]);
+	});
+});
+
+describe('boardPages', () => {
+	it('lists the entry first, then the other pages, and no other files', () => {
+		expect(boardPages('home.html', ['b.html', 'style.css', 'home.html', 'a/x.htm'])).toEqual([
+			'home.html',
+			'a/x.htm',
+			'b.html',
+		]);
+	});
+});
+
+const stored: Board = {
+	id: 'BOARD',
+	url: 'https://h/BOARD/',
+	live: true,
+	title: 'Checkout',
+	sections: [
+		{ id: 's1', title: 'Phone', note: null },
+		{ id: 's2', title: 'Desktop', note: 'wide' },
+	],
+	frames: [
+		{
+			id: 'f1',
+			shard: 'A',
+			version: null,
+			proposal: null,
+			page: null,
+			title: null,
+			section: 's1',
+			x: 80,
+			y: 110,
+			w: 390,
+			h: 842,
+		},
+		{
+			id: 'f2',
+			shard: 'A',
+			version: 2,
+			proposal: null,
+			page: 'cart.html',
+			title: 'Cart',
+			section: 's1',
+			x: 590,
+			y: 110,
+			w: 390,
+			h: 842,
+		},
+		{
+			id: 'f3',
+			shard: 'A',
+			version: null,
+			proposal: 4,
+			page: null,
+			title: null,
+			section: 's2',
+			x: 80,
+			y: 1252,
+			w: 1440,
+			h: 900,
+		},
+	],
+	notes: [{ id: 'n1', text: 'One screen to pay', by: 'Anna', near: 'f2' }],
+	arrows: [
+		{ from: 'f1', to: 'f2', kind: 'link' },
+		{ from: 'f1', to: 'f3', kind: 'fork' },
+	],
+	order: ['f1', 'f2', 'f3'],
+	rev: 5,
+	by: 'owner',
+	updatedAt: '2026-12-09T10:00:00.000Z',
+	expiresAt: null,
+	deletedAt: null,
+};
+
+describe('boardInput and addFrame', () => {
+	it('turn a stored board back into a layout, without positions, section order kept', () => {
+		const input = boardInput(stored);
+		expect(input.rev).toBe(5);
+		expect(input.order).toBe('sections');
+		expect(input.sections[0].frames[1]).toEqual({
+			id: 'f2',
+			shard: 'A',
+			version: 2,
+			page: 'cart.html',
+			title: 'Cart',
+			width: 390,
+			height: 842,
+		});
+		expect(input.sections[1]).toMatchObject({ id: 's2', title: 'Desktop', note: 'wide' });
+		expect(input.notes).toEqual([{ id: 'n1', text: 'One screen to pay', by: 'Anna', near: 'f2' }]);
+		expect(boardInput({ ...stored, order: ['f3', 'f1'] }).order).toEqual(['f3', 'f1']);
+		expect(boardInput({ ...stored, order: [] }).order).toBeUndefined();
+	});
+
+	it('appends to the section of that title, as wide as the frame before it', () => {
+		const next = addFrame(boardInput(stored), { shard: 'B' }, 'phone');
+		expect(next.sections[0].frames[2]).toEqual({ shard: 'B', id: 'f4', width: 390, height: 842 });
+		expect(boardInput(stored).sections[0].frames).toHaveLength(2);
+	});
+
+	it('appends to the last section by default, and opens a new one for an unknown title', () => {
+		const last = addFrame(boardInput(stored), { shard: 'B', width: 1024 });
+		expect(last.sections[1].frames.at(-1)).toEqual({ shard: 'B', width: 1024, id: 'f4' });
+		const fresh = addFrame(boardInput(stored), { shard: 'B' }, 'Tablet');
+		expect(fresh.sections[2]).toEqual({
+			id: 's3',
+			title: 'Tablet',
+			frames: [{ shard: 'B', id: 'f4' }],
+		});
+	});
+});
+
+describe('resolveFrames', () => {
+	const resolve = (s: string) =>
+		s === 'shop.html'
+			? { id: 'A', proposal: null }
+			: { id: 'B', proposal: s.endsWith('?p=2') ? 2 : null };
+
+	it('turns paths and links into ids, a link proposal unless the frame pins one', () => {
+		const layout = resolveFrames(
+			{
+				title: 'T',
+				sections: [
+					{
+						frames: [
+							{ shard: 'shop.html', page: 'cart.html' },
+							{ shard: 'https://h/B/?p=2' },
+							{ shard: 'https://h/B/?p=2', version: 1 },
+						],
+					},
+				],
+			},
+			resolve,
+		);
+		expect(layout.sections[0].frames).toEqual([
+			{ shard: 'A', page: 'cart.html' },
+			{ shard: 'B', proposal: 2 },
+			{ shard: 'B', version: 1 },
+		]);
+	});
+
+	it('says what is missing in a file that is not a layout', () => {
+		expect(() => resolveFrames([], resolve)).toThrow(/JSON object/);
+		expect(() => resolveFrames({ sections: {} }, resolve)).toThrow(/"sections"/);
+		expect(() => resolveFrames({ sections: [{}] }, resolve)).toThrow(/section 1 needs "frames"/);
+		expect(() => resolveFrames({ sections: [{ frames: [{}] }] }, resolve)).toThrow(/"shard"/);
+	});
+});
+
+describe('describeBoard and formatBoard', () => {
+	it('print the board with its frames, notes, order and arrows', () => {
+		expect(describeBoard(stored)).toBe(
+			'https://h/BOARD/\n  live, rev 5, 3 frames in 2 sections, "Checkout"\n' +
+				'  updated 2026-12-09 10:00 by owner, expires -',
+		);
+		const text = formatBoard(
+			{ ...stored, frames: [...stored.frames, { ...stored.frames[0], id: 'f9', shard: 'Z' }] },
+			{ A: { label: '~/work/shop', url: 'https://h/A/', state: 'removed' } },
+		);
+		expect(text).toContain('Shards:\n- ~/work/shop: https://h/A/ (removed)\n- Z: deleted\n');
+		expect(text).toContain('## Phone [s1]');
+		expect(text).toContain('- f1: ~/work/shop, entry page, latest version, 390x842');
+		expect(text).toContain('- f2: ~/work/shop, cart.html, version 2, 390x842, "Cart"');
+		expect(text).toContain('## Desktop [s2]\n  wide\n- f3: ~/work/shop, entry page, proposal 4');
+		expect(text).toContain('- f9: Z, entry page');
+		expect(text).toContain('- n1 near f2 by Anna: One screen to pay');
+		expect(formatBoard(stored, {})).toContain('Order: f1 > f2 > f3 (plays as a sequence)');
+		expect(formatBoard({ ...stored, order: [] }, {})).toContain('Order: none (not a sequence)');
+		expect(text).toContain('- f1 > f2, a link\n- f1 > f3, a proposal of it');
 	});
 });

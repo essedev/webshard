@@ -44,6 +44,9 @@ export interface BoardFrame {
 	y: number;
 	w: number;
 	h: number;
+	// Placed by hand (the composer sent x and y): a writer that rebuilds the layout sends them back,
+	// so the server does not place it again. Absent on frames placed by the server.
+	placed?: true;
 }
 
 /** A labelled area holding frames in a row. */
@@ -226,6 +229,7 @@ export async function layout(
 			const fy = optionalNumber(f.y, 'y');
 			frame.x = fx ?? x;
 			frame.y = fy ?? y + HEAD;
+			if (fx !== null && fy !== null) frame.placed = true;
 			x = Math.max(x, frame.x + frame.w + GAP);
 			tallest = Math.max(tallest, frame.y - (y + HEAD) + frame.h);
 			placed.push(frame);
