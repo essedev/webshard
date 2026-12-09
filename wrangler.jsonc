@@ -27,7 +27,7 @@
 		{
 			"binding": "DB",
 			"database_name": "webshard",
-			"database_id": "00000000-0000-0000-0000-000000000000",
+			"database_id": "5194a1ae-9f6f-4e19-afc0-7efc07de1492",
 			"migrations_dir": "migrations",
 		},
 	],
