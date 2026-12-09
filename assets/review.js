@@ -167,6 +167,8 @@
 		focusBox: false,
 		// The version picker in the bar is open.
 		versions: false,
+		// The guest is choosing a name at the foot of the list.
+		naming: false,
 	};
 
 	// Announcements for screen readers, in a region that outlives the rebuilt overlay.
@@ -667,34 +669,83 @@
 
 		const me = data.me;
 		const name = load(NAME_KEY);
+		// The name is chosen in place, at the foot of the list: Enter saves, Esc leaves it as it was.
 		const changeName = () => {
-			const next = prompt(T.yourName, name ?? '');
-			if (next && next.trim()) save(NAME_KEY, next.trim().slice(0, 60));
+			ui.fields.rename = name ?? '';
+			ui.naming = true;
+			ui.focus = 'rename';
 			render();
 		};
-		const footer = revoked
-			? h('footer', { class: 'note' }, icon('lock'), h('span', {}, T.revoked))
-			: me && 'name' in me
+		const saveName = () => {
+			const next = take('rename');
+			if (!next) {
+				ui.focus = 'rename';
+				return render();
+			}
+			save(NAME_KEY, next.slice(0, 60));
+			clear('rename');
+			ui.naming = false;
+			render();
+		};
+		const cancelName = () => (clear('rename'), (ui.naming = false), render());
+		const naming =
+			ui.naming && !revoked && !(me && 'name' in me)
 				? h(
 						'footer',
-						{},
-						h('span', {}, T.as, ' ', h('b', {}, me.name)),
-						verifiedMark(),
-						h('span', { class: 'grow' }),
+						{ class: 'naming' },
+						bind(
+							'rename',
+							/** @type {HTMLInputElement} */ (
+								h('input', {
+									class: 'field',
+									placeholder: T.yourName,
+									'aria-label': T.yourName,
+									'aria-describedby': 'webshard-rename-note',
+									maxLength: 60,
+									onkeydown: (/** @type {KeyboardEvent} */ e) => {
+										if (e.key === 'Enter' && !e.isComposing) {
+											e.preventDefault();
+											saveName();
+										}
+									},
+								})
+							),
+						),
+						h('p', { class: 'help', id: 'webshard-rename-note' }, T.nameNext),
+						h(
+							'div',
+							{ class: 'row' },
+							h('span', { class: 'grow' }),
+							h('button', { class: 'btn', onclick: cancelName }, T.cancel),
+							h('button', { class: 'btn primary', onclick: saveName }, T.save),
+						),
 					)
-				: name
+				: null;
+		const footer = naming
+			? naming
+			: revoked
+				? h('footer', { class: 'note' }, icon('lock'), h('span', {}, T.revoked))
+				: me && 'name' in me
 					? h(
 							'footer',
 							{},
-							h('span', { class: 'grow' }, T.as, ' ', h('b', {}, name)),
-							h('button', { class: 'btn quiet', onclick: changeName }, T.changeName),
+							h('span', {}, T.as, ' ', h('b', {}, me.name)),
+							verifiedMark(),
+							h('span', { class: 'grow' }),
 						)
-					: h(
-							'footer',
-							{},
-							h('span', { class: 'grow' }, T.noName),
-							h('button', { class: 'btn', onclick: changeName }, T.setName),
-						);
+					: name
+						? h(
+								'footer',
+								{},
+								h('span', { class: 'grow' }, T.as, ' ', h('b', {}, name)),
+								h('button', { class: 'btn quiet', onclick: changeName }, T.changeName),
+							)
+						: h(
+								'footer',
+								{},
+								h('span', { class: 'grow' }, T.noName),
+								h('button', { class: 'btn', onclick: changeName }, T.setName),
+							);
 
 		/** @param {boolean} on @param {string} label @param {number} n */
 		const filter = (on, label, n) =>
@@ -1509,6 +1560,12 @@
 	// Esc closes the innermost thing open: an edit or a confirmation, then the box, then placing.
 	function escape() {
 		if (ui.versions) return closeVersions();
+		if (ui.naming) {
+			ui.naming = false;
+			delete ui.fields.rename;
+			render();
+			return;
+		}
 		const p = ui.popover;
 		if (p?.kind === 'thread' && (p.editing || p.confirming)) {
 			p.editing = p.confirming = null;
@@ -1589,7 +1646,7 @@
 		const inField =
 			e.target instanceof HTMLElement &&
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-		if (e.key === 'Escape' && (ui.placing || ui.popover || ui.versions)) escape();
+		if (e.key === 'Escape' && (ui.placing || ui.popover || ui.versions || ui.naming)) escape();
 		else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			togglePlacing();
 		}
@@ -1764,6 +1821,7 @@
 			copyFailed: 'Il link non si è copiato: il browser non lo permette.',
 			yesterday: 'ieri',
 			latestChip: 'Ultima',
+			nameNext: 'Vale per i commenti che scriverai da ora.',
 			theOwner: 'Il proprietario',
 			someone: 'Qualcuno',
 			/** @param {HistoryEntry} e */
@@ -1866,6 +1924,7 @@
 			copyFailed: 'The link was not copied: the browser does not allow it.',
 			yesterday: 'yesterday',
 			latestChip: 'Latest',
+			nameNext: 'It applies to the comments you write from now on.',
 			theOwner: 'The owner',
 			someone: 'Someone',
 			/** @param {HistoryEntry} e */
