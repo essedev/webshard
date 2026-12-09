@@ -1,5 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { notFoundPage } from '../src/pages';
 import { getManifest, newId } from '../src/mocks';
 
 const BASE = 'https://webshard.esse.dev';
@@ -72,7 +73,7 @@ describe('comments switch', () => {
 		const id = await createMock();
 		const res = await call('GET', id, '');
 		expect(res.status).toBe(404);
-		expect(await res.text()).toBe('Not found');
+		expect(await res.text()).toBe(notFoundPage('en'));
 		expect(await (await SELF.fetch(`${BASE}/${id}/`)).text()).toContain('data-comments=""');
 		expect(await (await mockFile(id)).text()).toContain('data-webshard-comments=""');
 
@@ -117,7 +118,7 @@ describe('comments switch', () => {
 		for (const target of [id, newId(), 'nope']) {
 			const res = await call('GET', target, '');
 			expect(res.status, target).toBe(404);
-			expect(await res.text()).toBe('Not found');
+			expect(await res.text()).toBe(notFoundPage('en'));
 		}
 	});
 });

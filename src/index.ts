@@ -5,54 +5,63 @@
 // expired one look alike.
 
 import { handleApi } from './api';
-import { PUBLIC_HEADERS, notFound } from './http';
+import { PUBLIC_HEADERS, isNotFound, notFound } from './http';
 import { origins } from './origins';
+import { language } from './pages';
 
 export { MockRoom } from './live';
 import { handleReview, serveAsset } from './review';
-import { serveAppPage, serveMockFile, serveReviewPage } from './serve';
+import { serveAppPage, serveHomePage, serveMockFile, serveReviewPage } from './serve';
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
-		const url = new URL(request.url);
-		const o = origins(env);
-		if (isLegacy(env, url.origin)) return redirectToApp(request, url, o.app);
-		const label = o.labelOf(url.host);
-		const onApp = url.origin === o.app;
-		if (!label && !onApp) return notFound();
-
-		if (onApp && (url.pathname === '/_api' || url.pathname.startsWith('/_api/'))) {
-			return handleApi(request, env, url, ctx);
-		}
-		if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url, ctx);
-		if (onApp && (url.pathname === '/_app' || url.pathname.startsWith('/_app/'))) {
-			if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
-			if (url.pathname === '/_app') {
-				return new Response(null, {
-					status: 301,
-					headers: { ...PUBLIC_HEADERS, Location: '/_app/' },
-				});
-			}
-			return url.pathname === '/_app/' ? serveAppPage() : notFound();
-		}
-		if (request.method !== 'GET' && request.method !== 'HEAD') {
-			return new Response('Method not allowed', {
-				status: 405,
-				headers: { ...PUBLIC_HEADERS, Allow: 'GET, HEAD' },
-			});
-		}
-		if (url.pathname === '/robots.txt') {
-			return new Response('User-agent: *\nDisallow: /\n', {
-				headers: { ...PUBLIC_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
-			});
-		}
-		if (label) {
-			if (url.pathname === '/_webshard/frame.js') return serveAsset(request, env, 'frame.js');
-			return serveMockFile(request, env, url, o, label);
-		}
-		return serveReviewPage(env, url, o);
+		const res = await route(request, env, ctx);
+		// Every route answers its 404 in English; here it takes the reader's language, the same
+		// for every reason it was given.
+		return isNotFound(res) ? notFound(language(request)) : res;
 	},
 } satisfies ExportedHandler<Env>;
+
+async function route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+	const url = new URL(request.url);
+	const o = origins(env);
+	if (isLegacy(env, url.origin)) return redirectToApp(request, url, o.app);
+	const label = o.labelOf(url.host);
+	const onApp = url.origin === o.app;
+	if (!label && !onApp) return notFound();
+
+	if (onApp && (url.pathname === '/_api' || url.pathname.startsWith('/_api/'))) {
+		return handleApi(request, env, url, ctx);
+	}
+	if (onApp && url.pathname.startsWith('/_c/')) return handleReview(request, env, url, ctx);
+	if (onApp && (url.pathname === '/_app' || url.pathname.startsWith('/_app/'))) {
+		if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
+		if (url.pathname === '/_app') {
+			return new Response(null, {
+				status: 301,
+				headers: { ...PUBLIC_HEADERS, Location: '/_app/' },
+			});
+		}
+		return url.pathname === '/_app/' ? serveAppPage() : notFound();
+	}
+	if (request.method !== 'GET' && request.method !== 'HEAD') {
+		return new Response('Method not allowed', {
+			status: 405,
+			headers: { ...PUBLIC_HEADERS, Allow: 'GET, HEAD' },
+		});
+	}
+	if (url.pathname === '/robots.txt') {
+		return new Response('User-agent: *\nDisallow: /\n', {
+			headers: { ...PUBLIC_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
+		});
+	}
+	if (label) {
+		if (url.pathname === '/_webshard/frame.js') return serveAsset(request, env, 'frame.js');
+		return serveMockFile(request, env, url, o, label);
+	}
+	if (url.pathname === '/') return serveHomePage(request);
+	return serveReviewPage(env, url, o);
+}
 
 function isLegacy(env: Env, origin: string): boolean {
 	return env.LEGACY_ORIGINS.split(',').some((o) => o.trim() === origin);

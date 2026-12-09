@@ -1,5 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { notFoundPage } from '../src/pages';
 import { getManifest, newId, putManifest } from '../src/mocks';
 import { claimLabel, origins } from '../src/origins';
 
@@ -121,12 +122,11 @@ describe('serving', () => {
 		expect(again.status).toBe(304);
 	});
 
-	it('gives the same 404 to unknown ids, unknown files, the root and traversal', async () => {
+	it('gives the same 404 to unknown ids, unknown files and traversal', async () => {
 		const m = await create({ 'index.html': 'x' });
 		const own = await origin(m.id);
 		const other = await origin((await create({ 'index.html': 'y' })).id);
 		for (const url of [
-			`${BASE}/`,
 			`${BASE}/${newId()}/`,
 			`${BASE}/${m.id}/nope.html`,
 			`${BASE}/_meta/x`,
@@ -139,9 +139,38 @@ describe('serving', () => {
 		]) {
 			const res = await SELF.fetch(url);
 			expect(res.status, url).toBe(404);
-			expect(await res.text()).toBe('Not found');
+			expect(await res.text()).toBe(notFoundPage('en'));
 			expect(res.headers.get('X-Robots-Tag')).toContain('noindex');
 		}
+	});
+
+	it('gives the 404 in Italian to a browser that asks for it, still the same for every reason', async () => {
+		const m = await create({ 'index.html': 'x' });
+		const own = await origin(m.id);
+		const it = { headers: { 'Accept-Language': 'it-IT,it;q=0.9,en;q=0.8' } };
+		for (const url of [
+			`${BASE}/${newId()}/`,
+			`${BASE}/${m.id}/nope.html`,
+			`${own}/${m.id}/nope.html`,
+		]) {
+			const res = await SELF.fetch(url, it);
+			expect(res.status, url).toBe(404);
+			expect(await res.text(), url).toBe(notFoundPage('it'));
+		}
+		expect(notFoundPage('it')).toContain('Questo link non apre niente.');
+	});
+
+	it('answers the root with the home page, in the browser language, without a script', async () => {
+		const en = await SELF.fetch(`${BASE}/`);
+		expect(en.status).toBe(200);
+		expect(en.headers.get('Content-Type')).toContain('text/html');
+		expect(en.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+		expect(en.headers.get('X-Robots-Tag')).toContain('noindex');
+		const body = await en.text();
+		expect(body).toContain('href="/_app/"');
+		expect(body).not.toContain('<script');
+		const it = await SELF.fetch(`${BASE}/`, { headers: { 'Accept-Language': 'it' } });
+		expect(await it.text()).toContain('Qui le pagine si aprono solo dal loro link.');
 	});
 
 	it('opens a page in the review page, which frames it from the mock origin', async () => {
@@ -246,7 +275,7 @@ describe('lifecycle', () => {
 		for (const path of ['@3/', '@0/', '@01/', '@x/', '@-1/']) {
 			const res = await file(m, `${path}`);
 			expect(res.status, path).toBe(404);
-			expect(await res.text()).toBe('Not found');
+			expect(await res.text()).toBe(notFoundPage('en'));
 		}
 	});
 

@@ -21,7 +21,8 @@ mockbox with a `mock` CLI until 2026-12-08: in code and in the API a published p
 - `src/team.ts`: members, their keys, one-time invites, the activity log; `src/crypto.ts`: key
   digests.
 - `src/live.ts`: the Durable Object of each mock, which signals open review pages over WebSockets.
-- `src/http.ts`: public headers, the one 404, JSON errors.
+- `src/http.ts`: public headers, the one 404, JSON errors; `src/pages.ts`: the HTML of the 404
+  and of the home page at the root, Italian or English by `Accept-Language`.
 - `assets/app.js` and `app.css`: the management page at `/_app/`, on the same `/_api` as the CLI.
 - `assets/review.js` and `review.css`: the review page (bar, threads, keys, API calls);
   `assets/frame.js`: inside the mock's frame (anchors, pins). Plain JavaScript, type checked by

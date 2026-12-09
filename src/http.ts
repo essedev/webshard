@@ -1,5 +1,7 @@
 // Responses shared by the public routes, the comments routes and the API.
 
+import { type Lang, PAGE_CSP, notFoundPage } from './pages';
+
 /** Thrown on bad input anywhere in the Worker: the message goes back as a JSON 400. */
 export class BadRequest extends Error {}
 
@@ -15,16 +17,29 @@ export const PUBLIC_HEADERS = {
 	'X-Content-Type-Options': 'nosniff',
 };
 
+// Every 404 is made here and marked, so the Worker's entry point can give it in the reader's
+// language (index.ts): one place decides the language, and every reason for a 404 still gets the
+// same body for the same request.
+const notFounds = new WeakSet<Response>();
+
 /** The one 404 for everything that is not served, identical in every case. */
-export function notFound(): Response {
-	return new Response('Not found', {
+export function notFound(lang: Lang = 'en'): Response {
+	const res = new Response(notFoundPage(lang), {
 		status: 404,
 		headers: {
 			...PUBLIC_HEADERS,
-			'Content-Type': 'text/plain; charset=utf-8',
+			'Content-Type': 'text/html; charset=utf-8',
+			'Content-Security-Policy': PAGE_CSP,
 			'Cache-Control': 'no-store',
 		},
 	});
+	notFounds.add(res);
+	return res;
+}
+
+/** Whether a response is the 404 of notFound(). */
+export function isNotFound(res: Response): boolean {
+	return notFounds.has(res);
 }
 
 /** A JSON response that no cache keeps. */

@@ -40,7 +40,11 @@ webshard does not ask which, and serves and comments them the same way.
 
 - **128-bit ids in base62 (22 characters)**: security is the secrecy of the link. There is no
   public index. An unknown id, a removed mock, an expired one and a missing file give the same
-  404, and from outside they cannot be told apart.
+  404, and from outside they cannot be told apart. The 404 is a short page (`src/pages.ts`) in
+  the browser's language: every route makes it in English and the Worker's entry point alone
+  swaps the language, so the body depends on the request, never on the reason. The root of the
+  app origin is a page too, the only one that says what the server is: how its links look and the
+  way to `/_app/`. Neither carries a script or anything about the install.
 - **Headers on every public response**:
   - `Referrer-Policy: no-referrer`: the link does not travel as a Referer to the fonts and CDNs
     the mock loads;

@@ -4,6 +4,7 @@
 // so a path that is not a file of the version is the same 404 on either.
 
 import { PUBLIC_HEADERS, notFound } from './http';
+import { PAGE_CSP, homePage, language } from './pages';
 import {
 	type Version,
 	contentType,
@@ -171,6 +172,19 @@ export async function serveMockFile(
 	return new HTMLRewriter()
 		.onDocument({ end: (end) => void end.append(script, { html: true }) })
 		.transform(new Response(obj.body, { headers }));
+}
+
+/** The root of the app origin: the home page, in the reader's language. */
+export function serveHomePage(request: Request): Response {
+	return new Response(homePage(language(request)), {
+		headers: {
+			...PUBLIC_HEADERS,
+			'Content-Type': 'text/html; charset=utf-8',
+			'Content-Security-Policy': PAGE_CSP,
+			'Cache-Control': 'private, no-cache',
+			Vary: 'Accept-Language',
+		},
+	});
 }
 
 // The page holds no data: everything it shows comes from /_api with the member key the browser

@@ -47,7 +47,8 @@ I dettagli, e il perché delle scelte, sono in [docs/ARCHITECTURE.md](docs/ARCHI
 Il link è l'unico segreto. È un compromesso voluto, e ha dei limiti:
 
 - Gli id sono 22 caratteri base62 (più di 128 bit). Non esiste un indice: un id sconosciuto,
-  un mock rimosso, uno scaduto e un file inesistente danno tutti lo stesso 404.
+  un mock rimosso, uno scaduto e un file inesistente danno tutti lo stesso 404. La radice del
+  dominio spiega soltanto che le pagine si aprono dal loro link.
 - Ogni risposta pubblica manda `Referrer-Policy: no-referrer`, così il link non arriva ai font
   e ai CDN che il mock carica, e `X-Robots-Tag: noindex` più un `robots.txt` che chiude tutto.
   Le risposte sono `private, no-cache`.

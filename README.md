@@ -47,7 +47,8 @@ The details, and the reasons behind them, are in [docs/ARCHITECTURE.md](docs/ARC
 The link is the only secret. That is a deliberate trade-off, and it has limits:
 
 - Ids are 22 base62 characters (more than 128 bits). There is no index: an unknown id, a
-  removed mock, an expired one and a missing file all return the same 404.
+  removed mock, an expired one and a missing file all return the same 404. The root of the
+  domain only explains that pages open from their own link.
 - Every public response sends `Referrer-Policy: no-referrer`, so the link does not leak to the
   fonts and CDNs a mock loads, and `X-Robots-Tag: noindex` plus a `robots.txt` that closes
   everything. Responses are `private, no-cache`.
