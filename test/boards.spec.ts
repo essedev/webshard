@@ -1,0 +1,255 @@
+import { SELF } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { pageLinks } from '../src/boards';
+import { newId } from '../src/mocks';
+
+const BASE = 'https://webshard.esse.dev';
+const OWNER = 'test-token';
+
+type Frame = { id: string; x: number; y: number; w: number; h: number; section: string };
+type Board = {
+	id: string;
+	url: string;
+	rev: number;
+	title: string;
+	frames: Frame[];
+	sections: { id: string; x: number; y: number; w: number; h: number }[];
+	notes: { id: string; near: string | null; x: number; y: number }[];
+	arrows: { from: string; to: string; kind: string }[];
+	order: string[];
+	deletedAt: string | null;
+};
+type PublicFrame = {
+	id: string;
+	src: string | null;
+	state: string;
+	title: string | null;
+	link: string | null;
+	proposal: number | null;
+};
+
+function api(method: string, path: string, body?: object | FormData) {
+	const form = body instanceof FormData;
+	return SELF.fetch(`${BASE}/_api${path}`, {
+		method,
+		headers: {
+			Authorization: `Bearer ${OWNER}`,
+			...(body && !form ? { 'Content-Type': 'application/json' } : {}),
+		},
+		body: form ? body : body ? JSON.stringify(body) : undefined,
+	});
+}
+
+async function shard(files: Record<string, string>) {
+	const f = new FormData();
+	for (const [path, body] of Object.entries(files))
+		f.append(`file:${path}`, new Blob([body]), path);
+	const res = await api('POST', '/mocks', f);
+	expect(res.status).toBe(201);
+	return ((await res.json()) as { id: string }).id;
+}
+
+async function propose(id: string, files: Record<string, string>) {
+	const f = new FormData();
+	for (const [path, body] of Object.entries(files))
+		f.append(`file:${path}`, new Blob([body]), path);
+	const res = await api('POST', `/mocks/${id}/proposals`, f);
+	expect(res.status).toBe(201);
+	return (await res.json()) as { n: number; token: string };
+}
+
+async function member() {
+	const added = (await (
+		await api('POST', '/team', { name: `M${newId().slice(0, 8)}` })
+	).json()) as { code: string };
+	const joined = (await (
+		await SELF.fetch(`${BASE}/_c/join`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ code: added.code, device: 'browser' }),
+		})
+	).json()) as { key: string };
+	return joined.key;
+}
+
+const FLOW = {
+	'index.html': '<a href="plans.html">Piani</a>',
+	'plans.html': '<a href="./pay.html?x=1">Paga</a><a href="https://example.com/pay.html">out</a>',
+	'pay.html': '<p>Pay</p>',
+};
+
+describe('boards', () => {
+	it('lay out sections and frames, and draw arrows from the links between pages', async () => {
+		const id = await shard(FLOW);
+		const res = await api('POST', '/boards', {
+			title: 'Flusso',
+			sections: [
+				{
+					title: 'Da telefono',
+					frames: [
+						{ id: 'home', shard: id, width: 390 },
+						{ id: 'plans', shard: `${BASE}/${id}/`, page: 'plans.html', width: 390 },
+						{ id: 'pay', shard: id, page: 'pay.html', width: 390 },
+					],
+				},
+				{ title: 'Desktop', frames: [{ shard: id, page: 'plans.html' }] },
+			],
+			notes: [{ text: 'Una schermata sola per pagare', near: 'pay' }],
+			order: 'sections',
+		});
+		expect(res.status).toBe(201);
+		const b = (await res.json()) as Board;
+		expect(b.url).toBe(`${BASE}/${b.id}/`);
+		const [home, plans, pay, desk] = b.frames;
+		expect([home.w, home.h]).toEqual([390, 842]);
+		expect(plans.x).toBe(home.x + 390 + 120);
+		expect(pay.x).toBe(plans.x + 390 + 120);
+		expect(desk).toMatchObject({ id: 'f4', w: 1440, h: 900, section: 's2' });
+		expect(desk.y).toBeGreaterThan(home.y + home.h);
+		expect(b.sections[1].y).toBeGreaterThan(b.sections[0].y + b.sections[0].h);
+		expect(b.arrows).toEqual([
+			{ from: 'home', to: 'plans', kind: 'link' },
+			{ from: 'plans', to: 'pay', kind: 'link' },
+			// The desktop page links to the payment too, shown only in the phone section.
+			{ from: 'f4', to: 'pay', kind: 'link' },
+		]);
+		expect(b.notes[0]).toMatchObject({ near: 'pay', x: pay.x + 390 + 40 });
+		expect(b.order).toEqual(['home', 'plans', 'pay', 'f4']);
+	});
+
+	it('refuse what they cannot show', async () => {
+		const id = await shard(FLOW);
+		const bad = async (body: object) => (await api('POST', '/boards', body)).status;
+		expect(await bad({ sections: [] })).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: newId() }] }] })).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: id, page: 'nope.html' }] }] })).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: id, version: 9 }] }] })).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: id, proposal: 1 }] }] })).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: id, width: 100 }] }] })).toBe(400);
+		expect(
+			await bad({
+				sections: [
+					{
+						frames: [
+							{ id: 'a', shard: id },
+							{ id: 'a', shard: id },
+						],
+					},
+				],
+			}),
+		).toBe(400);
+		expect(
+			await bad({ sections: [{ frames: Array.from({ length: 25 }, () => ({ shard: id })) }] }),
+		).toBe(400);
+		expect(await bad({ sections: [{ frames: [{ shard: id }] }], order: ['nope'] })).toBe(400);
+		expect(
+			await bad({ sections: [{ frames: [{ shard: id }] }], notes: [{ text: 'x', near: 'nope' }] }),
+		).toBe(400);
+	});
+
+	it('are served at their link, with proposals only for the team', async () => {
+		const id = await shard({ 'index.html': '<h1>v1</h1>' });
+		const p = await propose(id, { 'index.html': '<h1>p1</h1>' });
+		const created = (await (
+			await api('POST', '/boards', {
+				title: 'Varianti',
+				sections: [
+					{
+						frames: [
+							{ id: 'now', shard: id },
+							{ id: 'p', shard: id, proposal: p.n, title: 'Proposta di Anna' },
+						],
+					},
+				],
+			})
+		).json()) as Board;
+		expect(created.arrows).toEqual([{ from: 'now', to: 'p', kind: 'fork' }]);
+
+		const page = await SELF.fetch(`${BASE}/${created.id}/`);
+		expect(page.status).toBe(200);
+		expect(page.headers.get('Content-Security-Policy')).toContain("frame-src 'self'");
+		expect(await page.text()).toContain('/_c/board.js');
+
+		const guest = (await (await SELF.fetch(`${BASE}/_c/${created.id}/board`)).json()) as {
+			frames: PublicFrame[];
+			arrows: unknown[];
+			me: unknown;
+		};
+		expect(guest.me).toBeNull();
+		expect(guest.frames[0]).toMatchObject({
+			src: `${BASE}/${id}/index.html?embed=1`,
+			state: 'ok',
+			link: `${BASE}/${id}/`,
+		});
+		expect(guest.frames[1]).toMatchObject({
+			src: null,
+			state: 'team',
+			title: null,
+			proposal: null,
+		});
+		expect(guest.arrows).toEqual([]);
+		expect(JSON.stringify(guest)).not.toContain(p.token);
+
+		const team = (await (
+			await SELF.fetch(`${BASE}/_c/${created.id}/board`, {
+				headers: { 'X-Webshard-Key': await member() },
+			})
+		).json()) as { frames: PublicFrame[] };
+		expect(team.frames[1]).toMatchObject({
+			src: `${BASE}/${id}/~${p.token}/index.html?embed=1`,
+			state: 'ok',
+			proposal: p.n,
+			title: 'Proposta di Anna',
+		});
+	});
+
+	it('let a review page be framed by a board of the same origin only', async () => {
+		const id = await shard({ 'index.html': '<h1>x</h1>' });
+		const res = await SELF.fetch(`${BASE}/${id}/`);
+		expect(res.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'self'");
+	});
+
+	it('are replaced only over the revision the writer read', async () => {
+		const id = await shard({ 'index.html': 'x' });
+		const b = (await (
+			await api('POST', '/boards', { sections: [{ frames: [{ shard: id }] }] })
+		).json()) as Board;
+		const two = {
+			rev: 1,
+			title: 'Due',
+			sections: [{ frames: [{ shard: id }, { shard: id, width: 390 }] }],
+		};
+		const ok = await api('PUT', `/boards/${b.id}`, two);
+		expect(ok.status).toBe(200);
+		expect((await ok.json()) as Board).toMatchObject({ rev: 2, title: 'Due' });
+		const stale = await api('PUT', `/boards/${b.id}`, { ...two, rev: 1 });
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({ rev: 2 });
+	});
+
+	it('are removed, restored and listed like shards', async () => {
+		const id = await shard({ 'index.html': 'x' });
+		const b = (await (
+			await api('POST', '/boards', { title: 'Via', sections: [{ frames: [{ shard: id }] }] })
+		).json()) as Board;
+		expect((await api('DELETE', `/boards/${b.id}`)).status).toBe(200);
+		expect((await SELF.fetch(`${BASE}/${b.id}/`)).status).toBe(404);
+		expect((await SELF.fetch(`${BASE}/_c/${b.id}/board`)).status).toBe(404);
+		const { boards } = (await (await api('GET', '/boards')).json()) as { boards: Board[] };
+		expect(boards.some((x) => x.id === b.id)).toBe(false);
+		expect((await api('PATCH', `/boards/${b.id}`, { restore: true })).status).toBe(200);
+		expect((await SELF.fetch(`${BASE}/${b.id}/`)).status).toBe(200);
+		expect((await api('DELETE', `/boards/${b.id}?purge=1`)).status).toBe(204);
+		expect((await api('GET', `/boards/${b.id}`)).status).toBe(404);
+	});
+});
+
+describe('pageLinks', () => {
+	it('resolves relative links to pages of the same shard', () => {
+		const links = pageLinks(
+			'<a href="b.html">b</a><a href="../c.html#x">c</a><a href="sub/">d</a><a href="https://x.y/e.html">e</a><a href="/f.html">f</a><a href="g.css">g</a>',
+			'docs/a.html',
+		);
+		expect([...links].sort()).toEqual(['c.html', 'docs/b.html', 'docs/sub/index.html']);
+	});
+});

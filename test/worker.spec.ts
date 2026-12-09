@@ -185,7 +185,7 @@ describe('serving', () => {
 		const csp = res.headers.get('Content-Security-Policy')!;
 		expect(csp).toContain("script-src 'self'");
 		expect(csp).toContain(`frame-src https://${label}-webshard.esse.dev`);
-		expect(csp).toContain("frame-ancestors 'none'");
+		expect(csp).toContain("frame-ancestors 'self'");
 		expect(csp).toContain("font-src 'self'");
 		expect(html).toContain('href="/_c/favicon.svg"');
 

@@ -40,6 +40,17 @@ import {
 	versionFiles,
 } from './proposals';
 import { signal } from './live';
+import {
+	type Board,
+	createBoard,
+	getBoard,
+	isBoardLive,
+	listBoards,
+	mutateBoard,
+	newBoard,
+	purgeBoard,
+	replaceBoard,
+} from './boards';
 import { claimLabel, origins } from './origins';
 import {
 	type CommentView,
@@ -144,6 +155,8 @@ async function route(
 	// ["_api", "mocks", id?, "comments" | "reviewers", item?]
 	const parts = url.pathname.split('/').filter(Boolean);
 	if (parts[1] === 'team') return routeTeam(request, env, actor, parts[2], parts[3]);
+	if (parts[1] === 'boards' && parts.length <= 3)
+		return routeBoards(request, env, ctx, actor, url, parts[2]);
 	if (parts[1] === 'me' && parts.length === 2) {
 		if (request.method !== 'GET') return methodNotAllowed('GET');
 		return json({ name: actorName(actor), role: actor.kind });
@@ -359,6 +372,95 @@ export async function pushVersion(
 	// Pages open on the mock learn there is a newer version.
 	signal(env, ctx, current.id);
 	return (await getManifest(bucket, current.id)) ?? done.manifest;
+}
+
+// Boards (boards.ts): list and create, read, replace the layout of, update, remove one. A layout
+// comes as JSON: `title`, `sections` (each with `frames`), `notes`, `order`; a replacement may
+// name the `rev` it started from, and is refused when the board changed since.
+async function routeBoards(
+	request: Request,
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	url: URL,
+	id: string | undefined,
+): Promise<Response> {
+	const app = origins(env).app;
+	const bucket = env.MOCKS;
+	const now = new Date();
+	const boardView = (b: Board) => ({
+		...b,
+		url: `${app}/${b.id}/`,
+		live: isBoardLive(b, now),
+	});
+	if (id === undefined) {
+		if (request.method === 'GET') {
+			const all = url.searchParams.get('all') === '1';
+			const boards = (await listBoards(bucket)).filter((b) => all || isBoardLive(b, now));
+			return json({ boards: boards.map(boardView) });
+		}
+		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+		const body = await readJson(request);
+		const ttl = parseTtl(body.ttl);
+		const b = await newBoard(bucket, body, actorName(actor), ttl ? expiry(now, ttl) : null);
+		await createBoard(bucket, b);
+		await log(env.DB, actor, 'board.create', b.id, { title: b.title, frames: b.frames.length });
+		return json(boardView(b), 201);
+	}
+	if (!isValidId(id)) return json({ error: 'not found' }, 404);
+	const current = await getBoard(bucket, id);
+	if (!current) return json({ error: 'not found' }, 404);
+	switch (request.method) {
+		case 'GET':
+			return json(boardView(current));
+		case 'PUT': {
+			const b = await replaceBoard(bucket, id, await readJson(request), actorName(actor));
+			if (!b) return json({ error: 'not found' }, 404);
+			await log(env.DB, actor, 'board.update', id, { rev: b.rev, frames: b.frames.length });
+			signal(env, ctx, id);
+			return json(boardView(b));
+		}
+		case 'PATCH': {
+			const body = await readJson(request);
+			const done = await mutateBoard(bucket, id, (b) => {
+				const next: Board = { ...b, updatedAt: now.toISOString() };
+				if ('title' in body) {
+					if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 200) {
+						throw new BadRequest('title must be 1 to 200 characters');
+					}
+					next.title = body.title.trim();
+				}
+				if ('ttl' in body) {
+					const ttl = parseTtl(body.ttl);
+					next.expiresAt = ttl === null || ttl === undefined ? null : expiry(now, ttl);
+				}
+				if (body.restore === true) next.deletedAt = null;
+				return { next, result: next };
+			});
+			if (!done) return json({ error: 'not found' }, 404);
+			await log(env.DB, actor, body.restore === true ? 'board.restore' : 'board.edit', id);
+			signal(env, ctx, id);
+			return json(boardView(done.board));
+		}
+		case 'DELETE': {
+			if (url.searchParams.get('purge') === '1') {
+				ownerOnly(actor);
+				await purgeBoard(bucket, id);
+				await log(env.DB, actor, 'board.purge', id, { title: current.title });
+				return new Response(null, { status: 204 });
+			}
+			const done = await mutateBoard(bucket, id, (b) => {
+				const next: Board = { ...b, deletedAt: b.deletedAt ?? now.toISOString() };
+				return { next, result: next };
+			});
+			if (!done) return json({ error: 'not found' }, 404);
+			await log(env.DB, actor, 'board.remove', id);
+			signal(env, ctx, id);
+			return json(boardView(done.board));
+		}
+		default:
+			return methodNotAllowed('GET, PUT, PATCH, DELETE');
+	}
 }
 
 // The proposals of a mock: list and create, read and update one, accept or discard it, and read

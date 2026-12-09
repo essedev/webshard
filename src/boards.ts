@@ -1,0 +1,583 @@
+// Boards: several pages of shards laid out on one plane, to look at side by side (the screens of a
+// flow, the variants of a proposal, one page at two widths). A board is composed by a person or an
+// agent through the API, the CLI or the MCP server, and looked at in the browser at `/<id>/`, where
+// each frame is the shard's own review page, embedded: comments, pins and proposals work inside it
+// as they do on the shard's link. People do not drag things on it: the layout comes from what the
+// composer declares, placed by the server (docs/features/BOARDS.md).
+//
+// A board lives in R2 at `_boards/<id>.json`, written through mutateJson like a manifest. Its id
+// has the shape of a shard's, and its link is the only secret, as for a shard.
+
+import { BadRequest, Conflict } from './http';
+import {
+	type Manifest,
+	type Proposal,
+	type Version,
+	findProposal,
+	findVersion,
+	getFile,
+	getManifest,
+	isLive,
+	isValidId,
+	isValidPath,
+	latest,
+	locate,
+	mutateJson,
+	newId,
+} from './mocks';
+
+/** How much one board may hold. */
+export const LIMITS = { frames: 24, sections: 12, notes: 40, title: 200, note: 1000 } as const;
+
+/** One page of a shard on the board, at the width it renders at. */
+export interface BoardFrame {
+	id: string;
+	shard: string;
+	// A pinned version, or a proposal (seen by the team only); neither means the latest version.
+	version: number | null;
+	proposal: number | null;
+	// A page of that version; null means its entry page.
+	page: string | null;
+	title: string | null;
+	section: string | null;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+/** A labelled area holding frames in a row. */
+export interface BoardSection {
+	id: string;
+	title: string;
+	note: string | null;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+/** A note on the board, next to the frame it is about or at the end of its section. */
+export interface BoardNote {
+	id: string;
+	text: string;
+	by: string | null;
+	near: string | null;
+	x: number;
+	y: number;
+	w: number;
+}
+
+/** An arrow between two frames: a link from one page to the other, or a proposal of a version. */
+export interface BoardArrow {
+	from: string;
+	to: string;
+	kind: 'link' | 'fork';
+}
+
+export interface Board {
+	id: string;
+	title: string;
+	sections: BoardSection[];
+	frames: BoardFrame[];
+	notes: BoardNote[];
+	arrows: BoardArrow[];
+	// Frame ids in reading order: the board can be played as a sequence. Empty: no order.
+	order: string[];
+	// Bumped by every change of layout: a writer names the one it started from.
+	rev: number;
+	by: string;
+	createdAt: string;
+	updatedAt: string;
+	expiresAt: string | null;
+	deletedAt: string | null;
+}
+
+const boardKey = (id: string) => `_boards/${id}.json`;
+const ITEM_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const GAP = 120;
+const PAD = 80;
+const HEAD = 110;
+const SECTION_GAP = 220;
+
+export async function getBoard(bucket: R2Bucket, id: string): Promise<Board | null> {
+	if (!isValidId(id)) return null;
+	const obj = await bucket.get(boardKey(id));
+	return obj ? ((await obj.json()) as Board) : null;
+}
+
+export function isBoardLive(b: Board, now = new Date()): boolean {
+	if (b.deletedAt) return false;
+	return b.expiresAt === null || new Date(b.expiresAt) > now;
+}
+
+/** Every board, most recently changed first. */
+export async function listBoards(bucket: R2Bucket): Promise<Board[]> {
+	const keys: string[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await bucket.list({ prefix: '_boards/', cursor });
+		keys.push(...page.objects.map((o) => o.key));
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor);
+	const boards = await Promise.all(
+		keys.map(async (k) => {
+			const obj = await bucket.get(k);
+			return obj ? ((await obj.json()) as Board) : null;
+		}),
+	);
+	return boards
+		.filter((b): b is Board => b !== null)
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Writes a new board; its id is fresh, so no other writer can hold it. */
+export async function createBoard(bucket: R2Bucket, b: Board): Promise<void> {
+	await bucket.put(boardKey(b.id), JSON.stringify(b), {
+		httpMetadata: { contentType: 'application/json' },
+	});
+}
+
+/** A conditional change of a board, like `mutate` for manifests. */
+export async function mutateBoard<T>(
+	bucket: R2Bucket,
+	id: string,
+	change: (b: Board) => { next: Board; result: T } | Promise<{ next: Board; result: T }>,
+) {
+	const done = await mutateJson(bucket, boardKey(id), change);
+	return done ? { board: done.doc, result: done.result } : null;
+}
+
+/** Deletes a board for good. */
+export function purgeBoard(bucket: R2Bucket, id: string): Promise<void> {
+	return bucket.delete(boardKey(id));
+}
+
+// What a composer sends: sections of frames in reading order, notes, and whether the board is a
+// sequence. Positions are optional: the server places what has none.
+interface FrameInput {
+	id?: unknown;
+	shard?: unknown;
+	version?: unknown;
+	proposal?: unknown;
+	page?: unknown;
+	title?: unknown;
+	width?: unknown;
+	height?: unknown;
+	x?: unknown;
+	y?: unknown;
+}
+
+/**
+ * A board's layout from what a composer sent: validated against the shards it names, placed, with
+ * the arrows its pages imply. Throws BadRequest on anything it cannot honor.
+ */
+export async function layout(
+	bucket: R2Bucket,
+	input: Record<string, unknown>,
+	by: string,
+): Promise<Pick<Board, 'title' | 'sections' | 'frames' | 'notes' | 'arrows' | 'order'>> {
+	const title = text(input.title, 'title', LIMITS.title) ?? 'Board';
+	const rawSections = list(input.sections, 'sections');
+	if (rawSections.length === 0) throw new BadRequest('a board needs at least one section');
+	if (rawSections.length > LIMITS.sections) {
+		throw new BadRequest(`a board holds at most ${LIMITS.sections} sections`);
+	}
+
+	const manifests = new Map<string, Manifest>();
+	const frames: BoardFrame[] = [];
+	const sections: BoardSection[] = [];
+	const ids = new Set<string>();
+	const claim = (value: unknown, fallback: string, what: string) => {
+		const id = value === undefined ? fallback : value;
+		if (typeof id !== 'string' || !ITEM_ID.test(id)) {
+			throw new BadRequest(
+				`${what} id must be lowercase letters, digits and dashes: ${String(id)}`,
+			);
+		}
+		if (ids.has(id)) throw new BadRequest(`two items share the id ${id}`);
+		ids.add(id);
+		return id;
+	};
+
+	let y = 0;
+	for (const [si, raw] of rawSections.entries()) {
+		const s = object(raw, 'section');
+		const sectionId = claim(s.id, `s${si + 1}`, 'a section');
+		const items = list(s.frames, 'section frames');
+		if (items.length === 0) throw new BadRequest(`section ${sectionId} has no frames`);
+		let x = PAD;
+		let tallest = 0;
+		const placed: BoardFrame[] = [];
+		for (const item of items) {
+			if (frames.length + placed.length >= LIMITS.frames) {
+				throw new BadRequest(`a board holds at most ${LIMITS.frames} frames`);
+			}
+			const f = item as FrameInput;
+			if (typeof f !== 'object' || f === null) throw new BadRequest('a frame must be an object');
+			const frame = await resolveFrame(
+				bucket,
+				manifests,
+				f,
+				claim(f.id, `f${frames.length + placed.length + 1}`, 'a frame'),
+			);
+			frame.section = sectionId;
+			const fx = optionalNumber(f.x, 'x');
+			const fy = optionalNumber(f.y, 'y');
+			frame.x = fx ?? x;
+			frame.y = fy ?? y + HEAD;
+			x = Math.max(x, frame.x + frame.w + GAP);
+			tallest = Math.max(tallest, frame.y - (y + HEAD) + frame.h);
+			placed.push(frame);
+		}
+		const w = Math.max(...placed.map((f) => f.x + f.w)) + PAD;
+		const h = HEAD + tallest + PAD;
+		sections.push({
+			id: sectionId,
+			title: text(s.title, 'section title', LIMITS.title) ?? '',
+			note: text(s.note, 'section note', LIMITS.title),
+			x: 0,
+			y,
+			w,
+			h,
+		});
+		frames.push(...placed);
+		y += h + SECTION_GAP;
+	}
+
+	// Notes sit to the right of the frame they are about, or below the last section.
+	const notes: BoardNote[] = [];
+	const rawNotes = list(input.notes, 'notes');
+	if (rawNotes.length > LIMITS.notes)
+		throw new BadRequest(`a board holds at most ${LIMITS.notes} notes`);
+	const stacked = new Map<string, number>();
+	for (const [ni, raw] of rawNotes.entries()) {
+		const n = object(raw, 'note');
+		const body = text(n.text, 'note text', LIMITS.note);
+		if (!body) throw new BadRequest('a note needs a text');
+		const near = n.near === undefined || n.near === null ? null : String(n.near);
+		const anchor = near === null ? null : frames.find((f) => f.id === near);
+		if (near !== null && !anchor) throw new BadRequest(`note near an unknown frame: ${near}`);
+		const id = claim(n.id, `n${ni + 1}`, 'a note');
+		const key = near ?? '';
+		const below = stacked.get(key) ?? 0;
+		const x = anchor ? anchor.x + anchor.w + 40 : PAD + (ni % 4) * 340;
+		const yy = anchor ? anchor.y + below : y + Math.floor(ni / 4) * 260;
+		stacked.set(key, below + 240);
+		notes.push({ id, text: body, by: text(n.by, 'note author', 60) ?? by, near, x, y: yy, w: 280 });
+	}
+
+	const order = parseOrder(input.order, frames, sections);
+	const arrows = [...(await linkArrows(bucket, manifests, frames)), ...forkArrows(frames)];
+	return { title, sections, frames, notes, arrows, order };
+}
+
+async function resolveFrame(
+	bucket: R2Bucket,
+	manifests: Map<string, Manifest>,
+	f: FrameInput,
+	id: string,
+): Promise<BoardFrame> {
+	const shard = shardId(f.shard);
+	let m = manifests.get(shard);
+	if (!m) {
+		const found = await getManifest(bucket, shard);
+		if (!found || !isLive(found)) throw new BadRequest(`no live shard ${shard}`);
+		manifests.set(shard, found);
+		m = found;
+	}
+	const version = optionalNumber(f.version, 'version');
+	const proposal = optionalNumber(f.proposal, 'proposal');
+	if (version !== null && proposal !== null) {
+		throw new BadRequest(`frame ${id}: a version or a proposal, not both`);
+	}
+	let snapshot: Version | Proposal = latest(m);
+	if (version !== null) {
+		const v = findVersion(m, version);
+		if (!v) throw new BadRequest(`shard ${shard} has no version ${version}`);
+		snapshot = v;
+	}
+	if (proposal !== null) {
+		const p = findProposal(m, proposal);
+		if (!p || (p.state !== 'open' && p.state !== 'conflict')) {
+			throw new BadRequest(`shard ${shard} has no open proposal ${proposal}`);
+		}
+		snapshot = p;
+	}
+	let page: string | null = null;
+	if (f.page !== undefined && f.page !== null) {
+		if (typeof f.page !== 'string' || !isValidPath(f.page) || !snapshot.files.includes(f.page)) {
+			throw new BadRequest(`frame ${id}: no page ${String(f.page)} in that shard`);
+		}
+		if (!/\.html?$/i.test(f.page)) throw new BadRequest(`frame ${id}: ${f.page} is not a page`);
+		page = f.page;
+	}
+	const w = optionalNumber(f.width, 'width') ?? 1440;
+	if (w < 280 || w > 2560) throw new BadRequest(`frame ${id}: width must be 280 to 2560`);
+	const h = optionalNumber(f.height, 'height') ?? defaultHeight(w);
+	if (h < 280 || h > 4000) throw new BadRequest(`frame ${id}: height must be 280 to 4000`);
+	return {
+		id,
+		shard,
+		version,
+		proposal,
+		page,
+		title: text(f.title, 'frame title', LIMITS.title),
+		section: null,
+		x: 0,
+		y: 0,
+		w,
+		h,
+	};
+}
+
+// A phone shows a tall page, a desktop a wide one; anything else keeps a 16:10 window.
+function defaultHeight(w: number): number {
+	if (w <= 480) return Math.round(w * 2.16);
+	if (w <= 1024) return Math.round(w * 1.33);
+	return Math.round(w * 0.625);
+}
+
+// "sections" reads the frames in the order the sections list them; a list names frame ids.
+function parseOrder(value: unknown, frames: BoardFrame[], sections: BoardSection[]): string[] {
+	if (value === undefined || value === null || value === false) return [];
+	if (value === 'sections' || value === true) {
+		return sections.flatMap((s) => frames.filter((f) => f.section === s.id).map((f) => f.id));
+	}
+	const ids = list(value, 'order').map(String);
+	for (const id of ids) {
+		if (!frames.some((f) => f.id === id))
+			throw new BadRequest(`order names an unknown frame: ${id}`);
+	}
+	if (new Set(ids).size !== ids.length) throw new BadRequest('order names a frame twice');
+	return ids;
+}
+
+// A page that links to another page shown on the board, in the same snapshot of the same shard:
+// the arrow the reader would follow. Read from the stored HTML when the board is saved.
+async function linkArrows(
+	bucket: R2Bucket,
+	manifests: Map<string, Manifest>,
+	frames: BoardFrame[],
+): Promise<BoardArrow[]> {
+	const arrows: BoardArrow[] = [];
+	const snapshotOf = (f: BoardFrame) => {
+		const m = manifests.get(f.shard)!;
+		return f.proposal !== null
+			? findProposal(m, f.proposal)!
+			: f.version !== null
+				? findVersion(m, f.version)!
+				: latest(m);
+	};
+	const same = (a: BoardFrame, b: BoardFrame) =>
+		a.shard === b.shard && a.version === b.version && a.proposal === b.proposal;
+	for (const from of frames) {
+		const others = frames.filter((f) => f !== from && same(f, from));
+		if (others.length === 0) continue;
+		const s = snapshotOf(from);
+		const page = from.page ?? s.entry;
+		const obj = await getFile(bucket, from.shard, locate(s, page), page);
+		if (!obj) continue;
+		const targets = pageLinks(await obj.text(), page);
+		// A page shown twice (on a phone and on a desktop) gets one arrow: to the frame in the
+		// same section when there is one, the reading the composer laid out.
+		for (const target of targets) {
+			const showing = others.filter((f) => (f.page ?? s.entry) === target);
+			const near = showing.filter((f) => f.section === from.section);
+			for (const to of near.length > 0 ? near : showing) {
+				arrows.push({ from: from.id, to: to.id, kind: 'link' });
+			}
+		}
+	}
+	return arrows;
+}
+
+/** The pages of the same shard a page links to, as paths from the shard's root. */
+export function pageLinks(html: string, page: string): Set<string> {
+	const out = new Set<string>();
+	const dir = page.includes('/') ? page.slice(0, page.lastIndexOf('/') + 1) : '';
+	for (const m of html.matchAll(/\bhref\s*=\s*["']([^"'#?]+)[^"']*["']/gi)) {
+		const ref = m[1].trim();
+		if (!ref || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('/') || ref.startsWith('//'))
+			continue;
+		const parts = `${dir}${ref}`.split('/');
+		const resolved: string[] = [];
+		for (const p of parts) {
+			if (p === '..') resolved.pop();
+			else if (p !== '.' && p !== '') resolved.push(p);
+		}
+		let path = resolved.join('/');
+		if (ref.endsWith('/') || path === '') path = `${path ? `${path}/` : ''}index.html`;
+		if (/\.html?$/i.test(path)) out.add(path);
+	}
+	return out;
+}
+
+// A proposal shown next to a frame of the version it was made from, on the same page: a fork.
+function forkArrows(frames: BoardFrame[]): BoardArrow[] {
+	const arrows: BoardArrow[] = [];
+	for (const p of frames.filter((f) => f.proposal !== null)) {
+		const base = frames.find(
+			(f) => f.shard === p.shard && f.proposal === null && f.version === null && f.page === p.page,
+		);
+		if (base) arrows.push({ from: base.id, to: p.id, kind: 'fork' });
+	}
+	return arrows;
+}
+
+function shardId(value: unknown): string {
+	if (typeof value !== 'string') throw new BadRequest('a frame needs its shard: an id or a link');
+	// An id, or any link to the shard: its first path segment of the right shape.
+	const id = /(?:^|\/)([0-9A-Za-z]{22})(?:\/|$)/.exec(value.trim())?.[1] ?? value.trim();
+	if (!isValidId(id)) throw new BadRequest(`not a shard: ${value}`);
+	return id;
+}
+
+function list(value: unknown, what: string): unknown[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) throw new BadRequest(`${what} must be a list`);
+	return value;
+}
+
+function object(value: unknown, what: string): Record<string, unknown> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new BadRequest(`a ${what} must be an object`);
+	}
+	return value as Record<string, unknown>;
+}
+
+function text(value: unknown, what: string, max: number): string | null {
+	if (value === undefined || value === null) return null;
+	if (typeof value !== 'string') throw new BadRequest(`${what} must be text`);
+	const t = value.trim();
+	if (t.length > max) throw new BadRequest(`${what} is longer than ${max} characters`);
+	return t || null;
+}
+
+function optionalNumber(value: unknown, what: string): number | null {
+	if (value === undefined || value === null) return null;
+	if (typeof value !== 'number' || !Number.isInteger(value) || Math.abs(value) > 1_000_000) {
+		throw new BadRequest(`${what} must be a whole number`);
+	}
+	return value;
+}
+
+/** A new board from a composer's input. */
+export async function newBoard(
+	bucket: R2Bucket,
+	input: Record<string, unknown>,
+	by: string,
+	expiresAt: string | null,
+): Promise<Board> {
+	const now = new Date().toISOString();
+	return {
+		id: newId(),
+		...(await layout(bucket, input, by)),
+		rev: 1,
+		by,
+		createdAt: now,
+		updatedAt: now,
+		expiresAt,
+		deletedAt: null,
+	};
+}
+
+/** Replaces a board's layout, only over the revision the writer started from when it names one. */
+export async function replaceBoard(
+	bucket: R2Bucket,
+	id: string,
+	input: Record<string, unknown>,
+	by: string,
+): Promise<Board | null> {
+	const placed = await layout(bucket, input, by);
+	const expected = optionalNumber(input.rev, 'rev');
+	const done = await mutateBoard(bucket, id, (b) => {
+		if (b.deletedAt) throw new BadRequest('the board was removed');
+		if (expected !== null && expected !== b.rev) {
+			throw new Conflict(`the board changed since revision ${expected}: read it again`, {
+				rev: b.rev,
+			});
+		}
+		const next: Board = { ...b, ...placed, rev: b.rev + 1, updatedAt: new Date().toISOString() };
+		return { next, result: next };
+	});
+	return done?.board ?? null;
+}
+
+/**
+ * The board as a browser gets it: each frame with the address of the review page it embeds and
+ * the shard's label. A proposal is the team's: for anyone else its frame stays, without an
+ * address, so the layout holds and nothing about the proposal leaks.
+ */
+export async function publicView(bucket: R2Bucket, b: Board, app: string, team: boolean) {
+	const manifests = new Map<string, Manifest | null>();
+	const frames = [];
+	for (const f of b.frames) {
+		if (!manifests.has(f.shard)) manifests.set(f.shard, await getManifest(bucket, f.shard));
+		const m = manifests.get(f.shard);
+		const live = m && isLive(m);
+		let src: string | null = null;
+		let label = '';
+		let version: number | null = null;
+		let state: 'ok' | 'gone' | 'team' | 'decided' = 'ok';
+		if (!live) state = 'gone';
+		else {
+			label = m.label;
+			if (f.proposal !== null) {
+				const p = findProposal(m, f.proposal);
+				if (!team) state = 'team';
+				else if (!p || (p.state !== 'open' && p.state !== 'conflict')) state = 'decided';
+				else {
+					src = `${app}/${m.id}/~${p.token}/${encodePath(f.page ?? p.entry)}?embed=1`;
+					version = p.base;
+				}
+			} else {
+				const v = f.version !== null ? findVersion(m, f.version) : latest(m);
+				if (!v) state = 'gone';
+				else {
+					const at = f.version !== null ? `@${v.n}/` : '';
+					src = `${app}/${m.id}/${at}${encodePath(f.page ?? v.entry)}?embed=1`;
+					version = v.n;
+				}
+			}
+		}
+		frames.push({
+			id: f.id,
+			// A proposal's frame keeps its place but not its title for whoever is not on the team.
+			title: state === 'team' ? null : (f.title ?? (label || null)),
+			section: f.section,
+			x: f.x,
+			y: f.y,
+			w: f.w,
+			h: f.h,
+			proposal: team ? f.proposal : null,
+			version,
+			pinned: f.version !== null,
+			src,
+			state,
+			// The shard's own link, to open it outside the board: only when the frame shows it.
+			link: src && f.proposal === null ? `${app}/${f.shard}/` : null,
+		});
+	}
+	return {
+		id: b.id,
+		title: b.title,
+		rev: b.rev,
+		by: b.by,
+		updatedAt: b.updatedAt,
+		sections: b.sections,
+		frames,
+		notes: b.notes,
+		arrows: team
+			? b.arrows
+			: b.arrows.filter((a) => {
+					const hidden = (id: string) => b.frames.find((f) => f.id === id)?.proposal !== null;
+					return !hidden(a.from) && !hidden(a.to);
+				}),
+		order: b.order,
+	};
+}
+
+function encodePath(path: string): string {
+	return path.split('/').map(encodeURIComponent).join('/');
+}

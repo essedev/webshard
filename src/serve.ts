@@ -18,7 +18,8 @@ import {
 	locate,
 	openProposals,
 } from './mocks';
-import type { Origins } from './origins';
+import { type Origins, origins } from './origins';
+import { getBoard, isBoardLive } from './boards';
 
 type Resolved =
 	| { kind: 'redirect'; status: 301 | 302; location: string }
@@ -92,7 +93,7 @@ async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | n
 /** The review page for a mock's page on the app origin; any other file goes to the mock's origin. */
 export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<Response> {
 	const r = await resolve(env, url);
-	if (!r) return notFound();
+	if (!r) return serveBoardPage(env, url);
 	if (r.kind === 'redirect') return redirect(r.status, r.location);
 	const frameOrigin = o.content(r.subdomain);
 	const target = `${frameOrigin}${url.pathname}${url.search}`;
@@ -133,6 +134,55 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 				`connect-src 'self' ${o.app.replace(/^http/, 'ws')}`,
 				"img-src 'self' data:",
 				`frame-src ${frameOrigin}`,
+				"base-uri 'none'",
+				"form-action 'none'",
+				// A board on this same origin embeds review pages; nothing else may frame one.
+				"frame-ancestors 'self'",
+			].join('; '),
+		},
+	});
+}
+
+// A board at `/<id>/` when the id is not a shard's: the page holds no data, board.js reads it
+// from `/_c/<id>/board` with the browser's key, and frames the review pages of this same origin.
+async function serveBoardPage(env: Env, url: URL): Promise<Response> {
+	const [, id = '', ...rest] = url.pathname.split('/');
+	if (!isValidId(id)) return notFound();
+	const board = await getBoard(env.MOCKS, id);
+	if (!board || !isBoardLive(board)) return notFound();
+	if (rest.length === 0) {
+		return new Response(null, { status: 301, headers: { ...PUBLIC_HEADERS, Location: `/${id}/` } });
+	}
+	if (rest.join('/') !== '') return notFound();
+	const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webshard</title>
+<link rel="icon" type="image/svg+xml" href="/_c/favicon.svg">
+<link rel="preload" href="/_c/sora.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/_c/board.css">
+<script src="/_c/board.js" defer></script>
+</head>
+<body>
+<main id="board" data-id="${id}"></main>
+</body>
+</html>`;
+	return new Response(html, {
+		headers: {
+			...PUBLIC_HEADERS,
+			'Content-Type': 'text/html; charset=utf-8',
+			'Cache-Control': 'private, no-cache',
+			'Content-Security-Policy': [
+				"default-src 'none'",
+				"script-src 'self'",
+				"style-src 'self'",
+				"font-src 'self'",
+				`connect-src 'self' ${origins(env).app.replace(/^http/, 'ws')}`,
+				"img-src 'self' data:",
+				// Its frames are review pages of this origin, which frame the shards themselves.
+				"frame-src 'self'",
 				"base-uri 'none'",
 				"form-action 'none'",
 				"frame-ancestors 'none'",

@@ -13,6 +13,7 @@ import {
 import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
 import { getManifest, isLive, isValidId, latest, openProposals } from './mocks';
 import { proposalView } from './proposals';
+import { getBoard, isBoardLive, publicView } from './boards';
 import { joinRoom, signal } from './live';
 import { origins } from './origins';
 import { notifyComment } from './webhook';
@@ -33,6 +34,9 @@ export async function handleReview(
 		return serveAsset(request, env, id as Asset);
 	}
 	if (id === 'join' && resource === undefined) return joinTeam(request, env);
+	if (resource === 'board' || (resource === 'live' && !(await getManifest(env.MOCKS, id)))) {
+		return boardRoute(request, env, id, resource, commentId);
+	}
 	if (resource !== 'comments' && resource !== 'live') return notFound();
 	// One sub-resource: `comments/<id>/history`, what happened to a thread.
 	const history = extra.length === 1 && extra[0] === 'history' && commentId !== undefined;
@@ -125,6 +129,33 @@ export async function handleReview(
 	});
 }
 
+// A board for whoever has its link: its layout with the address of each frame, and its live
+// room. A member's key shows the proposals it holds; anyone else gets their frames empty.
+async function boardRoute(
+	request: Request,
+	env: Env,
+	id: string,
+	resource: string,
+	extra: string | undefined,
+): Promise<Response> {
+	if (extra !== undefined || !isValidId(id)) return notFound();
+	const board = await getBoard(env.MOCKS, id);
+	if (!board || !isBoardLive(board)) return notFound();
+	if (resource === 'live') {
+		if (request.headers.get('Upgrade') !== 'websocket') return notFound();
+		return joinRoom(env, id, request);
+	}
+	if (request.method !== 'GET') return methodNotAllowed('GET');
+	return withErrors(async () => {
+		const identity = await identify(env.DB, id, request.headers.get(KEY_HEADER));
+		const team = identity.kind === 'member';
+		return json({
+			...(await publicView(env.MOCKS, board, origins(env).app, team)),
+			me: team ? { name: identity.member.name, team: true } : null,
+		});
+	});
+}
+
 // A one-time invite becomes a key for the device that opens it: the review page or the
 // management page in a browser, `shard login` in the CLI. Rate limited like comment writes, per
 // address, so codes cannot be tried in bulk.
@@ -152,6 +183,8 @@ const ASSETS = [
 	'review.css',
 	'app.js',
 	'app.css',
+	'board.js',
+	'board.css',
 	'authorize.js',
 	'authorize.css',
 	'frame.js',

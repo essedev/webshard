@@ -186,26 +186,41 @@ export async function putManifest(bucket: R2Bucket, m: Manifest, etag?: string):
 	return written !== null;
 }
 
-/** How many times `mutate` reads again after losing a race before it gives up. */
+/** How many times a conditional write reads again after losing a race before it gives up. */
 const MUTATE_TRIES = 8;
 
 /**
- * Applies `change` to the current manifest and writes the result only over that manifest: when
- * another writer got there first, it reads again and applies `change` again, so a change is
- * always computed from what it replaces. `change` throws to give up. Null when there is no mock.
+ * Applies `change` to the JSON document at `key` and writes the result only over the document it
+ * read: when another writer got there first, it reads again and applies `change` again, so a
+ * change is always computed from what it replaces. `change` throws to give up. Null when there
+ * is no document. Manifests and boards both go through it.
  */
+export async function mutateJson<D, T>(
+	bucket: R2Bucket,
+	key: string,
+	change: (doc: D) => { next: D; result: T } | Promise<{ next: D; result: T }>,
+): Promise<{ doc: D; result: T } | null> {
+	for (let attempt = 0; attempt < MUTATE_TRIES; attempt++) {
+		const obj = await bucket.get(key);
+		if (!obj) return null;
+		const { next, result } = await change((await obj.json()) as D);
+		const written = await bucket.put(key, JSON.stringify(next), {
+			httpMetadata: { contentType: 'application/json' },
+			onlyIf: { etagMatches: obj.etag },
+		});
+		if (written !== null) return { doc: next, result };
+	}
+	throw new Error(`${key}: too many writers at once`);
+}
+
+/** mutateJson on a mock's manifest. */
 export async function mutate<T>(
 	bucket: R2Bucket,
 	id: string,
 	change: (m: Manifest) => { next: Manifest; result: T } | Promise<{ next: Manifest; result: T }>,
 ): Promise<{ manifest: Manifest; result: T } | null> {
-	for (let attempt = 0; attempt < MUTATE_TRIES; attempt++) {
-		const current = await readManifest(bucket, id);
-		if (!current) return null;
-		const { next, result } = await change(current.manifest);
-		if (await putManifest(bucket, next, current.etag)) return { manifest: next, result };
-	}
-	throw new Error(`manifest of ${id}: too many writers at once`);
+	const done = await mutateJson(bucket, metaKey(id), change);
+	return done ? { manifest: done.doc, result: done.result } : null;
 }
 
 export function getFile(bucket: R2Bucket, id: string, dir: string, path: string, onlyIf?: Headers) {
