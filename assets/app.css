@@ -339,6 +339,21 @@ a:focus-visible {
 	background: var(--warn-soft);
 	color: var(--warn);
 }
+.chip.accent {
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+code {
+	padding: 0 4px;
+	border-radius: 4px;
+	background: var(--sunk);
+	font:
+		12px/16px ui-monospace,
+		'SF Mono',
+		Menlo,
+		monospace;
+	overflow-wrap: anywhere;
+}
 .count {
 	display: inline-grid;
 	place-items: center;
@@ -588,7 +603,7 @@ a:focus-visible {
 }
 .mrow {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 72px 120px 140px 110px;
+	grid-template-columns: minmax(0, 1fr) 72px 168px 140px 110px;
 	align-items: center;
 	gap: 16px;
 	min-height: 56px;
@@ -603,6 +618,11 @@ a:focus-visible {
 	color: var(--muted);
 	font-size: 12px;
 	font-weight: 600;
+}
+.mopen {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
 }
 a.mrow:hover {
 	background: var(--sunk);
@@ -670,6 +690,7 @@ a.mrow:focus-visible {
 		justify-self: start;
 	}
 	.mopen.zero,
+	.mopen .threads.none,
 	.mexp.never {
 		display: none;
 	}
@@ -775,6 +796,66 @@ a.mrow:focus-visible {
 	font-size: 12px;
 }
 
+/* Proposals: the open ones with their actions, the decided ones quieter below. */
+.proposals .rows li {
+	align-items: flex-start;
+}
+.proposals .rows li .grow {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	flex-basis: 240px;
+}
+.proposals .msg {
+	font-size: 13px;
+}
+.proposals .conflicts {
+	color: var(--warn);
+	font-size: 12px;
+	line-height: 18px;
+}
+.proposals .decided li {
+	min-height: 40px;
+}
+.proposals .decided .line {
+	flex-wrap: wrap;
+	gap: 0 8px;
+}
+.proposals .line b {
+	white-space: nowrap;
+}
+.proposals .decided .time {
+	width: auto;
+}
+.actions.asking {
+	flex-basis: 100%;
+}
+.actions.asking input {
+	flex: 1 1 180px;
+}
+.actions .ask {
+	flex-basis: 100%;
+	font-size: 13px;
+}
+
+/* Files dropped on a mock, waiting for Publish or Propose. */
+.pending {
+	border-color: #c9d8ff;
+	background: var(--accent-soft);
+}
+.pending input {
+	background: #fff;
+}
+.pending .files {
+	margin-top: -8px;
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+.pending .since li {
+	min-height: 36px;
+	border-color: #c9d8ff;
+}
+
 /* Messages and the link just made. */
 .banner {
 	display: flex;
@@ -833,5 +914,10 @@ a.mrow:focus-visible {
 	}
 	.tabs a {
 		padding: 0 10px;
+	}
+	/* Four filters do not fit a phone in one row: the control takes two. */
+	.seg {
+		flex-wrap: wrap;
+		height: auto;
 	}
 }

@@ -1,17 +1,28 @@
 // @ts-check
 // The management page of webshard, at /_app/ on the app origin: the mocks with their open threads
-// and expiry, one mock with its versions, link and guests, the team, the activity log, and
-// publishing by dropping a file or a folder. It calls the same /_api routes as the CLI, with the
+// and expiry, one mock with its versions, proposals, link and guests, the team, the activity log,
+// and publishing or proposing by dropping a file or a folder. It calls the same /_api routes as the CLI, with the
 // member key this browser got from a one-time invite (`#i=<code>`). Text from the API is always
 // set through textContent.
 
 (() => {
 	/**
+	 * @typedef {{ n: number, token: string, rev: number, base: number,
+	 *   state: 'open' | 'conflict' | 'accepted' | 'discarded', conflicts: string[],
+	 *   message: string | null, resolves: number[], by: string, entry: string, files: string[],
+	 *   createdAt: string, updatedAt: string, decidedBy?: string, decidedAt?: string,
+	 *   acceptedAs?: number, reason?: string | null, url: string }} Proposal
+	 */
+	/**
 	 * @typedef {{ id: string, url: string, label: string, version: number, open: number,
-	 *   versions: { n: number, entry: string, files: string[], createdAt: string, message?: string }[],
+	 *   versions: { n: number, entry: string, files: string[], createdAt: string, message?: string,
+	 *     by?: string, fromProposal?: number }[],
+	 *   proposals?: Proposal[], openProposals?: number,
 	 *   comments: boolean, files: string[], createdAt: string, updatedAt: string,
 	 *   expiresAt: string | null, deletedAt: string | null, live: boolean }} Mock
 	 */
+	/** A version that came out after the one a push started from. @typedef {{ n: number, by: string | null, message: string | null, fromProposal: number | null }} Since */
+	/** An API failure with its status and JSON body: a 409 says what to do next. @typedef {Error & { status?: number, body?: Record<string, any> }} ApiError */
 	/** @typedef {{ id: string, name: string, role: string, created_at: string, revoked_at?: string | null, devices?: number }} Person */
 	/** @typedef {{ at: string, actor: string, action: string, mock_id: string | null, detail: Record<string, unknown> | null }} Activity */
 
@@ -89,13 +100,17 @@
 			throw new Error(T.signedOut);
 		}
 		if (!res.ok) {
-			let message = String(res.status);
+			/** @type {Record<string, any>} */
+			let body = {};
 			try {
-				message = (await res.json()).error ?? message;
+				body = await res.json();
 			} catch {
 				// Not JSON: the status says it.
 			}
-			throw new Error(message);
+			throw Object.assign(new Error(body.error ?? String(res.status)), {
+				status: res.status,
+				body,
+			});
 		}
 		return res.status === 204 ? null : res.json();
 	}
@@ -107,8 +122,18 @@
 		notice: '',
 		/** The link just made (an invite), shown until the view changes. @type {{ label: string, url: string } | null} */
 		made: null,
-		busy: false,
+		/** Files dropped on a mock, waiting to be published or proposed. @type {Pending | null} */
+		pending: null,
 	};
+	/**
+	 * @typedef {{ id: string, entries: { path: string, file: File }[], base: number | null,
+	 *   message: string, step: 'choose' | 'behind' | 'force' | 'conflict', sending: boolean,
+	 *   since: Since[], latest: number, conflicts: string[] }} Pending
+	 */
+	// The latest version of each mock as this page last showed it: the base of what is dropped on
+	// it, so a push from a stale page cannot silently replace what came out meanwhile.
+	/** @type {Map<string, number>} */
+	const loaded = new Map();
 
 	/** @param {() => Promise<void>} action */
 	// A notice stays until the next action, across the renders and the navigation it causes.
@@ -133,6 +158,7 @@
 	addEventListener('hashchange', () => {
 		state.made = null;
 		state.error = '';
+		state.pending = null;
 		if (/^#i=/.test(location.hash)) start();
 		else render();
 	});
@@ -187,6 +213,7 @@
 			body = banner('error', /** @type {Error} */ (e).message);
 		}
 		if (mine !== generation) return;
+		const pending = state.pending && view === 'm' && id === state.pending.id ? state.pending : null;
 		root.replaceChildren(
 			topBar(view),
 			h(
@@ -195,9 +222,12 @@
 				state.error ? banner('error', state.error) : null,
 				state.notice ? banner('notice', state.notice) : null,
 				state.made ? madeLink(state.made) : null,
+				pending ? pendingPanel(pending) : null,
 				body,
 			),
 		);
+		// A step of the publishing panel puts the focus where the next decision is.
+		/** @type {HTMLElement | null} */ (root.querySelector('[data-autofocus]'))?.focus();
 	}
 
 	// Without a key the page has nothing to show but how to get one.
@@ -480,6 +510,7 @@
 		const FILTERS = {
 			live: (m) => m.live && !m.deletedAt,
 			open: (m) => m.live && !m.deletedAt && m.open > 0,
+			proposals: (m) => m.live && !m.deletedAt && (m.openProposals ?? 0) > 0,
 			all: () => true,
 		};
 		const results = h('div', { class: 'results' });
@@ -518,6 +549,7 @@
 					),
 					...slice.map((m) => {
 						const { name, where } = naming(m);
+						const proposals = m.openProposals ?? 0;
 						return h(
 							'a',
 							{
@@ -534,11 +566,18 @@
 							h('span', { class: 'mv', role: 'cell' }, `v${m.version}`),
 							h(
 								'span',
-								{ class: m.open > 0 ? 'mopen' : 'mopen zero', role: 'cell' },
-								m.open > 0
-									? h('span', { class: 'count' }, String(m.open))
-									: h('span', { class: 'muted' }, '0'),
-								h('span', { class: 'only-narrow muted' }, ` ${T.openThreads.toLowerCase()}`),
+								{ class: m.open > 0 || proposals > 0 ? 'mopen' : 'mopen zero', role: 'cell' },
+								h(
+									'span',
+									{ class: m.open > 0 ? 'threads' : 'threads none' },
+									m.open > 0
+										? h('span', { class: 'count' }, String(m.open))
+										: h('span', { class: 'muted' }, '0'),
+									h('span', { class: 'only-narrow muted' }, ` ${T.openThreads.toLowerCase()}`),
+								),
+								proposals > 0
+									? h('span', { class: 'chip accent' }, T.proposalsCount(proposals))
+									: null,
 							),
 							h(
 								'span',
@@ -605,12 +644,14 @@
 		const counts = {
 			live: mocks.filter((m) => m.live && !m.deletedAt).length,
 			open: mocks.filter((m) => m.live && !m.deletedAt && m.open > 0).length,
+			proposals: mocks.filter((m) => m.live && !m.deletedAt && (m.openProposals ?? 0) > 0).length,
 			all: mocks.length,
 		};
 		const seg = h('span', { class: 'seg', role: 'group', 'aria-label': T.filter });
 		const segButtons = /** @type {[keyof typeof counts, string][]} */ ([
 			['live', T.filterLive],
 			['open', T.filterOpen],
+			['proposals', T.filterProposals],
 			['all', T.filterAll],
 		]).map(([key, label]) =>
 			h(
@@ -630,13 +671,17 @@
 			),
 		);
 		/** @param {string} key */
-		const button = (key) => segButtons[['live', 'open', 'all'].indexOf(key)];
+		const button = (key) => segButtons[['live', 'open', 'proposals', 'all'].indexOf(key)];
 		seg.append(...segButtons);
 		draw();
 		return h(
 			'section',
 			{},
-			pageHead(T.mocks, T.mocksSub(counts.live, counts.open), uploadControls(null)),
+			pageHead(
+				T.mocks,
+				T.mocksSub(counts.live, counts.open, counts.proposals),
+				uploadControls(null),
+			),
 			mocks.length > 0
 				? h('div', { class: 'toolbar' }, h('label', { class: 'search' }, svg(SEARCH), search), seg)
 				: null,
@@ -655,6 +700,7 @@
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
 		]);
+		loaded.set(id, m.version);
 		const { name, where } = naming(m);
 		const label = /** @type {HTMLInputElement} */ (
 			h('input', { value: m.label, maxLength: 200, 'aria-label': T.name })
@@ -704,6 +750,7 @@
 					status(m),
 					h('span', {}, `v${m.version}`),
 					h('span', {}, T.threadsOpen(m.open)),
+					(m.openProposals ?? 0) > 0 ? h('span', {}, T.proposalsOpen(m.openProposals ?? 0)) : null,
 					h('span', {}, `${T.updated.toLowerCase()} ${ago(m.updatedAt)}`),
 				),
 				h(
@@ -755,7 +802,17 @@
 										h(
 											'div',
 											{ class: 'grow' },
-											h('span', {}, `${ago(v.createdAt)} · ${T.fileCount(v.files.length)}`),
+											h(
+												'span',
+												{},
+												[
+													ago(v.createdAt),
+													v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by) : v.by,
+													T.fileCount(v.files.length),
+												]
+													.filter(Boolean)
+													.join(' · '),
+											),
 											v.message ? h('p', { class: 'muted' }, v.message) : null,
 										),
 										h(
@@ -774,6 +831,7 @@
 								),
 						),
 					),
+					proposalsCard(id, m),
 					h(
 						'div',
 						{ class: 'card log' },
@@ -920,6 +978,198 @@
 				),
 			),
 		);
+	}
+
+	// The proposals of a mock: the open ones to decide on, the decided ones quieter below. A proposal
+	// in conflict cannot be accepted until whoever made it updates it, so its Accept says why.
+	const DECIDED = 5;
+	/** @param {string} id @param {Mock} m */
+	function proposalsCard(id, m) {
+		const all = (m.proposals ?? []).slice().sort((a, b) => b.n - a.n);
+		const waiting = all.filter((p) => p.state === 'open' || p.state === 'conflict');
+		const decided = all
+			.filter((p) => p.state === 'accepted' || p.state === 'discarded')
+			.sort((a, b) => (b.decidedAt ?? '').localeCompare(a.decidedAt ?? ''));
+		const past = h('ul', { class: 'rows decided' });
+		/** @param {boolean} every */
+		const drawPast = (every) => {
+			past.replaceChildren(...(every ? decided : decided.slice(0, DECIDED)).map(decidedRow));
+			if (!every && decided.length > DECIDED) {
+				past.append(
+					h(
+						'li',
+						{},
+						h(
+							'button',
+							{ class: 'secondary', type: 'button', onclick: () => drawPast(true) },
+							T.showAll(decided.length),
+						),
+					),
+				);
+			}
+		};
+		drawPast(false);
+		return h(
+			'div',
+			{ class: 'card proposals' },
+			h('h2', {}, T.proposals),
+			waiting.length > 0
+				? h('ul', { class: 'rows' }, ...waiting.map((p) => proposalRow(id, m.version, p)))
+				: h('p', { class: 'muted' }, all.length > 0 ? T.noOpenProposals : T.noProposals),
+			decided.length > 0 ? h('h3', {}, T.decided) : null,
+			decided.length > 0 ? past : null,
+		);
+	}
+
+	/** @param {string} id @param {number} latest @param {Proposal} p */
+	function proposalRow(id, latest, p) {
+		const conflict = p.state === 'conflict';
+		const actions = h('span', { class: 'actions' });
+		const buttons = () => {
+			actions.classList.remove('asking');
+			actions.replaceChildren(
+				h(
+					'a',
+					{
+						class: 'button secondary',
+						href: p.url,
+						target: '_blank',
+						rel: 'noopener',
+						'aria-label': T.openProposal(p.n),
+					},
+					T.openIt,
+					svg(OUT),
+				),
+				h(
+					'button',
+					{
+						type: 'button',
+						disabled: conflict,
+						title: conflict ? T.acceptBlocked(latest) : undefined,
+						onclick: () =>
+							run(async () => {
+								try {
+									const r = await api('POST', `/mocks/${id}/proposals/${p.n}/accept`);
+									state.notice = T.accepted(p.n, r.version.n);
+								} catch (e) {
+									throw decideError(/** @type {ApiError} */ (e), p.n, latest);
+								}
+							}),
+					},
+					T.accept,
+				),
+				h('button', { class: 'secondary', type: 'button', onclick: ask }, T.discard),
+			);
+		};
+		// Discarding asks in the row, with room for the reason: the threads it answered stay open,
+		// and the reason is what their authors read.
+		const ask = () => {
+			const reason = /** @type {HTMLInputElement} */ (
+				h('input', {
+					placeholder: T.reasonPlaceholder,
+					maxLength: 500,
+					'aria-label': T.reasonPlaceholder,
+					onkeydown: (/** @type {KeyboardEvent} */ e) => {
+						if (e.key === 'Enter') go();
+						else if (e.key === 'Escape') back();
+					},
+				})
+			);
+			const back = () => (
+				buttons(),
+				/** @type {HTMLElement | null} */ (actions.querySelector('button:last-child'))?.focus()
+			);
+			const go = () =>
+				run(async () => {
+					try {
+						await api('POST', `/mocks/${id}/proposals/${p.n}/discard`, {
+							reason: reason.value.trim() || undefined,
+						});
+						state.notice = T.discarded(p.n);
+					} catch (e) {
+						throw decideError(/** @type {ApiError} */ (e), p.n, latest);
+					}
+				});
+			actions.replaceChildren(
+				h('b', { class: 'ask' }, T.discardQuestion(p.n)),
+				reason,
+				h('button', { class: 'secondary', type: 'button', onclick: back }, T.cancel),
+				h('button', { class: 'danger', type: 'button', onclick: go }, T.discard),
+			);
+			actions.classList.add('asking');
+			reason.focus();
+		};
+		buttons();
+		return h(
+			'li',
+			{ class: 'proposal' },
+			h(
+				'div',
+				{ class: 'grow' },
+				h(
+					'span',
+					{ class: 'line' },
+					h('b', {}, T.proposal(p.n)),
+					conflict
+						? h('span', { class: 'chip warn' }, T.inConflict)
+						: h('span', { class: 'chip' }, T.fromVersion(p.base)),
+				),
+				p.message ? h('p', { class: 'msg' }, p.message) : null,
+				h(
+					'p',
+					{ class: 'muted' },
+					[p.by, ago(p.updatedAt), p.resolves.length > 0 ? T.resolvesThreads(p.resolves) : '']
+						.filter(Boolean)
+						.join(' · '),
+				),
+				conflict
+					? h(
+							'p',
+							{ class: 'conflicts' },
+							T.conflictOn(latest),
+							' ',
+							...p.conflicts.flatMap((c, i) => [i > 0 ? ', ' : '', h('code', {}, c)]),
+						)
+					: null,
+			),
+			actions,
+		);
+	}
+
+	/** @param {Proposal} p */
+	function decidedRow(p) {
+		const accepted = p.state === 'accepted';
+		return h(
+			'li',
+			{ class: 'off' },
+			h(
+				'div',
+				{ class: 'grow' },
+				h(
+					'span',
+					{ class: 'line' },
+					h('b', {}, T.proposal(p.n)),
+					h(
+						'span',
+						{},
+						accepted
+							? T.acceptedAs(p.acceptedAs ?? 0, p.decidedBy ?? '')
+							: T.discardedBy(p.decidedBy ?? ''),
+					),
+				),
+				p.message ? h('p', { class: 'muted' }, `${p.by}: ${p.message}`) : null,
+				!accepted && p.reason ? h('p', { class: 'muted' }, T.because(p.reason)) : null,
+			),
+			h('span', { class: 'time muted' }, p.decidedAt ? ago(p.decidedAt) : ''),
+		);
+	}
+
+	// A refused decision in words: someone else decided first, or the proposal is in conflict.
+	/** @param {ApiError} e @param {number} n @param {number} latest */
+	function decideError(e, n, latest) {
+		if (e.status !== 409) return e;
+		if (e.body?.state === 'conflict') return new Error(T.acceptBlocked(e.body.latest ?? latest));
+		return new Error(T.alreadyDecided(n));
 	}
 
 	async function teamView() {
@@ -1198,6 +1448,9 @@
 		);
 	}
 
+	// Files dropped on the list make a new mock at once. Dropped on a mock they wait for a choice:
+	// publish (the link changes for everyone) or propose (the team decides), both from the version
+	// the page showed.
 	/** @param {string | null} id @param {{ path: string, file: File }[]} picked */
 	function publish(id, picked) {
 		run(async () => {
@@ -1215,19 +1468,197 @@
 				if (pages.length !== 1) throw new Error(T.needIndex);
 				pages[0].path = pages[0].path.replace(/[^/]+$/, 'index.html');
 			}
-			const form = new FormData();
-			for (const e of entries) form.append(`file:${e.path}`, e.file, e.path);
+			if (id) {
+				state.pending = {
+					id,
+					entries,
+					base: loaded.get(id) ?? null,
+					message: '',
+					step: 'choose',
+					sending: false,
+					since: [],
+					latest: 0,
+					conflicts: [],
+				};
+				return;
+			}
+			const form = formOf(entries);
 			// A new mock is named after what was dropped, as the CLI names it after the local path.
-			if (!id)
-				form.append('label', nested ? [...tops][0] : (pages[0]?.file.name ?? entries[0].path));
+			form.append('label', nested ? [...tops][0] : (pages[0]?.file.name ?? entries[0].path));
 			state.notice = T.publishing;
 			render();
-			const m = /** @type {Mock} */ (
-				await api(id ? 'PUT' : 'POST', id ? `/mocks/${id}` : '/mocks', form)
-			);
+			const m = /** @type {Mock} */ (await api('POST', '/mocks', form));
 			state.notice = T.published(m.version);
-			if (!id) location.hash = `#/m/${m.id}`;
+			location.hash = `#/m/${m.id}`;
 		});
+	}
+
+	/** @param {{ path: string, file: File }[]} entries */
+	function formOf(entries) {
+		const form = new FormData();
+		for (const e of entries) form.append(`file:${e.path}`, e.file, e.path);
+		return form;
+	}
+
+	// Sends what is waiting. A push behind the latest version comes back with what came out
+	// meanwhile, and goes out only forced; a proposal the server cannot merge comes back with the
+	// conflicting paths. Both stay in the panel, with the files, for the next step.
+	/** @param {Pending} p @param {'push' | 'propose'} kind @param {boolean} [force] */
+	function send(p, kind, force = false) {
+		run(async () => {
+			const form = formOf(p.entries);
+			if (p.base !== null) form.append('base', String(p.base));
+			if (p.message.trim()) form.append('message', p.message.trim());
+			if (force) form.append('force', '1');
+			p.sending = true;
+			state.notice = kind === 'push' ? T.publishing : T.proposing;
+			render();
+			try {
+				if (kind === 'push') {
+					const m = /** @type {Mock} */ (await api('PUT', `/mocks/${p.id}`, form));
+					state.notice = T.published(m.version);
+				} else {
+					const r = /** @type {Proposal} */ (await api('POST', `/mocks/${p.id}/proposals`, form));
+					state.notice = T.proposed(r.n);
+				}
+				state.pending = null;
+			} catch (e) {
+				const err = /** @type {ApiError} */ (e);
+				p.sending = false;
+				state.notice = '';
+				const body = err.status === 409 ? (err.body ?? {}) : {};
+				if (kind === 'push' && Array.isArray(body.since)) {
+					p.step = 'behind';
+					p.since = body.since;
+					p.latest = Number(body.latest);
+				} else if (kind === 'propose' && Array.isArray(body.conflicts)) {
+					p.step = 'conflict';
+					p.conflicts = body.conflicts.map(String);
+					p.latest = Number(body.latest);
+				} else throw e;
+			}
+		});
+	}
+
+	/** The files waiting on a mock and the next decision about them. @param {Pending} p */
+	function pendingPanel(p) {
+		/** @param {Pending['step']} step */
+		const go = (step) => () => {
+			p.step = step;
+			render();
+		};
+		const cancel = () => {
+			state.pending = null;
+			render();
+		};
+		const names = p.entries.map((e) => e.path).sort();
+		const shown = names.slice(0, 4).join(', ');
+		const files = h(
+			'p',
+			{ class: 'muted files' },
+			names.length > 4 ? `${shown} ${T.andMore(names.length - 4)}` : shown,
+		);
+		/** @param {string} label @param {() => void} onclick @param {Record<string, any>} [more] */
+		const button = (label, onclick, more = {}) =>
+			h('button', { type: 'button', disabled: p.sending, onclick, ...more }, label);
+		let body;
+		if (p.step === 'choose') {
+			const message = h('input', {
+				value: p.message,
+				placeholder: T.messagePlaceholder,
+				'aria-label': T.messagePlaceholder,
+				maxLength: 500,
+				disabled: p.sending,
+				oninput: (/** @type {Event} */ e) =>
+					(p.message = /** @type {HTMLInputElement} */ (e.target).value),
+			});
+			body = [
+				h('div', { class: 'row' }, message),
+				h('p', { class: 'muted' }, T.choiceHelp),
+				h(
+					'div',
+					{ class: 'actions' },
+					button(T.publish, () => send(p, 'push'), { class: 'primary', 'data-autofocus': true }),
+					button(T.propose, () => send(p, 'propose'), { class: 'secondary' }),
+					button(T.cancel, cancel, { class: 'secondary' }),
+				),
+			];
+		} else if (p.step === 'behind') {
+			body = [
+				h('p', {}, T.behind(p.since.length)),
+				h('ul', { class: 'rows since' }, ...p.since.map(sinceRow)),
+				h('p', { class: 'muted' }, T.behindHelp(p.base ?? 0)),
+				h(
+					'div',
+					{ class: 'actions' },
+					button(T.proposeInstead, () => send(p, 'propose'), {
+						class: 'primary',
+						'data-autofocus': true,
+					}),
+					button(T.replaceAnyway, go('force'), { class: 'secondary danger' }),
+					button(T.cancel, cancel, { class: 'secondary' }),
+				),
+			];
+		} else if (p.step === 'force') {
+			// The explicit step before a forced push: Cancel has the focus, so Enter does not replace.
+			body = [
+				h(
+					'p',
+					{ class: 'confirm', role: 'alert' },
+					h('b', {}, T.forceQuestion(p.latest)),
+					' ',
+					h('span', { class: 'muted' }, T.forceConsequence(p.base ?? 0)),
+				),
+				h(
+					'div',
+					{ class: 'actions' },
+					button(T.cancel, go('behind'), { class: 'secondary', 'data-autofocus': true }),
+					button(T.replace, () => send(p, 'push', true), { class: 'danger' }),
+				),
+			];
+		} else {
+			body = [
+				h(
+					'p',
+					{},
+					T.conflictWith(p.latest),
+					' ',
+					...p.conflicts.flatMap((c, i) => [i > 0 ? ', ' : '', h('code', {}, c)]),
+				),
+				h('p', { class: 'muted' }, T.conflictHelp),
+				h(
+					'div',
+					{ class: 'actions' },
+					button(T.close, cancel, { class: 'secondary', 'data-autofocus': true }),
+				),
+			];
+		}
+		return h(
+			'div',
+			{ class: 'card pending', role: 'region', 'aria-label': T.readyFiles(names.length) },
+			h('h2', {}, T.readyFiles(names.length)),
+			files,
+			...body,
+		);
+	}
+
+	/** @param {Since} v */
+	function sinceRow(v) {
+		return h(
+			'li',
+			{},
+			h('span', { class: 'vtag' }, `v${v.n}`),
+			h(
+				'div',
+				{ class: 'grow' },
+				h(
+					'span',
+					{},
+					v.fromProposal ? T.versionFromProposal(v.fromProposal, v.by ?? undefined) : (v.by ?? ''),
+				),
+				v.message ? h('p', { class: 'muted' }, v.message) : null,
+			),
+		);
 	}
 
 	// Dropping anywhere on the page publishes: a new mock from the list, a new version from a mock.
@@ -1298,9 +1729,14 @@
 			filter: 'Quali shard',
 			filterLive: 'Pubblici',
 			filterOpen: 'Con thread aperti',
+			filterProposals: 'Con proposte aperte',
 			filterAll: 'Tutti',
-			mocksSub: (/** @type {number} */ live, /** @type {number} */ open) =>
-				`${live === 1 ? '1 pubblico' : `${live} pubblici`}, ${open === 1 ? '1 con thread aperti' : `${open} con thread aperti`}`,
+			mocksSub: (
+				/** @type {number} */ live,
+				/** @type {number} */ open,
+				/** @type {number} */ proposals,
+			) =>
+				`${live === 1 ? '1 pubblico' : `${live} pubblici`}, ${open === 1 ? '1 con thread aperti' : `${open} con thread aperti`}${proposals > 0 ? `, ${proposals} con proposte aperte` : ''}`,
 			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
 				`${a}–${b} di ${n}`,
 			previous: 'Pagina precedente',
@@ -1311,6 +1747,38 @@
 				n === 1 ? '1 thread aperto' : `${n} thread aperti`,
 			openVersion: (/** @type {number} */ n) => `Apri la versione ${n}`,
 			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} file`),
+			versionFromProposal: (/** @type {number} */ p, /** @type {string | undefined} */ by) =>
+				by ? `dalla proposta ${p}, accettata da ${by}` : `dalla proposta ${p}`,
+			proposals: 'Proposte',
+			proposal: (/** @type {number} */ n) => `Proposta ${n}`,
+			proposalsCount: (/** @type {number} */ n) => (n === 1 ? '1 proposta' : `${n} proposte`),
+			proposalsOpen: (/** @type {number} */ n) =>
+				n === 1 ? '1 proposta aperta' : `${n} proposte aperte`,
+			noProposals:
+				'Nessuna proposta. Una proposta mostra al team dei file nuovi senza cambiare quello che il link fa vedere.',
+			noOpenProposals: 'Nessuna proposta aperta.',
+			decided: 'Decise',
+			showAll: (/** @type {number} */ n) => `Mostra tutte (${n})`,
+			fromVersion: (/** @type {number} */ n) => `dalla v${n}`,
+			inConflict: 'In conflitto',
+			conflictOn: (/** @type {number} */ v) => `In conflitto con la v${v} su`,
+			resolvesThreads: (/** @type {number[]} */ t) => `risolve ${t.map((n) => `#${n}`).join(', ')}`,
+			openProposal: (/** @type {number} */ n) => `Apri la proposta ${n}`,
+			accept: 'Accetta',
+			discard: 'Scarta',
+			acceptBlocked: (/** @type {number} */ v) =>
+				`Non si può accettare: è in conflitto con la v${v}, e chi l'ha proposta deve aggiornarla.`,
+			discardQuestion: (/** @type {number} */ n) => `Scartare la proposta ${n}?`,
+			reasonPlaceholder: 'Motivo, facoltativo',
+			accepted: (/** @type {number} */ p, /** @type {number} */ v) =>
+				`Proposta ${p} pubblicata come versione ${v}.`,
+			discarded: (/** @type {number} */ p) => `Proposta ${p} scartata.`,
+			alreadyDecided: (/** @type {number} */ p) =>
+				`Qualcun altro ha già deciso sulla proposta ${p}.`,
+			acceptedAs: (/** @type {number} */ v, /** @type {string} */ by) =>
+				`accettata come v${v} da ${by}`,
+			discardedBy: (/** @type {string} */ by) => `scartata da ${by}`,
+			because: (/** @type {string} */ r) => `Motivo: ${r}`,
 			settings: 'Impostazioni',
 			commentsHelp: 'Chi ha il link può commentare.',
 			removedTitle: 'Rimosso',
@@ -1363,10 +1831,44 @@
 			needIndex: 'Serve un index.html, o una sola pagina HTML.',
 			publishing: 'Pubblicazione in corso…',
 			published: (/** @type {number} */ v) => `Pubblicata la versione ${v}.`,
+			readyFiles: (/** @type {number} */ n) => (n === 1 ? '1 file pronto' : `${n} file pronti`),
+			andMore: (/** @type {number} */ n) => `e altri ${n}`,
+			messagePlaceholder: 'Cosa cambia, facoltativo',
+			choiceHelp:
+				'Pubblica mostra subito la versione nuova a chiunque abbia il link. Proponi la fa vedere solo al team, che decide se accettarla.',
+			publish: 'Pubblica',
+			propose: 'Proponi',
+			proposeInstead: 'Proponi invece',
+			proposing: 'Invio della proposta…',
+			proposed: (/** @type {number} */ n) =>
+				`Proposta ${n} creata: il link mostra l'ultima versione finché qualcuno non la accetta.`,
+			behind: (/** @type {number} */ n) =>
+				n === 1
+					? 'Nel frattempo è uscita una versione nuova:'
+					: `Nel frattempo sono uscite ${n} versioni nuove:`,
+			behindHelp: (/** @type {number} */ base) =>
+				`Questi file partono dalla v${base}. Pubblicarli sostituisce quello che è uscito dopo; se li proponi, il server li unisce all'ultima versione e il team decide.`,
+			replaceAnyway: 'Sostituisci comunque',
+			forceQuestion: (/** @type {number} */ v) => `Sostituire la v${v} con questi file?`,
+			forceConsequence: (/** @type {number} */ base) =>
+				`Quello che è cambiato dopo la v${base} sparisce dal link; le versioni restano nell'elenco.`,
+			replace: 'Sostituisci',
+			conflictWith: (/** @type {number} */ v) =>
+				`La v${v} ha cambiato gli stessi punti di questi file:`,
+			conflictHelp:
+				'Il server non riesce a unirli da solo. Da terminale, shard pull porta le due versioni nel file con i segni del conflitto; sistemato quello, si propone di nuovo.',
+			close: 'Chiudi',
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
 					'mock.create': 'ha pubblicato uno shard',
-					'mock.push': `ha pubblicato la versione ${d.version}`,
+					'mock.push':
+						typeof d.forced === 'number'
+							? `ha pubblicato la versione ${d.version} partendo dalla ${d.forced}, e ha sostituito ${
+									d.forced + 1 === Number(d.version) - 1
+										? `la ${d.forced + 1}`
+										: `le versioni dalla ${d.forced + 1} alla ${Number(d.version) - 1}`
+								}`
+							: `ha pubblicato la versione ${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
@@ -1394,6 +1896,14 @@
 					'team.remove': `ha tolto ${d.name} dal team`,
 					'team.invite': `ha creato un invito per ${d.name === 'owner' ? "l'owner" : d.name}`,
 					'team.join': `è entrato da ${d.device === 'cli' ? 'terminale' : 'browser'}`,
+					'proposal.create': `ha aperto la proposta ${d.proposal}${
+						d.mergedFrom ? `, partita dalla v${d.mergedFrom} e unita alla v${d.base}` : ''
+					}`,
+					'proposal.update': `ha aggiornato la proposta ${d.proposal}${
+						d.mergedFrom ? `, partita dalla v${d.mergedFrom} e unita alla v${d.base}` : ''
+					}`,
+					'proposal.accept': `ha accettato la proposta ${d.proposal} come versione ${d.version}`,
+					'proposal.discard': `ha scartato la proposta ${d.proposal}${d.reason ? `: «${d.reason}»` : ''}`,
 				})[a] ?? a,
 		};
 	}
@@ -1423,9 +1933,14 @@
 			filter: 'Which shards',
 			filterLive: 'Live',
 			filterOpen: 'With open threads',
+			filterProposals: 'With open proposals',
 			filterAll: 'All',
-			mocksSub: (/** @type {number} */ live, /** @type {number} */ open) =>
-				`${live} live, ${open} with open threads`,
+			mocksSub: (
+				/** @type {number} */ live,
+				/** @type {number} */ open,
+				/** @type {number} */ proposals,
+			) =>
+				`${live} live, ${open} with open threads${proposals > 0 ? `, ${proposals} with open proposals` : ''}`,
 			range: (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ n) =>
 				`${a}–${b} of ${n}`,
 			previous: 'Previous page',
@@ -1435,6 +1950,38 @@
 			threadsOpen: (/** @type {number} */ n) => (n === 1 ? '1 open thread' : `${n} open threads`),
 			openVersion: (/** @type {number} */ n) => `Open version ${n}`,
 			fileCount: (/** @type {number} */ n) => (n === 1 ? '1 file' : `${n} files`),
+			versionFromProposal: (/** @type {number} */ p, /** @type {string | undefined} */ by) =>
+				by ? `from proposal ${p}, accepted by ${by}` : `from proposal ${p}`,
+			proposals: 'Proposals',
+			proposal: (/** @type {number} */ n) => `Proposal ${n}`,
+			proposalsCount: (/** @type {number} */ n) => (n === 1 ? '1 proposal' : `${n} proposals`),
+			proposalsOpen: (/** @type {number} */ n) =>
+				n === 1 ? '1 open proposal' : `${n} open proposals`,
+			noProposals:
+				'No proposals. A proposal shows new files to the team without changing what the link shows.',
+			noOpenProposals: 'No open proposals.',
+			decided: 'Decided',
+			showAll: (/** @type {number} */ n) => `Show all (${n})`,
+			fromVersion: (/** @type {number} */ n) => `from v${n}`,
+			inConflict: 'In conflict',
+			conflictOn: (/** @type {number} */ v) => `In conflict with v${v} on`,
+			resolvesThreads: (/** @type {number[]} */ t) =>
+				`resolves ${t.map((n) => `#${n}`).join(', ')}`,
+			openProposal: (/** @type {number} */ n) => `Open proposal ${n}`,
+			accept: 'Accept',
+			discard: 'Discard',
+			acceptBlocked: (/** @type {number} */ v) =>
+				`It cannot be accepted: it conflicts with v${v}, and whoever made it has to update it.`,
+			discardQuestion: (/** @type {number} */ n) => `Discard proposal ${n}?`,
+			reasonPlaceholder: 'Reason, optional',
+			accepted: (/** @type {number} */ p, /** @type {number} */ v) =>
+				`Proposal ${p} published as version ${v}.`,
+			discarded: (/** @type {number} */ p) => `Proposal ${p} discarded.`,
+			alreadyDecided: (/** @type {number} */ p) => `Someone else already decided on proposal ${p}.`,
+			acceptedAs: (/** @type {number} */ v, /** @type {string} */ by) =>
+				`accepted as v${v} by ${by}`,
+			discardedBy: (/** @type {string} */ by) => `discarded by ${by}`,
+			because: (/** @type {string} */ r) => `Reason: ${r}`,
 			settings: 'Settings',
 			commentsHelp: 'Whoever has the link can comment.',
 			removedTitle: 'Removed',
@@ -1487,10 +2034,41 @@
 			needIndex: 'An index.html is needed, or a single HTML page.',
 			publishing: 'Publishing…',
 			published: (/** @type {number} */ v) => `Published version ${v}.`,
+			readyFiles: (/** @type {number} */ n) => (n === 1 ? '1 file ready' : `${n} files ready`),
+			andMore: (/** @type {number} */ n) => `and ${n} more`,
+			messagePlaceholder: 'What changes, optional',
+			choiceHelp:
+				'Publish shows the new version at once to whoever has the link. Propose shows it to the team only, who decide whether to accept it.',
+			publish: 'Publish',
+			propose: 'Propose',
+			proposeInstead: 'Propose instead',
+			proposing: 'Sending the proposal…',
+			proposed: (/** @type {number} */ n) =>
+				`Proposal ${n} created: the link shows the latest version until someone accepts it.`,
+			behind: (/** @type {number} */ n) =>
+				n === 1 ? 'A new version came out meanwhile:' : `${n} new versions came out meanwhile:`,
+			behindHelp: (/** @type {number} */ base) =>
+				`These files start from v${base}. Publishing them replaces what came out after it; if you propose them, the server merges them onto the latest version and the team decides.`,
+			replaceAnyway: 'Replace anyway',
+			forceQuestion: (/** @type {number} */ v) => `Replace v${v} with these files?`,
+			forceConsequence: (/** @type {number} */ base) =>
+				`What changed after v${base} disappears from the link; the versions stay in the list.`,
+			replace: 'Replace',
+			conflictWith: (/** @type {number} */ v) => `v${v} changed the same places in these files:`,
+			conflictHelp:
+				'The server cannot merge them by itself. From a terminal, shard pull brings both sides into the file with conflict markers; once that is fixed, propose again.',
+			close: 'Close',
 			action: (/** @type {string} */ a, /** @type {Record<string, unknown>} */ d) =>
 				({
 					'mock.create': 'published a shard',
-					'mock.push': `published version ${d.version}`,
+					'mock.push':
+						typeof d.forced === 'number'
+							? `published version ${d.version} from version ${d.forced}, replacing ${
+									d.forced + 1 === Number(d.version) - 1
+										? `version ${d.forced + 1}`
+										: `versions ${d.forced + 1} to ${Number(d.version) - 1}`
+								}`
+							: `published version ${d.version}`,
 					'mock.update': Object.keys(d)
 						.map((k) =>
 							k === 'label'
@@ -1518,6 +2096,14 @@
 					'team.remove': `removed ${d.name} from the team`,
 					'team.invite': `created an invite for ${d.name === 'owner' ? 'the owner' : d.name}`,
 					'team.join': `joined from ${d.device === 'cli' ? 'a terminal' : 'a browser'}`,
+					'proposal.create': `opened proposal ${d.proposal}${
+						d.mergedFrom ? `, made from v${d.mergedFrom} and merged onto v${d.base}` : ''
+					}`,
+					'proposal.update': `updated proposal ${d.proposal}${
+						d.mergedFrom ? `, made from v${d.mergedFrom} and merged onto v${d.base}` : ''
+					}`,
+					'proposal.accept': `accepted proposal ${d.proposal} as version ${d.version}`,
+					'proposal.discard': `discarded proposal ${d.proposal}${d.reason ? `: "${d.reason}"` : ''}`,
 				})[a] ?? a,
 		};
 	}
