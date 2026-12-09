@@ -1,6 +1,6 @@
 ---
 name: webshard
-description: Use when the user wants to share an HTML page, mock, prototype or document for feedback, publish or update a mock, send a link to a client or colleague, read the comments left on a mock, apply the feedback, or answer and resolve comments. Also when they say "push the mock", "what did they say on the mock", "apply the comments".
+description: Use when the user wants to share an HTML page, mock, prototype or document for feedback, publish or update a mock, send a link to a client or colleague, read the comments left on a mock, apply the feedback, or answer and resolve comments. Also when they say "push the mock", "what did they say on the mock", "apply the comments", "propose a change", "propose a version", "make a variant", "pull the mock", "accept the proposal".
 ---
 
 # webshard: the review loop
@@ -12,9 +12,11 @@ publishes, reads the comments and closes them. One round of the loop:
    same file again makes a new version at the same link. A page that loads files from JavaScript
    needs `--with <path>` once; it is remembered. To give someone a verified name:
    `shard invite <file> <name>` (a personal link); anyone with the plain link can comment too.
+   A shard someone else published: `shard pull <link>` makes a local folder to work in.
 2. **Read.** `shard comments <file>` prints the open threads as Markdown, grouped by page and
    version, each with its number (`#3`), the element it points at and its replies. Threads marked
-   `team only` are the team's: never quote them to a client.
+   `team only` are the team's: never quote them to a client. A thread marked "Answered by
+   proposal N" is already being handled: leave it alone.
 3. **Apply.** Change the HTML for each thread you act on. A thread asks for one change; do not
    fold in others nobody asked for.
 4. **Answer what you leave out.** `shard reply <file> <n> -m "<why>"` for each thread you do not
@@ -26,6 +28,37 @@ publishes, reads the comments and closes them. One round of the loop:
 
 Then wait for the next round: `shard comments <file>` again when the user says so.
 
-Other commands: `shard versions <file>` (every version, with its message), `shard log <file>` (who
-did what), `shard open <file>` (open it in the browser as yourself), `shard comments <file> --all`
-(resolved threads too, with how they were resolved).
+## Push or propose
+
+A push reaches everyone at once, the client included. A proposal is offered to the team on the
+same link and goes out only when someone accepts it. Push on shards the user carries alone.
+Propose instead when the user asks for it ("propose", "make a variant", "show an alternative"),
+when the latest version was pushed by someone else (`shard versions <file>` says who), or when
+others have open proposals (`shard proposals <file>`).
+
+- **Propose:** `shard push <file> --propose -m "<what changed>" --resolves 1,3`. It prints the
+  proposal's number and preview link. `--propose <n>` updates proposal n. A proposal is one round
+  of work, answering one or more threads, not one proposal per comment.
+- **Variants:** two proposals from the same base, each message saying how it differs from the
+  other ("variant A: dense table", "variant B: cards"). The user picks.
+- **Threads on a proposal** are the team's: read them with `shard comments <file> --proposal <n>`
+  and close them by updating the proposal with `--propose <n> --resolves <threads>`.
+- **Never accept or discard on your own initiative**: `shard accept <file> <n>` and
+  `shard discard <file> <n> -m "<why>"` only when the user says so.
+
+## When the shard moved on
+
+- **A push refused as behind** (someone published meanwhile): the CLI has already merged the
+  newer version into the local files and printed what came out. Look at the result, then push
+  again. Never `--force` unless the user says so: it throws away the other person's work.
+- **`shard pull <file>`** brings a local copy to the latest version, keeping local changes;
+  `--proposal <n>` takes a proposal's files to work on top of it.
+- **Conflicts** (exit code 2): the files hold `<<<<<<<` / `=======` / `>>>>>>>` blocks. Resolve
+  each keeping the intent of both sides, guided by the two messages (yours and the other
+  version's, which the CLI prints). Never drop a side silently; when the two intents cannot
+  coexist, ask the user which wins. Then look at the page and push (or `--propose <n>`) again.
+  A push with markers left is refused.
+
+Other commands: `shard versions <file>` (every version, who pushed it, the proposal it came from),
+`shard log <file>` (who did what), `shard open <file>` (open it in the browser as yourself),
+`shard comments <file> --all` (resolved threads too, with how they were resolved).

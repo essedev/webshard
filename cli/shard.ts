@@ -2,21 +2,42 @@
 // shard: publishes HTML pages to webshard and manages them. Runs on Node's type stripping, no build.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import {
+	chmod,
+	mkdir,
+	readFile,
+	readdir,
+	realpath,
+	stat,
+	unlink,
+	writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
+import { type Files, type Labels, isText, mergeFiles } from '../src/merge.ts';
 import {
 	type Activity,
 	type Comment,
+	type Proposal,
+	type Since,
+	type VersionInfo,
 	count,
+	folderName,
 	formatActivity,
 	formatComments,
 	formatDate,
+	formatProposals,
+	formatSince,
+	formatVersions,
+	hasConflictMarkers,
+	isSafePath,
 	localRefs,
 	parseDuration,
 	parseInvite,
+	parseShardLink,
 } from './lib.ts';
 
 const CONFIG_DIR = join(homedir(), '.config', 'webshard');
@@ -31,24 +52,42 @@ const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
 const REGISTRY_FILE = join(CONFIG_DIR, 'registry.json');
 // The --with paths of each pushed file, so the next push of the same file brings them again.
 const WITH_FILE = join(CONFIG_DIR, 'with.json');
-const ID_PATTERN = /^[0-9A-Za-z]{22}$/;
+// What each registered path was last synced with: its own file, so registry.json keeps the
+// format (path to id) that older versions of the CLI read and write.
+const BASES_FILE = join(CONFIG_DIR, 'bases.json');
 
 const HELP = `shard - self-hosted artifacts for any HTML, on webshard
 
   shard push <file.html|dir> [--ttl 30d|none] [--label text] [--with path]... [--new] [--no-copy]
-            [--comments] [-m "what changed"] [--resolves 1,2]
+            [--comments] [-m "what changed"] [--resolves 1,2] [--force]
       Uploads a shard as a new version and prints its link. A file already pushed goes back to
       the same link; --new gives it a fresh one. A single HTML file brings along the relative
       files it uses. --with adds files or folders the page loads from JavaScript; they are
       remembered. --comments turns comments on. -m gives the version a message; --resolves
-      resolves those threads with the new version and that message.
+      resolves those threads with the new version and that message. A push made from an older
+      version than the latest is refused: the newer one is merged into the local files instead,
+      to look at and push again (exit 2 when conflicts are left to resolve, 1 otherwise).
+      --force publishes the local files anyway, replacing what came out meanwhile.
+  shard push <file.html|dir> --propose [n] [-m "what changed"] [--resolves 1,2]
+      Offers the local files to the team as a proposal on the same link, without publishing
+      them; with n, updates proposal n. A proposal made from an older version is merged onto
+      the latest one by the server; on a conflict the marked files are written here (exit 2).
+  shard pull <link|id|path> [dir] [--proposal n]
+      A shard's latest version into a new folder (default: named after the shard, here), to push
+      or propose from. On a path already pushed or pulled, brings it to the latest version,
+      merging local changes (exit 2 on conflicts). --proposal n takes that proposal instead.
+  shard proposals <id|path>        The proposals, open ones first, with their preview links
+  shard accept <id|path> <n>       Publishes proposal n as the next version
+  shard discard <id|path> <n> [-m "why"]  Closes proposal n without publishing it
   shard ls [--all]                 Live shards (--all: also deleted and expired)
   shard info <id|path>             Details of one shard
   shard versions <id|path>         Every version pushed, each with its own link
   shard ttl <id|path> <30d|none>   Sets or clears the expiry, counted from now
   shard rm <id|path> [--purge]     Stops serving it (--purge: deletes the files for good)
   shard restore <id|path>          Serves a removed shard again
-  shard comments <id|path> [--all] Open comments as Markdown, for you or an agent (--all: resolved too)
+  shard comments <id|path> [--all] [--proposal n]
+      Open comments as Markdown, for you or an agent (--all: resolved too; --proposal: only the
+      threads written on that proposal)
   shard comments <id|path> on|off  Turns the comments overlay on or off
   shard reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
   shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
@@ -70,7 +109,10 @@ interface Mock {
 	label: string;
 	comments: boolean;
 	version: number;
-	versions: { n: number; entry: string; files: string[]; createdAt: string; message?: string }[];
+	versions: VersionInfo[];
+	proposals: Proposal[];
+	openProposals: number;
+	entry: string;
 	files: string[];
 	createdAt: string;
 	updatedAt: string;
@@ -81,11 +123,17 @@ interface Mock {
 
 class ApiError extends Error {
 	status: number;
-	constructor(status: number, message: string) {
+	// The JSON of the error: a 409 carries what the CLI needs to merge.
+	body: Record<string, unknown>;
+	constructor(status: number, message: string, body: Record<string, unknown>) {
 		super(message);
 		this.status = status;
+		this.body = body;
 	}
 }
+
+// Exit codes beyond 1: conflicts left in the local files for whoever resolves them.
+const EXIT_CONFLICTS = 2;
 
 async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
 	if (!existsSync(path)) return fallback;
@@ -121,33 +169,50 @@ async function api(method: string, path: string, body?: FormData | object): Prom
 	if (!res.ok) {
 		const text = await res.text();
 		let message = text;
+		let body: Record<string, unknown> = {};
 		try {
-			message = (JSON.parse(text) as { error?: string }).error ?? text;
+			body = JSON.parse(text) as Record<string, unknown>;
+			if (typeof body.error === 'string') message = body.error;
 		} catch {
 			// Not JSON (a Cloudflare error page): the raw text is the message.
 		}
-		throw new ApiError(res.status, `${method} ${path}: ${res.status} ${message.slice(0, 300)}`);
+		throw new ApiError(
+			res.status,
+			`${method} ${path}: ${res.status} ${message.slice(0, 300)}`,
+			body,
+		);
 	}
 	return res;
+}
+
+async function getMock(id: string): Promise<Mock> {
+	return (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
 }
 
 interface Bundle {
 	files: Map<string, string>; // path inside the mock -> file on disk
 	entry: string;
+	// The folder the paths start from: where a file new to the shard lands when pulled.
+	root: string;
+	dir: boolean;
 }
 
 // The files of a mock. A directory is taken whole (dotfiles and node_modules aside) and opens
-// on its index.html. A single HTML file brings the files it references, its CSS included,
-// from anywhere inside its git repository (or its own directory outside one): the upload
-// starts from their common directory, so relative links keep working untouched. `extra` adds
-// files or directories the page loads in a way no scan can see (a path built in JavaScript).
-async function collect(target: string, extra: string[] = []): Promise<Bundle> {
+// on its index.html, or on `entry` when it was pulled from a shard that opens elsewhere. A
+// single HTML file brings the files it references, its CSS included, from anywhere inside its
+// git repository (or its own directory outside one): the upload starts from their common
+// directory, so relative links keep working untouched. `extra` adds files or directories the
+// page loads in a way no scan can see (a path built in JavaScript).
+async function collect(target: string, extra: string[] = [], opens?: string): Promise<Bundle> {
 	const info = await stat(target);
 	if (info.isDirectory()) {
 		const files = new Map<string, string>();
 		for (const full of await walkFiles(target)) files.set(toPosix(relative(target, full)), full);
+		if (opens !== undefined && opens !== 'index.html' && files.has(opens)) {
+			return { files, entry: opens, root: target, dir: true };
+		}
 		if (!files.has('index.html')) throw new Error(`${target} has no index.html`);
-		return { files, entry: 'index.html' };
+		return { files, entry: 'index.html', root: target, dir: true };
 	}
 	if (!['.html', '.htm'].includes(extname(target).toLowerCase())) {
 		throw new Error(`${target} is not an HTML file or a directory`);
@@ -187,9 +252,9 @@ async function collect(target: string, extra: string[] = []): Promise<Bundle> {
 	if (root === dirname(target) && !files.has('index.html')) {
 		files.delete(entry);
 		files.set('index.html', target);
-		return { files, entry: 'index.html' };
+		return { files, entry: 'index.html', root, dir: false };
 	}
-	return { files, entry };
+	return { files, entry, root, dir: false };
 }
 
 async function walkFiles(dir: string): Promise<string[]> {
@@ -230,18 +295,28 @@ function commonDir(a: string, b: string): string {
 
 const toPosix = (p: string) => p.split(sep).join('/');
 
-async function upload(
-	bundle: Bundle,
-	opts: { ttl?: string; label?: string; message?: string; resolves?: string },
+function upload(
+	files: Files,
+	entry: string,
+	opts: {
+		ttl?: string;
+		label?: string;
+		message?: string;
+		resolves?: string;
+		base?: number;
+		force?: boolean;
+	},
 ) {
 	const form = new FormData();
-	for (const [path, full] of bundle.files) {
-		form.append(`file:${path}`, new Blob([await readFile(full)]), path);
+	for (const [path, bytes] of files) {
+		form.append(`file:${path}`, new Blob([bytes as Uint8Array<ArrayBuffer>]), path);
 	}
-	form.append('entry', bundle.entry);
+	form.append('entry', entry);
 	if (opts.label !== undefined) form.append('label', opts.label);
 	if (opts.message !== undefined) form.append('message', opts.message);
 	if (opts.resolves !== undefined) form.append('resolves', opts.resolves);
+	if (opts.base !== undefined) form.append('base', String(opts.base));
+	if (opts.force) form.append('force', '1');
 	if (opts.ttl !== undefined) {
 		const seconds = parseDuration(opts.ttl);
 		form.append('ttl', seconds === null ? 'none' : String(seconds));
@@ -249,15 +324,69 @@ async function upload(
 	return form;
 }
 
+/** What a registered path holds, so a push names its base and a pull knows what changed here. */
+interface Local {
+	id: string;
+	// The version the local files were made from: the base of the next push or proposal.
+	base: number;
+	// The proposal the files hold, when they were pulled or proposed as one, and its revision.
+	proposal?: number;
+	rev?: number;
+	entry: string;
+	// Shard path to the SHA-256 of that file in the version or proposal last synced: local
+	// changes are told apart from it without asking the server.
+	files: Record<string, string>;
+}
+
+async function readState() {
+	return {
+		registry: await readJsonFile<Record<string, string>>(REGISTRY_FILE, {}),
+		bases: await readJsonFile<Record<string, Local>>(BASES_FILE, {}),
+	};
+}
+
+async function saveLocal(key: string, local: Local): Promise<void> {
+	const { registry, bases } = await readState();
+	registry[key] = local.id;
+	bases[key] = local;
+	await writePrivate(REGISTRY_FILE, registry);
+	await writePrivate(BASES_FILE, bases);
+}
+
+async function forget(key: string): Promise<void> {
+	const { bases } = await readState();
+	if (!(key in bases)) return;
+	delete bases[key];
+	await writePrivate(BASES_FILE, bases);
+}
+
+// A registered path and what it holds. A folder that was pulled is also found from its entry
+// page, so `shard push shop/index.html` pushes the folder `shard pull` made, not a new shard.
+async function registered(
+	target: string,
+): Promise<{ key: string; id: string; local?: Local } | null> {
+	const full = await realpath(target);
+	const { registry, bases } = await readState();
+	const fit = (key: string) => {
+		const local = bases[key];
+		return { key, id: registry[key], local: local?.id === registry[key] ? local : undefined };
+	};
+	if (registry[full]) return fit(full);
+	for (const [key, local] of Object.entries(bases)) {
+		if (registry[key] === local.id && join(key, local.entry) === full) return fit(key);
+	}
+	return null;
+}
+
 async function resolveId(target: string): Promise<string> {
 	if (existsSync(target)) {
-		const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
-		const id = registry[await realpath(target)];
-		if (!id) throw new Error(`${target} was never pushed`);
-		return id;
+		const found = await registered(target);
+		if (!found) throw new Error(`${target} was never pushed or pulled`);
+		return found.id;
 	}
-	if (ID_PATTERN.test(target)) return target;
-	throw new Error(`${target} is neither a pushed file nor a shard id`);
+	const link = parseShardLink(target);
+	if (link) return link.id;
+	throw new Error(`${target} is neither a pushed file nor a shard link or id`);
 }
 
 function describe(m: Mock): string {
@@ -265,6 +394,7 @@ function describe(m: Mock): string {
 	return [
 		m.url,
 		`  ${state}, version ${m.version}, ${count(m.files.length, 'file')}${m.comments ? ', comments on' : ''}` +
+			(m.openProposals ? `, ${count(m.openProposals, 'open proposal')}` : '') +
 			(m.label ? `, "${m.label}"` : ''),
 		`  updated ${formatDate(m.updatedAt)}, expires ${formatDate(m.expiresAt)}`,
 	].join('\n');
@@ -280,18 +410,186 @@ function copy(text: string): boolean {
 	}
 }
 
-async function push(target: string, values: Record<string, unknown>) {
-	if (!existsSync(target)) throw new Error(`${target} does not exist`);
-	const key = await realpath(target);
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+function hashes(files: Files): Record<string, string> {
+	return Object.fromEntries([...files].map(([path, bytes]) => [path, sha256(bytes)]));
+}
+
+async function readBundle(bundle: Bundle): Promise<Files> {
+	const files: Files = new Map();
+	for (const [path, full] of bundle.files) files.set(path, await readFile(full));
+	return files;
+}
+
+// Whether the local files are still exactly the version or proposal they were synced with.
+function unchanged(files: Files, local: Local): boolean {
+	const known = Object.keys(local.files);
+	return (
+		known.length === files.size &&
+		known.every((path) => files.has(path) && sha256(files.get(path)!) === local.files[path])
+	);
+}
+
+// The bundle of a registered path, with the --with paths remembered for it.
+async function bundleOf(key: string, local?: Local, given: string[] = []): Promise<Bundle> {
 	const withs = await readJsonFile<Record<string, string[]>>(WITH_FILE, {});
-	const given = (values.with as string[] | undefined) ?? [];
 	for (const p of given) if (!existsSync(p)) throw new Error(`${p} does not exist`);
 	const extra =
 		given.length > 0 ? await Promise.all(given.map((p) => realpath(p))) : (withs[key] ?? []);
-	const bundle = await collect(key, extra);
+	const bundle = await collect(key, extra, local?.entry);
 	if (given.length > 0) {
 		withs[key] = extra;
 		await writePrivate(WITH_FILE, withs);
+	}
+	return bundle;
+}
+
+// The files of a version or a proposal, a few at a time.
+async function fetchSnapshot(
+	id: string,
+	kind: 'versions' | 'proposals',
+	n: number,
+	paths: string[],
+): Promise<Files> {
+	const out: Files = new Map();
+	const queue = [...paths];
+	const worker = async () => {
+		for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+			if (!isSafePath(path)) throw new Error(`the shard has a file at an unsafe path: ${path}`);
+			const encoded = path.split('/').map(encodeURIComponent).join('/');
+			const res = await api('GET', `/mocks/${id}/${kind}/${n}/files/${encoded}`);
+			out.set(path, new Uint8Array(await res.arrayBuffer()));
+		}
+	};
+	await Promise.all(Array.from({ length: 6 }, worker));
+	return out;
+}
+
+function versionOf(m: Mock, n: number): VersionInfo {
+	const v = m.versions.find((x) => x.n === n);
+	if (!v) throw new Error(`the shard has no version ${n}`);
+	return v;
+}
+
+function proposalOf(m: Mock, n: number): Proposal {
+	const p = (m.proposals ?? []).find((x) => x.n === n);
+	if (!p) throw new Error(`the shard has no proposal ${n}`);
+	return p;
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+	a.byteLength === b.byteLength && a.every((x, i) => x === b[i]);
+
+interface Synced {
+	conflicts: string[];
+	written: string[];
+	removed: string[];
+	// Files a merge took out of the shard that stay on disk: a single page's files may be shared.
+	left: string[];
+	// Whether the local files came out exactly as `theirs`: nothing local was left to keep.
+	even: boolean;
+	local: (path: string) => string;
+}
+
+/**
+ * Brings the local files of `key` to `theirs`: replaced outright when `base` is null, merged
+ * three ways otherwise, keeping the local changes. The path then records `next` as what it
+ * holds, with the hashes of `theirs`, so the local changes stay visible as changes.
+ */
+async function sync(
+	key: string,
+	bundle: Bundle,
+	base: Files | null,
+	theirs: Files,
+	labels: Labels,
+	next: Omit<Local, 'files'>,
+): Promise<Synced> {
+	const mine = await readBundle(bundle);
+	const merged = base
+		? await mergeFiles(base, mine, theirs, labels)
+		: { files: theirs, conflicts: [] as string[] };
+	const local = (path: string) => bundle.files.get(path) ?? join(bundle.root, ...path.split('/'));
+	const even =
+		merged.files.size === theirs.size &&
+		[...merged.files].every(
+			([path, bytes]) => theirs.has(path) && sameBytes(bytes, theirs.get(path)!),
+		);
+	const out: Synced = {
+		conflicts: merged.conflicts,
+		written: [],
+		removed: [],
+		left: [],
+		even,
+		local,
+	};
+	for (const [path, bytes] of merged.files) {
+		if (!isSafePath(path)) throw new Error(`the shard has a file at an unsafe path: ${path}`);
+		const before = mine.get(path);
+		if (before && sameBytes(before, bytes)) continue;
+		await mkdir(dirname(local(path)), { recursive: true });
+		await writeFile(local(path), bytes);
+		out.written.push(path);
+	}
+	for (const [path, full] of bundle.files) {
+		if (merged.files.has(path)) continue;
+		if (bundle.dir) {
+			await unlink(full);
+			out.removed.push(path);
+		} else out.left.push(full);
+	}
+	await saveLocal(key, { ...next, files: hashes(theirs) });
+	return out;
+}
+
+// What a sync did, and with conflicts what to do about them: the command that comes next.
+function report(out: Synced, theirs: string, then: string): void {
+	const changed = [
+		out.written.length > 0 ? `updated ${count(out.written.length, 'file')}` : '',
+		out.removed.length > 0 ? `removed ${out.removed.join(', ')}` : '',
+	].filter(Boolean);
+	if (changed.length > 0) console.log(`  ${changed.join(', ')}`);
+	for (const full of out.left) {
+		console.log(`  ${full} is no longer in ${theirs}: left on disk, it is not uploaded`);
+	}
+	if (out.conflicts.length === 0) return;
+	console.log(`\nconflicts with ${theirs}, to resolve in:`);
+	for (const path of out.conflicts) console.log(`  ${out.local(path)}`);
+	console.log(
+		'Each block between <<<<<<< and >>>>>>> holds both sides: keep the intent of both, guided\n' +
+			'by the messages above, and remove the markers. A file that is not text keeps your side.\n' +
+			`Then look at the page and ${then}`,
+	);
+}
+
+async function push(target: string, values: Record<string, unknown>, proposalArg?: number) {
+	if (!existsSync(target)) throw new Error(`${target} does not exist`);
+	const found = await registered(target);
+	const key = found?.key ?? (await realpath(target));
+	const known = values.new ? undefined : found?.id;
+	const local = known ? found?.local : undefined;
+	const bundle = await bundleOf(key, local, (values.with as string[] | undefined) ?? []);
+	const files = await readBundle(bundle);
+	if (!values.force) {
+		const marked = [...files]
+			.filter(
+				([path, bytes]) => isText(path) && hasConflictMarkers(new TextDecoder().decode(bytes)),
+			)
+			.map(([path]) => bundle.files.get(path));
+		if (marked.length > 0) {
+			throw new Error(`conflict markers are still in ${marked.join(', ')}: resolve them first`);
+		}
+	}
+	if (values.propose)
+		return proposeFrom(target, key, known, local, bundle, files, values, proposalArg);
+	if (local?.proposal !== undefined) {
+		const p = (await getMock(local.id)).proposals.find((x) => x.n === local.proposal);
+		if (p && (p.state === 'open' || p.state === 'conflict')) {
+			throw new Error(
+				`${target} holds proposal ${p.n}: update it with "shard push ${target} --propose ${p.n}",` +
+					` or publish it with "shard accept ${target} ${p.n}"`,
+			);
+		}
 	}
 	const opts = {
 		ttl: values.ttl as string | undefined,
@@ -299,16 +597,20 @@ async function push(target: string, values: Record<string, unknown>) {
 		message: values.message as string | undefined,
 		resolves: values.resolves as string | undefined,
 	};
-	const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
-	const known = values.new ? undefined : registry[key];
 
 	let mock: Mock | undefined;
 	if (known) {
 		try {
-			mock = (await (
-				await api('PUT', `/mocks/${known}`, await upload(bundle, opts))
-			).json()) as Mock;
+			const form = upload(files, bundle.entry, {
+				...opts,
+				base: local?.base,
+				force: Boolean(values.force),
+			});
+			mock = (await (await api('PUT', `/mocks/${known}`, form)).json()) as Mock;
 		} catch (e) {
+			if (e instanceof ApiError && e.status === 409 && typeof e.body.latest === 'number') {
+				return behind(target, key, local!, bundle, e.body);
+			}
 			if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 410)) throw e;
 			console.warn('the previous link was removed: this push gets a new one');
 		}
@@ -318,11 +620,15 @@ async function push(target: string, values: Record<string, unknown>) {
 		const label = opts.label ?? (isInside(home, key) ? `~/${relative(home, key)}` : key);
 		if (opts.resolves) throw new Error('--resolves needs a shard that already has threads');
 		mock = (await (
-			await api('POST', '/mocks', await upload(bundle, { ...opts, label }))
+			await api('POST', '/mocks', upload(files, bundle.entry, { ...opts, label }))
 		).json()) as Mock;
 	}
-	registry[key] = mock.id;
-	await writePrivate(REGISTRY_FILE, registry);
+	await saveLocal(key, {
+		id: mock.id,
+		base: mock.version,
+		entry: bundle.entry,
+		files: hashes(files),
+	});
 	if (values.comments && !mock.comments) {
 		mock = (await (await api('PATCH', `/mocks/${mock.id}`, { comments: true })).json()) as Mock;
 	}
@@ -333,6 +639,335 @@ async function push(target: string, values: Record<string, unknown>) {
 	if (!values['no-copy'] && copy(mock.url)) console.log('  link copied');
 }
 
+// A push refused because newer versions came out after its base: they are merged into the local
+// files, which now start from the latest version, for the author to look at and push again.
+async function behind(
+	target: string,
+	key: string,
+	local: Local,
+	bundle: Bundle,
+	body: Record<string, unknown>,
+	propose?: { n?: number },
+): Promise<void> {
+	const m = await getMock(local.id);
+	const what = propose ? `this proposal` : 'this push';
+	console.log(
+		`not ${propose ? 'proposed' : 'pushed'}: ${what} was made from version ${local.base}, and meanwhile:`,
+	);
+	console.log(formatSince((body.since as Since[] | undefined) ?? sinceOf(m, local.base)));
+	const top = versionOf(m, m.version);
+	const base = await fetchSnapshot(m.id, 'versions', local.base, versionOf(m, local.base).files);
+	const theirs = await fetchSnapshot(m.id, 'versions', top.n, top.files);
+	const mine = propose ? (propose.n ? `proposal ${propose.n}` : 'proposal') : 'local';
+	const out = await sync(
+		key,
+		bundle,
+		base,
+		theirs,
+		{ mine, theirs: `version ${top.n}` },
+		{
+			id: m.id,
+			base: top.n,
+			entry: bundle.dir ? top.entry : bundle.entry,
+			...(local.proposal !== undefined ? { proposal: local.proposal, rev: local.rev } : {}),
+		},
+	);
+	const again = propose
+		? `shard push ${target} --propose${propose.n ? ` ${propose.n}` : ''} -m "<what changed>"`
+		: `shard push ${target}`;
+	if (out.conflicts.length === 0) {
+		console.log(`\nversion ${top.n} merged cleanly into ${target}: look at it, then: ${again}`);
+		report(out, `version ${top.n}`, `push again: ${again}`);
+		process.exitCode = 1;
+		return;
+	}
+	report(out, `version ${top.n}`, `push again: ${again}`);
+	process.exitCode = EXIT_CONFLICTS;
+}
+
+function sinceOf(m: Mock, base: number): Since[] {
+	return m.versions
+		.filter((v) => v.n > base)
+		.map((v) => ({
+			n: v.n,
+			by: v.by ?? null,
+			message: v.message ?? null,
+			fromProposal: v.fromProposal ?? null,
+		}));
+}
+
+// `push --propose [n]`: the local files as a proposal, made from the version they were synced
+// with. The server merges a proposal that fell behind; on a conflict it stores nothing, and the
+// same merge runs here so the markers land in the local files.
+async function proposeFrom(
+	target: string,
+	key: string,
+	known: string | undefined,
+	local: Local | undefined,
+	bundle: Bundle,
+	files: Files,
+	values: Record<string, unknown>,
+	n: number | undefined,
+): Promise<void> {
+	if (!known) throw new Error(`${target} has no shard yet: push it first, or pull the shard`);
+	for (const flag of ['ttl', 'label', 'comments', 'new', 'force']) {
+		if (values[flag] !== undefined) throw new Error(`--${flag} belongs to a push, not a proposal`);
+	}
+	const form = upload(files, bundle.entry, {
+		message: values.message as string | undefined,
+		resolves: values.resolves as string | undefined,
+		base: local?.base,
+	});
+	let p: Proposal;
+	try {
+		const res = n
+			? await api('PUT', `/mocks/${known}/proposals/${n}`, form)
+			: await api('POST', `/mocks/${known}/proposals`, form);
+		p = (await res.json()) as Proposal;
+	} catch (e) {
+		if (e instanceof ApiError && e.status === 409 && typeof e.body.latest === 'number' && local) {
+			return behind(target, key, local, bundle, e.body, { n });
+		}
+		throw e;
+	}
+	const moved = local !== undefined && p.base > local.base;
+	const next = { id: known, base: p.base, proposal: p.n, rev: p.rev, entry: p.entry };
+	if (moved) {
+		// The server merged the files onto a newer version: they become the local files, which
+		// lose nothing, since they are what was just sent plus what came out meanwhile.
+		const merged = await fetchSnapshot(known, 'proposals', p.n, p.files);
+		const out = await sync(key, bundle, null, merged, { mine: '', theirs: '' }, next);
+		console.log(`proposal ${p.n}, ${p.state}: ${p.url}`);
+		console.log(`  merged onto version ${p.base}: the local files now hold the merged result`);
+		report(out, `proposal ${p.n}`, '');
+	} else {
+		await saveLocal(key, { ...next, files: hashes(files) });
+		console.log(`proposal ${p.n}, ${p.state}, on version ${p.base}: ${p.url}`);
+	}
+	if (p.resolves.length > 0) console.log(`  answers ${p.resolves.map((t) => `#${t}`).join(', ')}`);
+	console.log('  the link keeps serving the latest version until the proposal is accepted');
+	if (!values['no-copy'] && copy(p.url)) console.log('  link copied');
+}
+
+// `shard pull`: a shard into a new folder, or a path already here brought to the latest version
+// (or to a proposal), merging what changed locally.
+async function pull(target: string, dir: string | undefined, proposalOpt: number | undefined) {
+	if (existsSync(target) && dir === undefined) {
+		const found = await registered(target);
+		if (!found) throw new Error(`${target} was never pushed or pulled: pass a link or an id`);
+		return update(target, found, proposalOpt);
+	}
+	let id: string;
+	let proposal = proposalOpt;
+	if (existsSync(target)) id = await resolveId(target);
+	else {
+		const link = parseShardLink(target);
+		if (!link) throw new Error(`${target} is neither a path here nor a shard link or id`);
+		id = link.id;
+		proposal ??= link.proposal ?? undefined;
+	}
+	if (dir === undefined) {
+		const { registry } = await readState();
+		const here = Object.keys(registry).filter((k) => registry[k] === id && existsSync(k));
+		if (here.length > 1) {
+			throw new Error(`that shard is here more than once (${here.join(', ')}): pull one of them`);
+		}
+		if (here.length === 1) {
+			console.log(`already at ${here[0]}: updating it`);
+			return update(here[0], (await registered(here[0]))!, proposal);
+		}
+	}
+	return fresh(id, dir, proposal);
+}
+
+async function fresh(id: string, dir: string | undefined, proposal: number | undefined) {
+	const m = await getMock(id);
+	const p = proposal === undefined ? null : undecided(proposalOf(m, proposal));
+	const snapshot = p ?? versionOf(m, m.version);
+	const folder = resolve(dir ?? folderName(m.label, id));
+	if (existsSync(folder)) {
+		if (!(await stat(folder)).isDirectory()) throw new Error(`${folder} is not a folder`);
+		if ((await readdir(folder)).length > 0) {
+			throw new Error(`${folder} is not empty: pass a new or empty folder`);
+		}
+	}
+	const files = p
+		? await fetchSnapshot(id, 'proposals', p.n, p.files)
+		: await fetchSnapshot(id, 'versions', snapshot.n, snapshot.files);
+	await mkdir(folder, { recursive: true });
+	const key = await realpath(folder);
+	for (const [path, bytes] of files) {
+		const full = join(key, ...path.split('/'));
+		await mkdir(dirname(full), { recursive: true });
+		await writeFile(full, bytes);
+	}
+	await saveLocal(key, {
+		id,
+		base: p ? p.base : snapshot.n,
+		...(p ? { proposal: p.n, rev: p.rev } : {}),
+		entry: snapshot.entry,
+		files: hashes(files),
+	});
+	const shown = relative(process.cwd(), key) || '.';
+	console.log(
+		p
+			? `proposal ${p.n} by ${p.by} (made on version ${p.base}) of ${m.url} in ${shown}/`
+			: `version ${snapshot.n} of ${m.url} in ${shown}/`,
+	);
+	console.log(`  ${count(files.size, 'file')}, the page is ${join(shown, snapshot.entry)}`);
+	if (p?.state === 'conflict') {
+		console.log(
+			`  it conflicts with version ${m.version}: "shard push ${shown} --propose ${p.n}" merges it` +
+				' here and shows what to resolve',
+		);
+	} else if (p) console.log(`  update the proposal with "shard push ${shown} --propose ${p.n}"`);
+	else console.log(`  push it with "shard push ${shown}", or propose it with --propose`);
+}
+
+function undecided(p: Proposal): Proposal {
+	if (p.state === 'accepted') {
+		throw new Error(`proposal ${p.n} was accepted as version ${p.acceptedAs}: pull that instead`);
+	}
+	if (p.state === 'discarded') throw new Error(`proposal ${p.n} was discarded`);
+	return p;
+}
+
+async function update(
+	target: string,
+	found: { key: string; id: string; local?: Local },
+	proposal: number | undefined,
+) {
+	const { key, local } = found;
+	if (!local) {
+		throw new Error(
+			`${target} was pushed before the CLI kept track of versions: push it once,` +
+				' or pull the shard into a new folder',
+		);
+	}
+	const m = await getMock(local.id);
+	const bundle = await bundleOf(key, local);
+	const mine = await readBundle(bundle);
+	const changed = !unchanged(mine, local);
+
+	// A proposal this copy held that was decided meanwhile: the copy follows the versions again.
+	let held = local.proposal;
+	if (held !== undefined) {
+		const p = m.proposals.find((x) => x.n === held);
+		if (!p || p.state === 'accepted' || p.state === 'discarded') {
+			console.log(
+				p?.state === 'accepted'
+					? `proposal ${held} was accepted as version ${p.acceptedAs}`
+					: `proposal ${held} was discarded: its changes stay in ${target} as local changes`,
+			);
+			held = undefined;
+		}
+	}
+
+	if (proposal !== undefined) {
+		const p = undecided(proposalOf(m, proposal));
+		if (changed && held !== proposal) {
+			throw new Error(
+				`${target} has local changes: push or propose them first, or pull proposal` +
+					` ${proposal} into another folder`,
+			);
+		}
+		const theirs = await fetchSnapshot(m.id, 'proposals', p.n, p.files);
+		const base = changed
+			? await fetchSnapshot(m.id, 'versions', local.base, versionOf(m, local.base).files)
+			: null;
+		const next = { id: m.id, base: p.base, proposal: p.n, rev: p.rev, entry: nextEntry(bundle, p) };
+		const out = await sync(
+			key,
+			bundle,
+			base,
+			theirs,
+			{ mine: 'local', theirs: `proposal ${p.n}` },
+			next,
+		);
+		console.log(`${target} holds proposal ${p.n} by ${p.by}, made on version ${p.base}`);
+		report(out, `proposal ${p.n}`, `update the proposal: shard push ${target} --propose ${p.n}`);
+		if (out.conflicts.length > 0) process.exitCode = EXIT_CONFLICTS;
+		return;
+	}
+
+	const top = versionOf(m, m.version);
+	if (local.base === top.n) {
+		if (held !== local.proposal)
+			await saveLocal(key, { ...local, proposal: undefined, rev: undefined });
+		const holds = held !== undefined ? `, holding proposal ${held}` : '';
+		return console.log(
+			`${target} is at version ${top.n}, the latest${holds}${changed ? ', with local changes' : ''}`,
+		);
+	}
+	console.log(`since version ${local.base}:`);
+	console.log(formatSince(sinceOf(m, local.base)));
+	const theirs = await fetchSnapshot(m.id, 'versions', top.n, top.files);
+	// Untouched since the last sync, and holding a version: it simply becomes the latest one.
+	const forward = !changed && local.proposal === undefined;
+	const base = forward
+		? null
+		: await fetchSnapshot(m.id, 'versions', local.base, versionOf(m, local.base).files);
+	const next = {
+		id: m.id,
+		base: top.n,
+		...(held !== undefined ? { proposal: held, rev: local.rev } : {}),
+		entry: nextEntry(bundle, top),
+	};
+	const out = await sync(
+		key,
+		bundle,
+		base,
+		theirs,
+		{ mine: 'local', theirs: `version ${top.n}` },
+		next,
+	);
+	const then =
+		held !== undefined
+			? `update the proposal: shard push ${target} --propose ${held}`
+			: `push it: shard push ${target} (or --propose)`;
+	console.log(
+		forward || out.even
+			? `${target} is now at version ${top.n}`
+			: `version ${top.n} merged into ${target}${out.conflicts.length === 0 ? ', cleanly: your changes are kept' : ''}`,
+	);
+	report(out, `version ${top.n}`, then);
+	if (out.conflicts.length > 0) process.exitCode = EXIT_CONFLICTS;
+}
+
+// A pulled folder follows the page its shard opens on; a single page keeps its own.
+function nextEntry(bundle: Bundle, snapshot: { entry: string }): string {
+	return bundle.dir ? snapshot.entry : bundle.entry;
+}
+
+async function proposals(target: string) {
+	const m = await getMock(await resolveId(target));
+	console.log(`${m.url}, version ${m.version}`);
+	console.log(formatProposals(m.proposals ?? []));
+}
+
+async function accept(target: string, n: number) {
+	const id = await resolveId(target);
+	const res = await api('POST', `/mocks/${id}/proposals/${n}/accept`);
+	const { version, proposal } = (await res.json()) as { version: VersionInfo; proposal: Proposal };
+	const m = await getMock(id);
+	console.log(`proposal ${n} by ${proposal.by} is version ${version.n}, served at ${m.url}`);
+	if (proposal.resolves.length > 0) {
+		console.log(`  resolved ${proposal.resolves.map((t) => `#${t}`).join(', ')}`);
+	}
+	// A copy here that holds exactly this proposal now holds that version.
+	const { registry, bases } = await readState();
+	for (const [key, local] of Object.entries(bases)) {
+		if (registry[key] !== id || local.proposal !== n || local.rev !== proposal.rev) continue;
+		await saveLocal(key, { ...local, base: version.n, proposal: undefined, rev: undefined });
+	}
+}
+
+async function discard(target: string, n: number, reason: string | undefined) {
+	const id = await resolveId(target);
+	await api('POST', `/mocks/${id}/proposals/${n}/discard`, reason ? { reason } : {});
+	console.log(`proposal ${n} discarded; the threads it answered stay open`);
+}
+
 interface Reviewer {
 	id: string;
 	name: string;
@@ -341,21 +976,31 @@ interface Reviewer {
 	revoked_at: string | null;
 }
 
-async function comments(target: string, arg: string | undefined, all: boolean) {
+async function comments(
+	target: string,
+	arg: string | undefined,
+	all: boolean,
+	only: number | undefined,
+) {
 	const id = await resolveId(target);
 	if (arg === 'on' || arg === 'off') {
 		const res = await api('PATCH', `/mocks/${id}`, { comments: arg === 'on' });
 		return console.log(describe((await res.json()) as Mock));
 	}
-	if (arg !== undefined) throw new Error('usage: shard comments <id|path> [on|off] [--all]');
-	const mock = (await (await api('GET', `/mocks/${id}`)).json()) as Mock;
+	if (arg !== undefined) {
+		throw new Error('usage: shard comments <id|path> [on|off] [--all] [--proposal n]');
+	}
+	const mock = await getMock(id);
+	if (only !== undefined) proposalOf(mock, only);
 	const { comments: list } = (await (await api('GET', `/mocks/${id}/comments`)).json()) as {
 		comments: Comment[];
 	};
 	if (!mock.comments && list.length === 0) {
 		return console.log('comments are off: "shard comments <id|path> on" or "shard invite"');
 	}
-	console.log(formatComments(mock.url, mock.version, list, all));
+	console.log(
+		formatComments(mock.url, mock.version, list, all, { proposals: mock.proposals ?? [], only }),
+	);
 }
 
 async function reviewers(id: string): Promise<Reviewer[]> {
@@ -512,6 +1157,10 @@ async function main() {
 			limit: { type: 'string' },
 			message: { type: 'string', short: 'm' },
 			resolves: { type: 'string' },
+			force: { type: 'boolean' },
+			// `--propose` alone creates a proposal; the number after it, a positional, names one.
+			propose: { type: 'boolean' },
+			proposal: { type: 'string' },
 			help: { type: 'boolean', short: 'h' },
 		},
 	});
@@ -519,12 +1168,37 @@ async function main() {
 	const need = (n: number) => {
 		if (args.length !== n) throw new Error(`usage: see "shard --help"`);
 	};
+	const number = (value: string | undefined, what: string) => {
+		if (value === undefined) return undefined;
+		if (!/^[1-9]\d{0,8}$/.test(value)) throw new Error(`${what} must be a number, not "${value}"`);
+		return Number(value);
+	};
+	const proposal = number(values.proposal as string | undefined, '--proposal');
 
 	if (!command || values.help) return console.log(HELP);
 	switch (command) {
-		case 'push':
+		case 'push': {
+			if (values.propose && args.length === 2) {
+				// The proposal's number may come before or after the path.
+				const i = args.findIndex((a) => /^[1-9]\d{0,8}$/.test(a) && !existsSync(a));
+				if (i < 0) throw new Error('usage: shard push <path> --propose [n]');
+				return push(args[1 - i], values, Number(args[i]));
+			}
 			need(1);
 			return push(args[0], values);
+		}
+		case 'pull':
+			if (args.length < 1 || args.length > 2) throw new Error('usage: see "shard --help"');
+			return pull(args[0], args[1], proposal);
+		case 'proposals':
+			need(1);
+			return proposals(args[0]);
+		case 'accept':
+			need(2);
+			return accept(args[0], number(args[1], 'the proposal')!);
+		case 'discard':
+			need(2);
+			return discard(args[0], number(args[1], 'the proposal')!, values.message as string);
 		case 'ls': {
 			need(0);
 			const { mocks } = (await (
@@ -535,25 +1209,17 @@ async function main() {
 			if (mocks.length === 0) return console.log('no shards');
 			return console.log(mocks.map(describe).join('\n'));
 		}
-		case 'info':
+		case 'info': {
 			need(1);
-			return console.log(
-				describe((await (await api('GET', `/mocks/${await resolveId(args[0])}`)).json()) as Mock),
-			);
+			const m = await getMock(await resolveId(args[0]));
+			console.log(describe(m));
+			if (m.openProposals > 0) console.log(`  proposals waiting: "shard proposals ${args[0]}"`);
+			return;
+		}
 		case 'versions': {
 			need(1);
-			const m = (await (await api('GET', `/mocks/${await resolveId(args[0])}`)).json()) as Mock;
-			return console.log(
-				m.versions
-					.toReversed()
-					.map(
-						(v) =>
-							`${m.url}@${v.n}/  ${formatDate(v.createdAt)}, ${count(v.files.length, 'file')}` +
-							(v.n === m.version ? ' (served at the link)' : '') +
-							(v.message ? `\n    ${v.message}` : ''),
-					)
-					.join('\n'),
-			);
+			const m = await getMock(await resolveId(args[0]));
+			return console.log(formatVersions(m.url, m.version, m.versions));
 		}
 		case 'ttl': {
 			need(2);
@@ -567,8 +1233,11 @@ async function main() {
 			if (values.purge) {
 				await api('DELETE', `/mocks/${id}?purge=1`);
 				const registry = await readJsonFile<Record<string, string>>(REGISTRY_FILE, {});
-				for (const [path, known] of Object.entries(registry))
-					if (known === id) delete registry[path];
+				for (const [path, known] of Object.entries(registry)) {
+					if (known !== id) continue;
+					delete registry[path];
+					await forget(path);
+				}
 				await writePrivate(REGISTRY_FILE, registry);
 				return console.log(`${id} deleted for good`);
 			}
@@ -581,7 +1250,7 @@ async function main() {
 		}
 		case 'comments':
 			if (args.length < 1 || args.length > 2) throw new Error('usage: see "shard --help"');
-			return comments(args[0], args[1], Boolean(values.all));
+			return comments(args[0], args[1], Boolean(values.all), proposal);
 		case 'invite':
 			need(2);
 			return invite(args[0], args[1], Boolean(values['no-copy']));

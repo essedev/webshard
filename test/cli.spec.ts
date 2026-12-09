@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
 	type Comment,
+	type Proposal,
 	count,
+	folderName,
 	formatActivity,
 	formatComments,
+	formatProposals,
+	formatSince,
+	formatVersions,
+	hasConflictMarkers,
+	isSafePath,
 	localRefs,
 	parseDuration,
 	parseInvite,
+	parseShardLink,
 } from '../cli/lib';
 
 describe('count', () => {
@@ -205,5 +213,184 @@ describe('formatActivity', () => {
 			'2026-11-21 10:00  Anna  mock.push  X  version=3\n2026-11-21 09:00  owner  team.add  name=Anna',
 		);
 		expect(formatActivity([])).toBe('no activity');
+	});
+});
+
+const proposal: Proposal = {
+	n: 2,
+	rev: 1,
+	base: 3,
+	entry: 'index.html',
+	files: ['index.html'],
+	message: 'Studio up front',
+	resolves: [1],
+	by: 'Anna',
+	state: 'open',
+	conflicts: [],
+	createdAt: '2026-12-01T10:00:00.000Z',
+	updatedAt: '2026-12-01T11:00:00.000Z',
+	url: 'https://h/x/~t/',
+};
+
+describe('formatComments with proposals', () => {
+	const thread: Comment = {
+		id: 'a',
+		number: 1,
+		parentId: null,
+		deleted: false,
+		version: 3,
+		page: 'index.html',
+		anchor: null,
+		body: 'Lead with Studio',
+		author: { name: 'Luca', verified: true, role: 'reviewer' },
+		resolvedAt: null,
+		proposal: null,
+		createdAt: '2026-11-20T14:03:00.000Z',
+	};
+	const onProposal: Comment = {
+		...thread,
+		id: 'b',
+		number: 4,
+		proposal: 2,
+		teamOnly: true,
+		body: 'Too loud',
+	};
+
+	it('says which open proposal answers a thread, and groups proposal threads after', () => {
+		const text = formatComments('u', 3, [onProposal, thread], false, { proposals: [proposal] });
+		expect(text).toContain(
+			'- **#1 Luca (verified)**, 2026-11-20 14:03\n  Answered by proposal 2 (Anna)\n',
+		);
+		expect(text.indexOf('## index.html, version 3')).toBeLessThan(
+			text.indexOf('## index.html, proposal 2 by Anna, open, on version 3'),
+		);
+		expect(text).toContain('--propose <p> --resolves <n>');
+	});
+
+	it('leaves out proposals already decided', () => {
+		const done = { ...proposal, state: 'discarded' as const };
+		expect(formatComments('u', 3, [thread], false, { proposals: [done] })).not.toContain(
+			'Answered by',
+		);
+	});
+
+	it('prints only the threads of one proposal with only', () => {
+		const text = formatComments('u', 3, [onProposal, thread], false, {
+			proposals: [proposal],
+			only: 2,
+		});
+		expect(text.split('\n')[0]).toBe('# Comments on proposal 2 of u');
+		expect(text).toContain('`shard push <file> --propose 2 --resolves <n>');
+		expect(text).toContain('Too loud');
+		expect(text).not.toContain('Lead with Studio');
+		expect(formatComments('u', 3, [thread], false, { only: 2 })).toBe(
+			'no open comments on proposal 2',
+		);
+	});
+});
+
+describe('formatProposals', () => {
+	it('lists the open ones first, then the decided ones newest first', () => {
+		const list: Proposal[] = [
+			{
+				...proposal,
+				n: 1,
+				state: 'accepted',
+				acceptedAs: 4,
+				decidedBy: 'Simone',
+				decidedAt: '2026-12-02T09:00:00.000Z',
+			},
+			{ ...proposal, n: 3, state: 'conflict', conflicts: ['index.html'], resolves: [] },
+			proposal,
+			{ ...proposal, n: 4, state: 'discarded', decidedBy: 'Simone', reason: 'too loud' },
+		];
+		const text = formatProposals(list);
+		const heads = text.split('\n').filter((l) => l.startsWith('proposal'));
+		expect(heads.map((l) => l.split(' ')[1])).toEqual(['2', '3', '4', '1']);
+		expect(text).toContain(
+			'proposal 2 by Anna, open, on version 3, updated 2026-12-01 11:00\n  answers #1\n' +
+				'  "Studio up front"\n  https://h/x/~t/',
+		);
+		expect(text).toContain('in conflict with the latest version (index.html), made on version 3');
+		expect(text).toContain('accepted as version 4 by Simone, 2026-12-02 09:00');
+		expect(text).toContain('why discarded: "too loud"');
+		// Decided proposals are no longer served: no preview link.
+		expect(text.match(/~t\//g)).toHaveLength(2);
+		expect(formatProposals([])).toBe('no proposals');
+	});
+});
+
+describe('formatVersions and formatSince', () => {
+	it('say who pushed and which proposal a version came from', () => {
+		const versions = [
+			{ n: 1, entry: 'index.html', files: ['index.html'], createdAt: '2026-12-01T10:00:00Z' },
+			{
+				n: 2,
+				entry: 'index.html',
+				files: ['index.html', 'a.css'],
+				createdAt: '2026-12-02T10:00:00Z',
+				by: 'Anna',
+				fromProposal: 1,
+				message: 'Studio up front',
+			},
+		];
+		expect(formatVersions('https://h/x/', 2, versions)).toBe(
+			'https://h/x/@2/  2026-12-02 10:00, 2 files, by Anna, from proposal 1 (served at the link)\n' +
+				'    Studio up front\n' +
+				'https://h/x/@1/  2026-12-01 10:00, 1 file',
+		);
+		expect(
+			formatSince([
+				{ n: 2, by: 'Anna', message: 'Studio up front', fromProposal: 1 },
+				{ n: 3, by: null, message: null, fromProposal: null },
+			]),
+		).toBe('  version 2 by Anna, from proposal 1: "Studio up front"\n  version 3');
+	});
+});
+
+describe('parseShardLink', () => {
+	const id = 'A1'.repeat(11);
+	it('finds the id in any link of the shard, and the proposal of a review link', () => {
+		expect(parseShardLink(id)).toEqual({ id, proposal: null });
+		expect(parseShardLink(`https://h.dev/${id}/`)).toEqual({ id, proposal: null });
+		expect(parseShardLink(`https://h.dev/${id}/?p=3`)).toEqual({ id, proposal: 3 });
+		expect(parseShardLink(`https://ab-shard.h.dev/${id}/~tok/index.html`)?.id).toBe(id);
+		expect(parseShardLink(`http://localhost:4630/${id}/@2/`)?.id).toBe(id);
+	});
+
+	it('rejects anything else', () => {
+		for (const v of ['', 'x', `ftp://h/${id}/`, 'https://h.dev/_app/', `https://h.dev/a/${id}/`]) {
+			expect(parseShardLink(v), v).toBeNull();
+		}
+	});
+});
+
+describe('isSafePath', () => {
+	it('accepts paths that stay inside the folder only', () => {
+		for (const ok of ['index.html', 'img/a b.png', 'a/b/c.css'])
+			expect(isSafePath(ok), ok).toBe(true);
+		for (const bad of ['', '/etc/x', '../x', 'a/../../x', 'a//b', './a', 'a\\b']) {
+			expect(isSafePath(bad), bad).toBe(false);
+		}
+	});
+});
+
+describe('folderName', () => {
+	it('takes the last part of the label, without the extension, or the id', () => {
+		expect(folderName('~/work/pricing.html', 'ID')).toBe('pricing');
+		expect(folderName('~/work/site', 'ID')).toBe('site');
+		expect(folderName('Pricing page: v2', 'ID')).toBe('Pricing-page-v2');
+		expect(folderName('', 'ID')).toBe('ID');
+		expect(folderName('..', 'ID')).toBe('ID');
+	});
+});
+
+describe('hasConflictMarkers', () => {
+	it('finds a whole conflict block, and nothing less', () => {
+		expect(hasConflictMarkers('a\n<<<<<<< local\nb\n=======\nc\n>>>>>>> version 4\nd\n')).toBe(
+			true,
+		);
+		expect(hasConflictMarkers('<<<<<<< local\nonly an opening\n')).toBe(false);
+		expect(hasConflictMarkers('<p>=======</p>')).toBe(false);
 	});
 });

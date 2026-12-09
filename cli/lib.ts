@@ -57,46 +57,85 @@ export interface Comment {
 	resolvedAt: string | null;
 	teamOnly?: boolean;
 	resolution?: { by: string | null; version: number | null; note: string | null } | null;
+	// The proposal the thread was written on, or null for a thread on a version.
+	proposal?: number | null;
 	createdAt: string;
 }
 
 // Markdown for whoever applies the feedback, often an agent: grouped by page and version, the
 // version the link serves first, and for each thread where on the page it points, with its
-// replies nested under it.
+// replies nested under it. Threads written on a proposal come after, grouped by proposal, since
+// they are closed by updating that proposal rather than by a push; a thread that an open
+// proposal answers says so, so the agent does not apply it a second time.
 /** The comment threads of a mock as Markdown; resolved ones only with `all`. */
 export function formatComments(
 	url: string,
 	latest: number,
 	comments: Comment[],
 	all = false,
+	options: { proposals?: Proposal[]; only?: number } = {},
 ): string {
+	const proposals = options.proposals ?? [];
 	const replies = new Map<string, Comment[]>();
 	for (const c of comments) {
 		if (c.parentId) replies.set(c.parentId, [...(replies.get(c.parentId) ?? []), c]);
 	}
-	const shown = comments.filter((c) => !c.parentId && (all || c.resolvedAt === null));
-	if (shown.length === 0) return all ? 'no comments' : 'no open comments';
+	const shown = comments.filter(
+		(c) =>
+			!c.parentId &&
+			(all || c.resolvedAt === null) &&
+			(options.only === undefined || c.proposal === options.only),
+	);
+	if (shown.length === 0) {
+		const on = options.only === undefined ? '' : ` on proposal ${options.only}`;
+		return (all ? 'no comments' : 'no open comments') + on;
+	}
+	const answers = new Map<number, Proposal[]>();
+	for (const p of proposals) {
+		if (p.state !== 'open' && p.state !== 'conflict') continue;
+		for (const t of p.resolves) answers.set(t, [...(answers.get(t) ?? []), p]);
+	}
+	// Version threads sort by page, newest version first; proposal threads after them, by proposal.
 	const groups = new Map<string, Comment[]>();
 	for (const c of shown) {
-		const key = `${c.page}\u0000${c.version}`;
+		const key = c.proposal
+			? `1\u0000${pad(c.proposal)}\u0000${c.page}`
+			: `0\u0000${c.page}\u0000${pad(1e9 - c.version)}`;
 		groups.set(key, [...(groups.get(key) ?? []), c]);
 	}
-	const keys = [...groups.keys()].sort((a, b) => {
-		const [pa, va] = a.split('\u0000');
-		const [pb, vb] = b.split('\u0000');
-		return pa.localeCompare(pb) || Number(vb) - Number(va);
-	});
-	const out = [
-		`# Comments on ${url}`,
-		'',
-		`The link serves version ${latest}. Threads are numbered: push the fix with` +
-			' `shard push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out with' +
-			' `shard reply <file> <n> -m "<why>"`.',
-	];
+	const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+	const out =
+		options.only === undefined
+			? [
+					`# Comments on ${url}`,
+					'',
+					`The link serves version ${latest}. Threads are numbered: push the fix with` +
+						' `shard push <file> --resolves <n> -m "<what changed>"`, or answer one you leave out' +
+						' with `shard reply <file> <n> -m "<why>"`.',
+				]
+			: [
+					`# Comments on proposal ${options.only} of ${url}`,
+					'',
+					"These threads are the team's, written on the proposal: close them by updating it," +
+						` \`shard push <file> --propose ${options.only} --resolves <n> -m "<what changed>"\`.`,
+				];
+	if (options.only === undefined && keys.some((k) => k.startsWith('1'))) {
+		out.push(
+			'',
+			"Threads written on a proposal are the team's: close them by updating that proposal," +
+				' `shard push <file> --propose <p> --resolves <n> -m "<what changed>"`.',
+		);
+	}
 	for (const key of keys) {
-		const [page, version] = key.split('\u0000');
-		const live = Number(version) === latest ? ', the one the link serves' : '';
-		out.push('', `## ${page}, version ${version}${live}`, '');
+		const c0 = groups.get(key)![0];
+		if (c0.proposal) {
+			const p = proposals.find((x) => x.n === c0.proposal);
+			const about = p ? ` by ${p.by}, ${proposalState(p)}` : '';
+			out.push('', `## ${c0.page}, proposal ${c0.proposal}${about}`, '');
+		} else {
+			const live = c0.version === latest ? ', the one the link serves' : '';
+			out.push('', `## ${c0.page}, version ${c0.version}${live}`, '');
+		}
 		for (const c of groups.get(key)!) {
 			const state = (c.teamOnly ? ', team only' : '') + (c.resolvedAt ? `, ${resolved(c)}` : '');
 			const number = c.number ? `#${c.number} ` : '';
@@ -105,6 +144,10 @@ export function formatComments(
 					? `- ${number ? `**${number.trim()}** ` : ''}*deleted comment*${state}`
 					: `- ${byline(c, number)}${state}`,
 			);
+			const by = c.resolvedAt === null && c.number ? answers.get(c.number) : undefined;
+			if (by) {
+				out.push(`  Answered by ${by.map((p) => `proposal ${p.n} (${p.by})`).join(', ')}`);
+			}
 			const target = [
 				c.anchor?.selector ? `\`${c.anchor.selector}\`` : '',
 				c.anchor?.text ? `"${c.anchor.text}"` : '',
@@ -169,4 +212,165 @@ export function formatActivity(entries: Activity[]): string {
 				.join('  ');
 		})
 		.join('\n');
+}
+
+// Fixed width, so numbers sort as text.
+function pad(n: number): string {
+	return String(n).padStart(10, '0');
+}
+
+/** A version of a shard as `/_api/mocks/<id>` lists it. */
+export interface VersionInfo {
+	n: number;
+	entry: string;
+	files: string[];
+	createdAt: string;
+	message?: string;
+	by?: string;
+	fromProposal?: number;
+}
+
+/** A proposal as the API returns it, with the link of its preview. */
+export interface Proposal {
+	n: number;
+	rev: number;
+	base: number;
+	entry: string;
+	files: string[];
+	message: string | null;
+	resolves: number[];
+	by: string;
+	state: 'open' | 'conflict' | 'accepted' | 'discarded';
+	conflicts: string[];
+	createdAt: string;
+	updatedAt: string;
+	decidedBy?: string;
+	decidedAt?: string;
+	acceptedAs?: number;
+	reason?: string | null;
+	url: string;
+}
+
+/** A version that came out after a base, as a refused push lists it in `since`. */
+export interface Since {
+	n: number;
+	by: string | null;
+	message: string | null;
+	fromProposal: number | null;
+}
+
+/** The versions that came out meanwhile, one line each: number, who, where from, message. */
+export function formatSince(list: Since[]): string {
+	return list
+		.map(
+			(v) =>
+				`  version ${v.n}` +
+				(v.by ? ` by ${v.by}` : '') +
+				(v.fromProposal ? `, from proposal ${v.fromProposal}` : '') +
+				(v.message ? `: "${v.message}"` : ''),
+		)
+		.join('\n');
+}
+
+/** Every version of a shard, newest first, with who pushed it and the proposal it came from. */
+export function formatVersions(url: string, served: number, versions: VersionInfo[]): string {
+	return versions
+		.toReversed()
+		.map(
+			(v) =>
+				`${url}@${v.n}/  ${formatDate(v.createdAt)}, ${count(v.files.length, 'file')}` +
+				(v.by ? `, by ${v.by}` : '') +
+				(v.fromProposal ? `, from proposal ${v.fromProposal}` : '') +
+				(v.n === served ? ' (served at the link)' : '') +
+				(v.message ? `\n    ${v.message}` : ''),
+		)
+		.join('\n');
+}
+
+// What a proposal's state means to whoever reads the list: in conflict says with what.
+function proposalState(p: Proposal): string {
+	switch (p.state) {
+		case 'open':
+			return `open, on version ${p.base}`;
+		case 'conflict':
+			return `in conflict with the latest version (${p.conflicts.join(', ')}), made on version ${p.base}`;
+		case 'accepted':
+			return `accepted as version ${p.acceptedAs}` + (p.decidedBy ? ` by ${p.decidedBy}` : '');
+		case 'discarded':
+			return 'discarded' + (p.decidedBy ? ` by ${p.decidedBy}` : '');
+	}
+}
+
+/**
+ * The proposals of a shard: the open ones first, oldest first, then the decided ones, newest
+ * first. Each says who made it, its state, the threads it answers, its message and its preview.
+ */
+export function formatProposals(list: Proposal[]): string {
+	if (list.length === 0) return 'no proposals';
+	const waiting = (p: Proposal) => p.state === 'open' || p.state === 'conflict';
+	const ordered = [
+		...list.filter(waiting).sort((a, b) => a.n - b.n),
+		...list.filter((p) => !waiting(p)).sort((a, b) => b.n - a.n),
+	];
+	return ordered
+		.map((p) => {
+			const lines = [`proposal ${p.n} by ${p.by}, ${proposalState(p)}`];
+			const when = waiting(p)
+				? `updated ${formatDate(p.updatedAt)}`
+				: formatDate(p.decidedAt ?? null);
+			lines[0] += `, ${when}`;
+			if (p.resolves.length > 0) {
+				lines.push(`  answers ${p.resolves.map((n) => `#${n}`).join(', ')}`);
+			}
+			if (p.message) lines.push(`  "${p.message}"`);
+			if (p.state === 'discarded' && p.reason) lines.push(`  why discarded: "${p.reason}"`);
+			if (waiting(p)) lines.push(`  ${p.url}`);
+			return lines.join('\n');
+		})
+		.join('\n');
+}
+
+const ID = /^[0-9A-Za-z]{22}$/;
+
+/**
+ * The shard a link or a bare id names, and the proposal when the link is a review link on one
+ * (`?p=<n>`). Any page of the shard will do: the review page, a version, a proposal's preview.
+ */
+export function parseShardLink(text: string): { id: string; proposal: number | null } | null {
+	const value = text.trim();
+	if (ID.test(value)) return { id: value, proposal: null };
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return null;
+	}
+	if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+	const first = url.pathname.split('/')[1] ?? '';
+	if (!ID.test(first)) return null;
+	const p = url.searchParams.get('p');
+	return { id: first, proposal: p && /^[1-9]\d{0,8}$/.test(p) ? Number(p) : null };
+}
+
+/** Whether a path of a shard can be written under a local folder without leaving it. */
+export function isSafePath(path: string): boolean {
+	if (path === '' || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+		return false;
+	}
+	return path.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
+/** The name of the folder a pulled shard goes into: its label's last part, or its id. */
+export function folderName(label: string, id: string): string {
+	const last = label.split(/[\\/]/).filter(Boolean).pop() ?? '';
+	const name = last
+		.replace(/\.html?$/i, '')
+		.replace(/[^A-Za-z0-9._-]+/g, '-')
+		.replace(/^[-.]+|-+$/g, '');
+	return name || id;
+}
+
+/** Whether a text still holds the markers of a conflict left to resolve. */
+export function hasConflictMarkers(text: string): boolean {
+	return /^<{7} .*$[\s\S]*?^={7}$[\s\S]*?^>{7} /m.test(text);
 }
