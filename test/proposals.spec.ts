@@ -208,6 +208,12 @@ describe('proposals', () => {
 		expect(html).toContain('data-webshard-version="1" data-webshard-proposal="1"');
 	});
 
+	it('turn comments on, since the team reviews them in the review page', async () => {
+		const m = await create();
+		await proposeTo(m.id, { 'index.html': 'x' });
+		expect(((await mock(m.id)) as unknown as { comments: boolean }).comments).toBe(true);
+	});
+
 	it('exist for the team only on the review routes', async () => {
 		const m = await create();
 		await call('PATCH', `/${m.id}`, { comments: true });
@@ -327,6 +333,7 @@ describe('proposals', () => {
 			message: 'Studio in evidenza',
 			by: 'owner',
 			fromProposal: first.n,
+			proposedBy: 'owner',
 		});
 		expect(proposal).toMatchObject({ state: 'accepted', acceptedAs: 2 });
 		expect(await served(m.id)).toContain('class="pick"');

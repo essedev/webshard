@@ -20,10 +20,59 @@ body {
 	border: 0;
 	display: block;
 }
-/* With comments on, the bar holds the top 48px and the mock starts below it. */
+/* With comments on, the bar holds the top 48px and the mock starts below it. On a proposal the
+   second row adds its height, which review.js measures into --top. */
+.has-bar {
+	--top: 48px;
+}
 .has-bar #webshard-frame {
-	top: 48px;
-	height: calc(100% - 48px);
+	top: var(--top);
+	height: calc(100% - var(--top));
+}
+/* Comparing a proposal: the latest version gets a frame of its own, instead of the proposal or
+   on its left, each side under a 32px label. On a phone the two are stacked, the latest on top. */
+#webshard-latest {
+	position: fixed;
+	display: none;
+	border: 0;
+	background: #fff;
+}
+.compare-latest #webshard-latest {
+	display: block;
+	top: var(--top);
+	left: 0;
+	width: 100%;
+	height: calc(100% - var(--top));
+}
+.compare-latest #webshard-frame {
+	visibility: hidden;
+}
+.compare-split #webshard-latest {
+	display: block;
+	top: calc(var(--top) + 32px);
+	left: 0;
+	width: 50%;
+	height: calc(100% - var(--top) - 32px);
+	border-right: 1px solid #dfe4ec;
+}
+.has-bar.compare-split #webshard-frame {
+	top: calc(var(--top) + 32px);
+	left: 50%;
+	width: 50%;
+	height: calc(100% - var(--top) - 32px);
+}
+@media (max-width: 640px) {
+	.compare-split #webshard-latest {
+		width: 100%;
+		height: calc((100% - var(--top)) / 2 - 32px);
+		border-right: 0;
+	}
+	.has-bar.compare-split #webshard-frame {
+		top: calc(var(--top) + (100% - var(--top)) / 2 + 32px);
+		left: 0;
+		width: 100%;
+		height: calc((100% - var(--top)) / 2 - 32px);
+	}
 }
 /* The type and colors are set once here and inherited, so a strong or a button keeps its own
    weight: a font shorthand on every element would reset it. The tokens are the brand's. */
@@ -162,7 +211,9 @@ body {
 	background: #fff;
 	box-shadow: var(--shadow);
 }
+/* A row never shrinks under its text when the list is long enough to scroll. */
 .vitem {
+	flex-shrink: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
@@ -188,6 +239,15 @@ body {
 }
 .vitem svg {
 	color: var(--accent);
+}
+.vgroup {
+	padding: 8px 10px 4px;
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 16px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
 }
 .vitem .vmsg {
 	overflow: hidden;
@@ -272,13 +332,42 @@ body {
 	font-size: 11px;
 	font-weight: 600;
 }
+/* The team's proposals, next to the version button: a count like the threads', without the
+   pin's sharp corner, since proposals are not pinned anywhere. */
+.bar .props {
+	gap: 6px;
+	padding: 0 10px 0 8px;
+}
+.bar .props .n {
+	min-width: 20px;
+	height: 20px;
+	display: inline-grid;
+	place-items: center;
+	padding: 0 5px;
+	border-radius: 6px;
+	background: #e8efff;
+	color: #2f6bff;
+	font-size: 11px;
+	font-weight: 600;
+}
 @media (max-width: 640px) {
 	.bar {
 		gap: 8px;
 		padding: 0 8px 0 10px;
 	}
 	.bar .path,
-	.bar .threads .label {
+	.bar .threads .label,
+	.bar .props .label {
+		display: none;
+	}
+	.bar .props {
+		padding: 0 6px;
+	}
+	/* With the proposals button the title has no room left: the version button names the page. */
+	.bar:has(.props) {
+		gap: 6px;
+	}
+	.bar:has(.props) .where {
 		display: none;
 	}
 	.bar .older {
@@ -514,6 +603,188 @@ kbd {
 .chip.done {
 	background: var(--sunk);
 	color: var(--muted);
+}
+.chip.prop {
+	background: #e8efff;
+	color: var(--accent);
+}
+.chip.conflict {
+	background: #fff4e5;
+	color: #8a4b00;
+}
+
+/* The second row, under the bar, while a proposal is on screen: what it is on the left, the
+   comparison and the decision on the right. It wraps on a narrow window, and the frames follow
+   its height. */
+.prow {
+	position: fixed;
+	top: 48px;
+	left: 0;
+	right: 0;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	min-height: 48px;
+	padding: 8px 12px 8px 14px;
+	border-bottom: 1px solid var(--line);
+	background: var(--sunk);
+}
+.prow .what {
+	flex: 1 1 320px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.prow .line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.prow .pby,
+.prow .sub {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.prow .sub {
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 16px;
+}
+.prow .sub.warn {
+	color: #8a4b00;
+	white-space: normal;
+}
+.prow .sub .btn.link {
+	display: inline;
+	font-size: 12px;
+	line-height: 16px;
+	vertical-align: baseline;
+}
+.prow .seg {
+	flex: none;
+	border: 1px solid var(--line);
+	background: #fff;
+}
+.prow .seg button {
+	height: 26px;
+}
+.prow .seg button[aria-pressed='true'] {
+	background: var(--ink);
+	color: #fff;
+	box-shadow: none;
+}
+.prow .decide {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+}
+.prow .decide.discard {
+	flex: 1 1 360px;
+}
+.prow .decide .field {
+	flex: 1;
+	min-width: 0;
+}
+.btn:disabled {
+	cursor: default;
+}
+.btn.danger:disabled {
+	border-color: var(--sunk);
+	background: #e6e9ef;
+	color: #8a94a6;
+}
+/* The row is grey: a switched-off Accept keeps the outline of a control on it. */
+.prow .btn.primary:disabled {
+	border-color: var(--line);
+	background: #e6e9ef;
+}
+.prow .err {
+	flex-basis: 100%;
+	margin-top: 0;
+}
+/* The labels over the frames side by side. */
+.plabel {
+	position: fixed;
+	top: var(--top);
+	height: 32px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 10px;
+	border-bottom: 1px solid var(--line);
+	background: #fff;
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.plabel.latest {
+	left: 0;
+	width: 50%;
+	border-right: 1px solid var(--line);
+}
+.plabel.proposal {
+	left: 50%;
+	width: 50%;
+}
+@media (max-width: 640px) {
+	.prow {
+		padding: 8px 10px;
+	}
+	.prow .what {
+		flex-basis: 100%;
+	}
+	.prow .decide {
+		margin-left: 0;
+	}
+	.plabel.latest,
+	.plabel.proposal {
+		left: 0;
+		width: 100%;
+		border-right: 0;
+	}
+	.plabel.proposal {
+		top: calc(var(--top) + (100% - var(--top)) / 2);
+		border-top: 1px solid var(--line);
+	}
+}
+
+/* In a thread, for the team: the open proposals that answer it. */
+.answers {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px;
+	border-radius: var(--ctl-r);
+	background: var(--sunk);
+}
+.answers .ahead {
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 16px;
+}
+.answers .arow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: var(--ctl);
+}
+.answers .amsg {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+a.btn {
+	color: var(--ink);
+	text-decoration: none;
 }
 .meta {
 	min-width: 0;
@@ -816,10 +1087,10 @@ kbd {
 	}
 }
 
-/* The list of threads, under the bar. */
+/* The list of threads, under the bar and the second row. */
 .panel {
 	position: fixed;
-	top: 48px;
+	top: var(--top, 48px);
 	right: 0;
 	bottom: 0;
 	width: min(360px, 100vw);

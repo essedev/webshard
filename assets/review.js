@@ -11,6 +11,7 @@
 	/**
 	 * @typedef {{ id: string, parentId: string | null, deleted: boolean, version: number,
 	 *   page: string, anchor: Anchor, body: string,
+	 *   proposal?: number | null,
 	 *   author: Author, mine: boolean, canResolve: boolean, teamOnly: boolean, number: number | null,
 	 *   resolution: { by: string | null, version: number | null, note: string | null } | null,
 	 *   resolvedAt: string | null, createdAt: string,
@@ -24,8 +25,17 @@
 	 */
 	/** @typedef {{ name: string, verified: true, role: string, team?: boolean } | { revoked: true } | null} Me */
 	/**
-	 * @typedef {{ me: Me, latest: number, versions: { n: number, createdAt: string, message?: string | null }[],
-	 *   comments: Comment[] }} Data
+	 * An open proposal, which only the team receives. `base` is the version its files start from;
+	 * in `conflict` the server could not merge it onto the latest one.
+	 * @typedef {{ n: number, token: string, rev: number, base: number, state: 'open' | 'conflict',
+	 *   conflicts: string[], message: string | null, resolves: number[], by: string, entry: string,
+	 *   files: string[], createdAt: string, updatedAt: string }} Proposal
+	 */
+	/**
+	 * @typedef {{ me: Me, latest: number, versions: { n: number, createdAt: string,
+	 *   message?: string | null, by?: string | null, fromProposal?: number | null,
+	 *   proposedBy?: string | null }[],
+	 *   proposals?: Proposal[], comments: Comment[] }} Data
 	 */
 
 	const frameEl = /** @type {HTMLIFrameElement | null} */ (
@@ -36,8 +46,11 @@
 	const mockId = iframe.dataset.id ?? '';
 	const frameOrigin = iframe.dataset.origin ?? '';
 	const commentsOn = iframe.dataset.comments === '1';
-	// The page and version on show, as the frame reports them on every load.
+	// The page and version on show, as the frame reports them on every load. On a proposal the
+	// version is the one it starts from, and `shown` is its number.
 	let version = 0;
+	/** @type {number | null} */
+	let shown = null;
 	let page = '';
 	let pageTitle = '';
 
@@ -169,6 +182,14 @@
 		versions: false,
 		// The guest is choosing a name at the foot of the list.
 		naming: false,
+		// On a proposal: what the frames show, the latest version, the proposal or both side by
+		// side; the reason field of a discard being open; the decision on its way; its failure.
+		/** @type {'latest' | 'proposal' | 'split'} */
+		compare: 'proposal',
+		discarding: false,
+		/** @type {'' | 'accept' | 'discard'} */
+		deciding: '',
+		decideError: '',
 	};
 
 	// Announcements for screen readers, in a region that outlives the rebuilt overlay.
@@ -212,10 +233,23 @@
 		return res.status === 204 ? null : res.json();
 	}
 
+	// The revision of the proposal on show that the frame loaded: an update, by whoever made it or
+	// by a merge onto a newer version, reloads the frame, so nobody accepts files they have not seen.
+	/** @type {number | null} */
+	let shownRev = null;
+	let framePath = '';
+
 	async function refresh() {
 		await joined;
 		try {
 			data = await request('GET', '');
+			const p = proposalOnShow();
+			if (p) {
+				if (shownRev !== null && p.rev !== shownRev && framePath) {
+					iframe.src = `${frameOrigin}${framePath}`;
+				}
+				shownRev = p.rev;
+			}
 			await reloadHistory();
 			ui.error = '';
 		} catch (e) {
@@ -243,6 +277,48 @@
 		/** @type {{ history: HistoryEntry[] }} */
 		const res = await request('GET', `/${open.id}/history`);
 		if (ui.history === open) open.entries = res.history;
+	}
+
+	// Accepting and discarding are the management API's, under the member's key: the review page
+	// does not decide anything through `/_c/`. Either way the link then serves the latest version.
+	/** @param {'accept' | 'discard'} kind */
+	async function decide(kind) {
+		const p = proposalOnShow();
+		const key = load(MEMBER_KEY);
+		if (!p || !key || ui.deciding) return;
+		ui.deciding = kind;
+		ui.decideError = '';
+		render();
+		try {
+			const reason = take('discard');
+			/** @type {Response} */
+			let res;
+			try {
+				res = await fetch(`/_api/mocks/${mockId}/proposals/${p.n}/${kind}`, {
+					method: 'POST',
+					headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+					body: JSON.stringify(kind === 'discard' && reason ? { reason } : {}),
+				});
+			} catch {
+				throw new Error(T.offline);
+			}
+			if (!res.ok) {
+				let message = `${res.status}`;
+				try {
+					message = (await res.json()).error ?? message;
+				} catch {
+					// Not JSON: the status is all there is to say.
+				}
+				throw new Error(message);
+			}
+			location.href = `/${mockId}/`;
+		} catch (e) {
+			const message = /** @type {Error} */ (e).message;
+			ui.decideError = kind === 'accept' ? T.acceptFailed(message) : T.discardFailed(message);
+			ui.deciding = '';
+			// A refusal usually means the proposal changed meanwhile: the row shows what it is now.
+			await refresh();
+		}
 	}
 
 	/** @param {Comment} c */
@@ -291,10 +367,39 @@
 	let placed = new Set();
 	let sent = '';
 
+	// Threads written on a proposal belong to it: they show only while that proposal is on screen.
+	/** @param {Comment} c */
+	const inScope = (c) => (c.proposal ?? null) === null || c.proposal === shown;
+
+	// Whether a thread was written on the very files on show: its pin is then solid and its CSS
+	// path enough. A version's thread seen on a proposal is not, even on the proposal's base.
+	/** @param {Comment} c */
+	const onShow = (c) => (c.proposal ?? null) === shown && c.version === version;
+
 	// Pins, numbers and the list are about threads: the comments without a parent.
 	function visible() {
-		return data.comments.filter((c) => !c.parentId && (ui.showResolved || c.resolvedAt === null));
+		return data.comments.filter(
+			(c) => !c.parentId && inScope(c) && (ui.showResolved || c.resolvedAt === null),
+		);
 	}
+
+	/** The open proposals, for the team only. */
+	const proposals = () => (onTeam() ? (data.proposals ?? []) : []);
+
+	/** The proposal on screen, while it is still open. */
+	const proposalOnShow = () =>
+		shown === null ? null : (proposals().find((p) => p.n === shown) ?? null);
+
+	/** A path of the mock as a URL path, each segment encoded. @param {string} path */
+	const pathHref = (path) => path.split('/').map(encodeURIComponent).join('/');
+
+	/**
+	 * The address of a proposal on the app origin, on `path` when the proposal has that page and
+	 * on its entry page otherwise.
+	 * @param {Proposal} p @param {string} path
+	 */
+	const proposalHref = (p, path) =>
+		`/${mockId}/~${p.token}/${p.files.includes(path) ? pathHref(path) : ''}`;
 
 	/** @param {string} id */
 	function repliesOf(id) {
@@ -316,7 +421,7 @@
 				id: c.id,
 				n: numbers.get(c.id),
 				anchor: c.anchor,
-				version: c.version,
+				same: onShow(c),
 				done: c.resolvedAt !== null,
 			}));
 		const msg = {
@@ -355,11 +460,15 @@
 		const oldBody = chrome.querySelector('.popover .body');
 		const kept = oldBody?.getAttribute('data-thread') === threadId ? oldBody.scrollTop : 0;
 		const numbers = numbering();
-		const open = data.comments.filter((c) => !c.parentId && c.resolvedAt === null);
+		const open = data.comments.filter((c) => !c.parentId && inScope(c) && c.resolvedAt === null);
 		const revoked = data.me !== null && 'revoked' in data.me;
+		const proposalRow = renderProposalRow();
+		const mode = proposalRow && proposalOnShow() ? ui.compare : 'proposal';
 
 		/** @type {HTMLElement[]} */
 		const parts = [renderBar(open.length, revoked)];
+		if (proposalRow) parts.push(proposalRow);
+		if (mode === 'split') parts.push(...paneLabels());
 		if (ui.error) {
 			parts.push(
 				h(
@@ -387,6 +496,7 @@
 				: null;
 		ui.focus = '';
 		chrome.replaceChildren(...parts);
+		layoutFrames(mode);
 		for (const t of chrome.querySelectorAll('textarea')) fit(t);
 		pointHint();
 		const menu = /** @type {HTMLElement | null} */ (chrome.querySelector('.vmenu'));
@@ -436,20 +546,39 @@
 	// An older version says so in the bar, with the way to the latest.
 	/** @param {number} openCount @param {boolean} revoked */
 	function renderBar(openCount, revoked) {
-		const older = data.latest > version;
+		const older = shown === null && data.latest > version;
 		const versions = [...data.versions].sort((a, b) => b.n - a.n);
+		const offered = proposals();
+		const label = shown === null ? T.versionOf(version, data.latest) : T.proposalN(shown);
+		const toggle = () => (ui.versions ? closeVersions() : openVersions());
 		const picker = h(
 			'button',
 			{
 				class: `version${ui.versions ? ' on' : ''}`,
 				'aria-haspopup': 'listbox',
 				'aria-expanded': String(ui.versions),
-				'aria-label': `${T.version}: ${T.versionOf(version, data.latest)}`,
-				onclick: () => (ui.versions ? closeVersions() : openVersions()),
+				'aria-label': `${T.version}: ${label}`,
+				onclick: toggle,
 			},
-			T.versionOf(version, data.latest),
+			label,
 			icon('chevron'),
 		);
+		// The team's way to the proposals: the same list as the version button, proposals first.
+		const offeredButton =
+			offered.length > 0
+				? h(
+						'button',
+						{
+							class: `props${ui.versions ? ' on' : ''}`,
+							'aria-haspopup': 'listbox',
+							'aria-expanded': String(ui.versions),
+							'aria-label': T.proposalsCount(offered.length),
+							onclick: toggle,
+						},
+						h('span', { class: 'n' }, String(offered.length)),
+						h('span', { class: 'label' }, T.proposalsWord(offered.length)),
+					)
+				: null;
 		return h(
 			'div',
 			{ class: 'bar' },
@@ -460,7 +589,10 @@
 				h('strong', {}, pageTitle || page),
 				pageTitle && page ? h('span', { class: 'path' }, page) : null,
 			),
-			versions.length > 1 ? picker : h('span', { class: 'version' }, T.versionOf(version, version)),
+			versions.length > 1 || offered.length > 0
+				? picker
+				: h('span', { class: 'version' }, shown === null ? T.versionOf(version, version) : label),
+			offeredButton,
 			older
 				? h(
 						'span',
@@ -498,13 +630,46 @@
 
 	// The versions of the mock, newest first, each with when it was pushed and its message. Arrows
 	// move between them, Enter opens one, Esc or a click elsewhere closes the list.
+	// The team sees the open proposals above them, each opening on the same page when it has it.
 	function renderVersions() {
 		const versions = [...data.versions].sort((a, b) => b.n - a.n);
+		const offered = proposals();
+		const team = onTeam();
 		/** @param {number} n */
 		const go = (n) => {
-			if (n === version) return closeVersions();
+			if (shown === null && n === version) return closeVersions();
 			location.href = n === data.latest ? `/${mockId}/` : `/${mockId}/@${n}/`;
 		};
+		/** @param {Proposal} p */
+		const goProposal = (p) => {
+			if (p.n === shown) return closeVersions();
+			location.href = proposalHref(p, page);
+		};
+		/** @param {Proposal} p */
+		const proposalItem = (p) =>
+			h(
+				'button',
+				{
+					class: 'vitem',
+					role: 'option',
+					'aria-selected': String(p.n === shown),
+					onclick: () => goProposal(p),
+				},
+				h(
+					'span',
+					{ class: 'vline' },
+					h('b', {}, p.by),
+					p.state === 'conflict'
+						? h('span', { class: 'chip conflict' }, T.conflictChip)
+						: h('span', { class: 'chip prop' }, T.fromV(p.base)),
+					h('span', { class: 'grow' }),
+					h('span', { class: 'meta', title: fullDate(p.updatedAt) }, when(p.updatedAt)),
+					p.n === shown ? icon('check') : null,
+				),
+				h('span', { class: 'vmsg' }, proposalLine(p)),
+			);
+		/** @param {string} text */
+		const group = (text) => h('div', { class: 'vgroup', role: 'presentation' }, text);
 		return h(
 			'div',
 			{
@@ -530,13 +695,21 @@
 					} else if (e.key === 'Tab') closeVersions(false);
 				},
 			},
-			...versions.map((v) =>
-				h(
+			offered.length > 0 ? group(T.proposalsGroup) : null,
+			...offered.map(proposalItem),
+			offered.length > 0 ? group(T.versionsGroup) : null,
+			...versions.map((v) => {
+				const on = shown === null && v.n === version;
+				// Proposals are the team's: a guest is not told that a version was one.
+				const from =
+					team && v.fromProposal ? T.fromProposal(v.fromProposal, v.proposedBy ?? null) : '';
+				const msg = [v.message ?? '', from].filter(Boolean).join(' · ');
+				return h(
 					'button',
 					{
 						class: 'vitem',
 						role: 'option',
-						'aria-selected': String(v.n === version),
+						'aria-selected': String(on),
 						onclick: () => go(v.n),
 					},
 					h(
@@ -546,12 +719,254 @@
 						v.n === data.latest ? h('span', { class: 'chip' }, T.latestChip) : null,
 						h('span', { class: 'grow' }),
 						h('span', { class: 'meta', title: fullDate(v.createdAt) }, when(v.createdAt)),
-						v.n === version ? icon('check') : null,
+						on ? icon('check') : null,
 					),
-					v.message ? h('span', { class: 'vmsg' }, v.message) : null,
-				),
-			),
+					msg ? h('span', { class: 'vmsg' }, msg) : null,
+				);
+			}),
 		);
+	}
+
+	/** A proposal's message and the threads it answers, on one line. @param {Proposal} p */
+	const proposalLine = (p) =>
+		[p.message ?? T.noMessage, p.resolves.length > 0 ? T.resolvesList(p.resolves) : '']
+			.filter(Boolean)
+			.join(' · ');
+
+	// The second row, under the bar, while a proposal is on screen: who made it and from where,
+	// what it answers, the comparison with the latest version, and the decision.
+	function renderProposalRow() {
+		if (shown === null || !onTeam()) return null;
+		const p = proposalOnShow();
+		if (!p) {
+			return h(
+				'div',
+				{ class: 'prow' },
+				h(
+					'span',
+					{ class: 'what' },
+					h(
+						'span',
+						{ class: 'line' },
+						h('span', { class: 'chip' }, T.proposalN(shown)),
+						h('span', {}, T.proposalGone),
+					),
+				),
+				h('a', { class: 'btn', href: `/${mockId}/` }, T.goLatest),
+			);
+		}
+		const conflict = p.state === 'conflict';
+		const busy = ui.deciding !== '';
+		/** @param {'latest' | 'proposal' | 'split'} mode @param {string} text */
+		const segButton = (mode, text) =>
+			h(
+				'button',
+				{
+					'aria-pressed': String(ui.compare === mode),
+					onclick: () => setCompare(mode),
+				},
+				text,
+			);
+		const answers =
+			p.resolves.length > 0
+				? h(
+						'span',
+						{ class: 'resolves' },
+						T.resolvesWord,
+						...p.resolves.flatMap((n, i) => {
+							const thread = data.comments.find((c) => !c.parentId && c.number === n);
+							return [
+								i > 0 ? ', ' : ' ',
+								thread
+									? h(
+											'button',
+											{ class: 'btn link', onclick: () => openComment(thread.id) },
+											`#${n}`,
+										)
+									: `#${n}`,
+							];
+						}),
+					)
+				: null;
+		const discardKey = 'discard';
+		const submitDiscard = () => decide('discard');
+		const cancelDiscard = () => {
+			clear(discardKey);
+			ui.discarding = false;
+			render();
+		};
+		const actions = ui.discarding
+			? h(
+					'span',
+					{ class: 'decide discard' },
+					bind(
+						discardKey,
+						/** @type {HTMLInputElement} */ (
+							h('input', {
+								class: 'field',
+								placeholder: T.discardWhy,
+								'aria-label': T.discardWhy,
+								maxLength: 500,
+								disabled: busy,
+								onkeydown: (/** @type {KeyboardEvent} */ e) => {
+									if (e.key === 'Enter' && !e.isComposing) {
+										e.preventDefault();
+										submitDiscard();
+									}
+								},
+							})
+						),
+					),
+					h('button', { class: 'btn', disabled: busy, onclick: cancelDiscard }, T.cancel),
+					h(
+						'button',
+						{ class: 'btn danger', disabled: busy, onclick: submitDiscard },
+						ui.deciding === 'discard' ? T.discarding : T.discard,
+					),
+				)
+			: h(
+					'span',
+					{ class: 'decide' },
+					h(
+						'button',
+						{
+							class: 'btn',
+							disabled: busy,
+							onclick: () => {
+								ui.discarding = true;
+								ui.decideError = '';
+								ui.focus = discardKey;
+								render();
+							},
+						},
+						T.discard,
+					),
+					h(
+						'button',
+						{
+							class: 'btn primary',
+							disabled: busy || conflict,
+							title: conflict ? T.acceptBlocked : undefined,
+							onclick: () => decide('accept'),
+						},
+						ui.deciding === 'accept' ? T.accepting : T.acceptAs(data.latest + 1),
+					),
+				);
+		return h(
+			'div',
+			{ class: 'prow', role: 'region', 'aria-label': T.proposalN(p.n) },
+			h(
+				'span',
+				{ class: 'what' },
+				h(
+					'span',
+					{ class: 'line' },
+					conflict
+						? h('span', { class: 'chip conflict' }, T.conflictChip)
+						: h('span', { class: 'chip prop' }, T.proposalChip),
+					h(
+						'span',
+						{ class: 'pby' },
+						h('b', {}, p.by),
+						` · ${conflict ? T.conflictWith(data.latest) : T.startsFrom(p.base, data.latest)}`,
+					),
+				),
+				h(
+					'span',
+					{ class: 'sub' },
+					h('span', { class: 'text' }, p.message ?? T.noMessage),
+					answers ? ' · ' : null,
+					answers,
+				),
+				conflict
+					? h(
+							'span',
+							{ class: 'sub warn' },
+							p.conflicts.length > 0 ? `${T.conflictFiles(p.conflicts)} ` : '',
+							T.mustUpdate(p.by),
+						)
+					: null,
+			),
+			h(
+				'span',
+				{ class: 'seg', role: 'group', 'aria-label': T.compare },
+				segButton('latest', `v${data.latest}`),
+				segButton('proposal', T.proposalChip),
+				segButton('split', T.sideBySide),
+			),
+			actions,
+			ui.decideError
+				? h('p', { class: 'err', role: 'alert' }, icon('alert'), h('span', {}, ui.decideError))
+				: null,
+		);
+	}
+
+	// The labels over the two frames side by side: which is the latest, which the proposal.
+	function paneLabels() {
+		const p = proposalOnShow();
+		return [
+			h('div', { class: 'plabel latest' }, T.latestPane(data.latest)),
+			h(
+				'div',
+				{ class: 'plabel proposal' },
+				h('span', { class: 'chip prop' }, T.proposalChip),
+				p ? T.proposalBy(p.by) : '',
+			),
+		];
+	}
+
+	/** @param {'latest' | 'proposal' | 'split'} mode */
+	function setCompare(mode) {
+		ui.compare = mode;
+		// With the proposal out of sight, nothing on it can be pointed at or open.
+		if (mode === 'latest') {
+			ui.popover = null;
+			ui.at = null;
+			setPlacing(false);
+		}
+		render();
+	}
+
+	// The frames follow the bar and the second row, whose height depends on the window, and the
+	// comparison: the latest version gets a frame of its own, beside the proposal or instead of it.
+	// Only the proposal's frame talks to this page: pins and new comments stay on the proposal.
+	/** @type {HTMLIFrameElement | null} */
+	let latestFrame = null;
+	// Whether the latest frame reported a page: when it loads without one, the page is not in the
+	// latest version and the frame falls back to its entry.
+	let latestReady = false;
+	/** @param {'latest' | 'proposal' | 'split'} mode */
+	function layoutFrames(mode) {
+		const row = /** @type {HTMLElement | null} */ (chrome.querySelector('.prow'));
+		const top = `${48 + (row ? row.offsetHeight : 0)}px`;
+		if (document.body.style.getPropertyValue('--top') !== top) {
+			document.body.style.setProperty('--top', top);
+		}
+		document.body.classList.toggle('compare-split', mode === 'split');
+		document.body.classList.toggle('compare-latest', mode === 'latest');
+		if (mode === 'proposal') return;
+		if (!latestFrame) {
+			latestFrame = document.createElement('iframe');
+			latestFrame.id = 'webshard-latest';
+			latestFrame.title = T.latestFrame;
+			latestFrame.setAttribute('sandbox', iframe.getAttribute('sandbox') ?? '');
+			latestFrame.setAttribute('allow', iframe.getAttribute('allow') ?? '');
+			latestFrame.addEventListener('load', () => {
+				const f = latestFrame;
+				if (!f || !f.dataset.want || latestReady || f.dataset.fallback) return;
+				f.dataset.fallback = '1';
+				f.src = `${frameOrigin}/${mockId}/`;
+			});
+		}
+		// The page, and the latest version it was loaded for: a newer one reloads it.
+		const want = `${pathHref(page)}@${data.latest}`;
+		if (latestFrame.dataset.want !== want) {
+			latestFrame.dataset.want = want;
+			delete latestFrame.dataset.fallback;
+			latestReady = false;
+			latestFrame.src = `${frameOrigin}/${mockId}/${pathHref(page)}`;
+		}
+		if (!latestFrame.isConnected) iframe.after(latestFrame);
 	}
 
 	function openVersions() {
@@ -573,16 +988,24 @@
 	// window, which closes it too.
 	document.addEventListener('pointerdown', (e) => {
 		if (!ui.versions || !(e.target instanceof Element)) return;
-		if (!e.target.closest('.vmenu, .bar .version')) closeVersions(false);
+		if (!e.target.closest('.vmenu, .bar .version, .bar .props')) closeVersions(false);
 	});
 	addEventListener('blur', () => {
 		if (ui.versions) closeVersions(false);
 	});
 
-	// The first visit points at the gesture once, under the Comment button.
+	// The first visit points at the gesture once, under the Comment button. Not over a proposal's
+	// row: whoever sees one is on the team, and the note would cover the decision.
 	/** @param {boolean} revoked */
 	function showHint(revoked) {
-		return !revoked && !ui.placing && !ui.popover && !ui.panel && load(HINTED_KEY) === null;
+		return (
+			!revoked &&
+			shown === null &&
+			!ui.placing &&
+			!ui.popover &&
+			!ui.panel &&
+			load(HINTED_KEY) === null
+		);
 	}
 
 	function renderHint() {
@@ -620,22 +1043,29 @@
 	// The list: open or resolved threads, this page first, with who is commenting at the bottom.
 	/** @param {Map<string, number>} numbers @param {boolean} revoked */
 	function renderPanel(numbers, revoked) {
-		const roots = data.comments.filter((c) => !c.parentId);
+		const roots = data.comments.filter((c) => !c.parentId && inScope(c));
 		const open = roots.filter((c) => c.resolvedAt === null);
 		const resolved = roots.filter((c) => c.resolvedAt !== null);
-		const shown = ui.showResolved ? resolved : open;
-		const here = shown.filter((c) => c.page === page);
-		const elsewhere = shown.filter((c) => c.page !== page);
+		const listed = ui.showResolved ? resolved : open;
+		// On a proposal, its own threads come first, under its name.
+		const onProposal = listed.filter((c) => (c.proposal ?? null) !== null);
+		const here = listed.filter((c) => (c.proposal ?? null) === null && c.page === page);
+		const elsewhere = listed.filter((c) => (c.proposal ?? null) === null && c.page !== page);
 		const active = ui.popover?.kind === 'thread' ? ui.popover.id : '';
+		const p = proposalOnShow();
 
 		/** @param {Comment} c */
 		const item = (c) => {
 			const replies = repliesOf(c.id);
 			const local = c.page === page && placed.has(c.id);
-			const sameDoc = c.page === page && c.version === version;
-			const href = `/${mockId}/@${c.version}/${c.page}#c=${c.id}`;
+			const sameDoc = c.page === page && onShow(c);
+			const mine = (c.proposal ?? null) !== null;
+			const href =
+				mine && p
+					? `${proposalHref(p, c.page)}#c=${c.id}`
+					: `/${mockId}/@${c.version}/${pathHref(c.page)}#c=${c.id}`;
 			const meta = [
-				c.page === page ? `v${c.version}` : c.page,
+				c.page === page ? (mine ? '' : `v${c.version}`) : c.page,
 				replies.length > 0 ? T.replies(replies.length) : '',
 				!local && c.page === page ? T.notFound : '',
 			]
@@ -660,7 +1090,7 @@
 						c.deleted ? h('em', { class: 'gone' }, T.deleted) : h('b', {}, c.author.name),
 						!c.deleted && c.author.verified ? verifiedMark() : null,
 						h('span', { class: 'meta' }, meta),
-						c.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
+						c.teamOnly && !mine ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 					),
 					h('span', { class: 'body' }, c.deleted ? (replies[0]?.body ?? '') : c.body),
 				),
@@ -760,7 +1190,7 @@
 			);
 
 		const empty =
-			shown.length === 0
+			listed.length === 0
 				? ui.showResolved
 					? h('div', { class: 'empty' }, h('p', {}, T.noResolved))
 					: h(
@@ -790,6 +1220,9 @@
 				'div',
 				{ class: 'list' },
 				empty,
+				onProposal.length > 0 && shown !== null ? h('h3', {}, T.proposalThreads(shown)) : null,
+				onProposal.length > 0 ? h('ol', {}, ...onProposal.map(item)) : null,
+				onProposal.length > 0 && here.length > 0 ? h('h3', {}, T.thisPage) : null,
 				here.length > 0 ? h('ol', {}, ...here.map(item)) : null,
 				elsewhere.length > 0 ? h('h3', {}, T.otherPages) : null,
 				elsewhere.length > 0 ? h('ol', {}, ...elsewhere.map(item)) : null,
@@ -871,7 +1304,7 @@
 	const tag = (n, c) =>
 		h(
 			'span',
-			{ class: `tag${c.resolvedAt ? ' done' : ''}${c.version !== version ? ' other' : ''}` },
+			{ class: `tag${c.resolvedAt ? ' done' : ''}${onShow(c) ? '' : ' other'}` },
 			String(n ?? ''),
 		);
 
@@ -1004,13 +1437,17 @@
 				const body = take('draft');
 				if (!body) return;
 				if (needsName && !takeName()) return;
+				// A thread on a proposal names the proposal, and the server keeps it for the team.
+				const where =
+					shown === null
+						? { version, teamOnly: onTeam() && ui.teamOnly ? true : undefined }
+						: { proposal: shown };
 				const c = await request('POST', '', {
-					version,
+					...where,
 					page,
 					anchor: p.anchor,
 					body,
 					name: load(NAME_KEY) ?? undefined,
-					teamOnly: onTeam() && ui.teamOnly ? true : undefined,
 					requestId,
 				});
 				upsert(c);
@@ -1047,21 +1484,23 @@
 				h(
 					'div',
 					{ class: 'row' },
-					onTeam()
-						? h(
-								'label',
-								{ class: 'toggle' },
-								h('input', {
-									type: 'checkbox',
-									checked: ui.teamOnly,
-									onchange: (/** @type {Event} */ e) => {
-										ui.teamOnly = /** @type {HTMLInputElement} */ (e.target).checked;
-									},
-								}),
-								h('i', { 'aria-hidden': 'true' }),
-								T.teamOnly,
-							)
-						: keysHint(T.toSend),
+					shown !== null
+						? h('span', { class: 'chip team', title: T.teamOnProposal }, T.teamOnly)
+						: onTeam()
+							? h(
+									'label',
+									{ class: 'toggle' },
+									h('input', {
+										type: 'checkbox',
+										checked: ui.teamOnly,
+										onchange: (/** @type {Event} */ e) => {
+											ui.teamOnly = /** @type {HTMLInputElement} */ (e.target).checked;
+										},
+									}),
+									h('i', { 'aria-hidden': 'true' }),
+									T.teamOnly,
+								)
+							: keysHint(T.toSend),
 					h('span', { class: 'grow' }),
 					h(
 						'button',
@@ -1359,10 +1798,19 @@
 				{ class: 'head' },
 				tag(numbers.get(root.id), root),
 				root.resolvedAt ? h('span', { class: 'chip' }, T.resolvedChip) : null,
-				root.version !== version
-					? h('span', { class: 'chip', title: T.writtenOn(root.version) }, `v${root.version}`)
+				// A proposal's thread says so, which also tells it is for the team only.
+				(root.proposal ?? null) !== null
+					? h(
+							'span',
+							{ class: 'chip team', title: T.teamOnly },
+							T.proposalN(/** @type {number} */ (root.proposal)),
+						)
+					: !onShow(root)
+						? h('span', { class: 'chip', title: T.writtenOn(root.version) }, `v${root.version}`)
+						: null,
+				root.teamOnly && (root.proposal ?? null) === null
+					? h('span', { class: 'chip team' }, T.teamOnly)
 					: null,
-				root.teamOnly ? h('span', { class: 'chip team' }, T.teamOnly) : null,
 				h('span', { class: 'grow' }),
 				ui.copied === root.id ? h('span', { class: 'copied' }, T.linkCopied) : null,
 				revoked || !root.canResolve
@@ -1399,6 +1847,7 @@
 							resolution.note ? h('p', {}, resolution.note) : null,
 						)
 					: null,
+				renderAnswers(root),
 				...shown.map((i) =>
 					'gap' in i
 						? h(
@@ -1465,6 +1914,37 @@
 								),
 								sendFailure(replyKey, sendReply),
 							]),
+			),
+		);
+	}
+
+	// The open proposals that answer a thread, for the team: each opens on the thread's page with
+	// the thread open, so whoever decides sees the answer where the question was asked.
+	/** @param {Comment} root */
+	function renderAnswers(root) {
+		const answering =
+			root.number === null || root.resolvedAt !== null
+				? []
+				: proposals().filter((p) => p.resolves.includes(/** @type {number} */ (root.number)));
+		if (answering.length === 0) return null;
+		return h(
+			'div',
+			{ class: 'answers' },
+			h('p', { class: 'ahead' }, T.answeredBy(answering.length)),
+			...answering.map((p) =>
+				h(
+					'div',
+					{ class: 'arow' },
+					h('b', {}, p.by),
+					h('span', { class: 'amsg', title: p.message ?? '' }, p.message ?? T.noMessage),
+					p.n === shown
+						? h('span', { class: 'chip prop' }, T.onScreen)
+						: h(
+								'a',
+								{ class: 'btn', href: `${proposalHref(p, root.page)}#c=${root.id}` },
+								T.openProposal,
+							),
+				),
 			),
 		);
 	}
@@ -1544,6 +2024,8 @@
 	// Placing a comment: the frame turns the next click on the mock into an anchor.
 	/** @param {boolean} on */
 	function setPlacing(on) {
+		// Only the proposal's frame takes comments: placing one brings it back on screen.
+		if (on && ui.compare === 'latest') ui.compare = 'proposal';
 		ui.placing = on;
 		if (on) ui.popover = null;
 		if (on) save(HINTED_KEY, '1');
@@ -1560,6 +2042,12 @@
 	// Esc closes the innermost thing open: an edit or a confirmation, then the box, then placing.
 	function escape() {
 		if (ui.versions) return closeVersions();
+		if (ui.discarding && !ui.deciding) {
+			ui.discarding = false;
+			delete ui.fields.discard;
+			render();
+			return;
+		}
 		if (ui.naming) {
 			ui.naming = false;
 			delete ui.fields.rename;
@@ -1581,18 +2069,31 @@
 	}
 
 	addEventListener('message', (e) => {
-		if (e.source !== iframe.contentWindow || e.origin !== frameOrigin) return;
+		if (e.origin !== frameOrigin) return;
 		const m = e.data;
 		if (!m || m.webshard !== 1) return;
+		// The latest version's frame, beside a proposal, is only looked at: it says whether it found
+		// the page, and passes on the keys like the other frame.
+		if (latestFrame && e.source === latestFrame.contentWindow) {
+			if (m.type === 'ready') latestReady = true;
+			else if (m.type === 'key') {
+				if (m.key === 'Escape') escape();
+				else togglePlacing();
+			}
+			return;
+		}
+		if (e.source !== iframe.contentWindow) return;
 		switch (m.type) {
 			case 'ready': {
 				version = Number(m.version);
+				shown = typeof m.proposal === 'number' ? m.proposal : null;
 				page = String(m.page);
 				pageTitle = typeof m.title === 'string' ? m.title.trim() : '';
 				if (pageTitle) document.title = pageTitle;
 				// The address bar follows the frame, so a reload or a shared link opens the same page.
 				if (typeof m.path === 'string' && m.path.startsWith(`/${mockId}/`)) {
 					history.replaceState(history.state, '', m.path);
+					framePath = m.path;
 				}
 				sent = '';
 				placed = new Set();
@@ -1646,8 +2147,12 @@
 		const inField =
 			e.target instanceof HTMLElement &&
 			(e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-		if (e.key === 'Escape' && (ui.placing || ui.popover || ui.versions || ui.naming)) escape();
-		else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
+		if (
+			e.key === 'Escape' &&
+			(ui.placing || ui.popover || ui.versions || ui.naming || ui.discarding)
+		) {
+			escape();
+		} else if (e.key?.toLowerCase() === 'c' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			togglePlacing();
 		}
 	});
@@ -1834,6 +2339,63 @@
 					resolve: e.version ? `ha risolto il thread nella v${e.version}` : 'ha risolto il thread',
 					reopen: 'ha riaperto il thread',
 				})[e.kind],
+			/** @param {number} n */
+			proposalN: (n) => `Proposta ${n}`,
+			/** @param {number} n */
+			proposalsCount: (n) => (n === 1 ? '1 proposta aperta' : `${n} proposte aperte`),
+			/** @param {number} n */
+			proposalsWord: (n) => (n === 1 ? 'proposta' : 'proposte'),
+			proposalsGroup: 'Proposte, solo team',
+			versionsGroup: 'Versioni',
+			/** @param {number} v */
+			fromV: (v) => `dalla v${v}`,
+			conflictChip: 'In conflitto',
+			proposalChip: 'Proposta',
+			/** @param {number} n @param {string | null} who */
+			fromProposal: (n, who) => `dalla proposta ${n}${who ? ` di ${who}` : ''}`,
+			noMessage: 'Senza messaggio',
+			/** @param {number[]} ns */
+			resolvesList: (ns) => `risolve ${ns.map((n) => `#${n}`).join(', ')}`,
+			resolvesWord: 'risolve',
+			proposalGone: 'Questa proposta non è più aperta: è stata accettata o scartata.',
+			/** @param {number} v @param {number} l */
+			startsFrom: (v, l) => (v === l ? `parte dalla v${v}, l'ultima` : `parte dalla v${v}`),
+			/** @param {number} v */
+			conflictWith: (v) => `in conflitto con la v${v}`,
+			/** @param {string[]} files */
+			conflictFiles: (files) => `File in conflitto: ${files.join(', ')}.`,
+			/** @param {string} who */
+			mustUpdate: (who) => `${who} deve aggiornarla prima che si possa accettare.`,
+			compare: 'Confronto',
+			sideBySide: 'Affiancate',
+			discard: 'Scarta',
+			discarding: 'Scarto…',
+			discardWhy: 'Perché la scarti? (facoltativo)',
+			/** @param {number} n */
+			acceptAs: (n) => `Accetta come v${n}`,
+			accepting: 'Accetto…',
+			acceptBlocked:
+				"Non si può accettare finché è in conflitto con l'ultima versione: chi l'ha proposta deve aggiornarla.",
+			/** @param {string} m */
+			acceptFailed: (m) => `Proposta non accettata: ${m}.`,
+			/** @param {string} m */
+			discardFailed: (m) => `Proposta non scartata: ${m}.`,
+			/** @param {number} v */
+			latestPane: (v) => `v${v}, l'ultima`,
+			/** @param {string} who */
+			proposalBy: (who) => `di ${who}`,
+			latestFrame: "L'ultima versione dello shard",
+			/** @param {number} n */
+			proposalThreads: (n) => `Sulla proposta ${n}`,
+			thisPage: 'Questa pagina',
+			teamOnProposal: 'Il commento resta sulla proposta e lo vede solo il team.',
+			/** @param {number} n */
+			answeredBy: (n) =>
+				n === 1
+					? '1 proposta risponde a questo thread'
+					: `${n} proposte rispondono a questo thread`,
+			openProposal: 'Apri',
+			onScreen: 'Questa',
 		};
 	}
 
@@ -1937,6 +2499,62 @@
 					resolve: e.version ? `resolved the thread in v${e.version}` : 'resolved the thread',
 					reopen: 'reopened the thread',
 				})[e.kind],
+			/** @param {number} n */
+			proposalN: (n) => `Proposal ${n}`,
+			/** @param {number} n */
+			proposalsCount: (n) => (n === 1 ? '1 open proposal' : `${n} open proposals`),
+			/** @param {number} n */
+			proposalsWord: (n) => (n === 1 ? 'proposal' : 'proposals'),
+			proposalsGroup: 'Proposals, team only',
+			versionsGroup: 'Versions',
+			/** @param {number} v */
+			fromV: (v) => `from v${v}`,
+			conflictChip: 'In conflict',
+			proposalChip: 'Proposal',
+			/** @param {number} n @param {string | null} who */
+			fromProposal: (n, who) => `from proposal ${n}${who ? ` by ${who}` : ''}`,
+			noMessage: 'No message',
+			/** @param {number[]} ns */
+			resolvesList: (ns) => `resolves ${ns.map((n) => `#${n}`).join(', ')}`,
+			resolvesWord: 'resolves',
+			proposalGone: 'This proposal is no longer open: it was accepted or discarded.',
+			/** @param {number} v @param {number} l */
+			startsFrom: (v, l) => (v === l ? `starts from v${v}, the latest` : `starts from v${v}`),
+			/** @param {number} v */
+			conflictWith: (v) => `in conflict with v${v}`,
+			/** @param {string[]} files */
+			conflictFiles: (files) =>
+				`${files.length === 1 ? 'File in conflict' : 'Files in conflict'}: ${files.join(', ')}.`,
+			/** @param {string} who */
+			mustUpdate: (who) => `${who} has to update it before it can be accepted.`,
+			compare: 'Compare',
+			sideBySide: 'Side by side',
+			discard: 'Discard',
+			discarding: 'Discarding…',
+			discardWhy: 'Why discard it? (optional)',
+			/** @param {number} n */
+			acceptAs: (n) => `Accept as v${n}`,
+			accepting: 'Accepting…',
+			acceptBlocked:
+				'It cannot be accepted while it conflicts with the latest version: whoever proposed it has to update it.',
+			/** @param {string} m */
+			acceptFailed: (m) => `Proposal not accepted: ${m}.`,
+			/** @param {string} m */
+			discardFailed: (m) => `Proposal not discarded: ${m}.`,
+			/** @param {number} v */
+			latestPane: (v) => `v${v}, the latest`,
+			/** @param {string} who */
+			proposalBy: (who) => `by ${who}`,
+			latestFrame: 'The latest version of the shard',
+			/** @param {number} n */
+			proposalThreads: (n) => `On proposal ${n}`,
+			thisPage: 'This page',
+			teamOnProposal: 'The comment stays on the proposal, and only the team sees it.',
+			/** @param {number} n */
+			answeredBy: (n) =>
+				n === 1 ? '1 proposal answers this thread' : `${n} proposals answer this thread`,
+			openProposal: 'Open',
+			onScreen: 'This one',
 		};
 	}
 })();

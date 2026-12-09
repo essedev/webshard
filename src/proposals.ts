@@ -148,6 +148,7 @@ export function since(m: Manifest, base: number) {
 			by: v.by ?? null,
 			message: v.message ?? null,
 			fromProposal: v.fromProposal ?? null,
+			proposedBy: v.proposedBy ?? null,
 		}));
 }
 
@@ -288,7 +289,9 @@ async function tryPropose(
 			const proposals = before
 				? (current.proposals ?? []).map((x) => (x.n === p.n ? p : x))
 				: [...(current.proposals ?? []), p];
-			return { next: { ...current, proposals, updatedAt: now }, result: p };
+			// A proposal is reviewed in the review page, which shows its bar only with comments on:
+			// proposing turns them on, as inviting a guest does.
+			return { next: { ...current, proposals, comments: true, updatedAt: now }, result: p };
 		});
 		if (!done) throw new BadRequest('no such shard');
 		written = done.result;
@@ -347,6 +350,7 @@ export async function accept(
 			...(p.from && Object.keys(p.from).length > 0 ? { from: p.from } : {}),
 			by: actorName(actor),
 			fromProposal: p.n,
+			proposedBy: p.by,
 		};
 		const decided: Proposal = {
 			...p,

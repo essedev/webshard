@@ -25,8 +25,9 @@ export interface Version {
 	from?: Record<string, string>;
 	// Who pushed it or accepted the proposal it came from; absent on older versions.
 	by?: string;
-	// The proposal it was accepted from.
+	// The proposal it was accepted from, and who had proposed it.
 	fromProposal?: number;
+	proposedBy?: string;
 }
 
 /** Where a proposal stands: open, open but unmergeable with the latest version, or decided. */

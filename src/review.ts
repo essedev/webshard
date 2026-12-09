@@ -78,6 +78,7 @@ export async function handleReview(
 						message: v.message ?? null,
 						by: v.by ?? null,
 						fromProposal: v.fromProposal ?? null,
+						proposedBy: v.proposedBy ?? null,
 					})),
 					// Proposals exist only for the team: anyone else gets none, not even a count.
 					...(identity.kind === 'member'

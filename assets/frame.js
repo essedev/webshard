@@ -7,14 +7,17 @@
 
 (() => {
 	/** @typedef {{ selector?: string, x?: number, y?: number, text?: string, tag?: string }} Anchor */
-	/** @typedef {{ id: string, n: number, anchor: Anchor, version: number, done: boolean }} Thread */
+	// `same`: the thread was written on the files on show, so its CSS path alone finds the element.
+	/** @typedef {{ id: string, n: number, anchor: Anchor, same: boolean, done: boolean }} Thread */
 
 	const script = /** @type {HTMLScriptElement | null} */ (
 		document.currentScript ?? document.querySelector('script[data-webshard-id]')
 	);
 	// Opened on its own, outside the review page, a mock is just a page.
 	if (!script || window.parent === window) return;
+	// On a proposal, the version is the one its files were made from.
 	const version = Number(script.dataset.webshardVersion);
+	const proposal = script.dataset.webshardProposal ? Number(script.dataset.webshardProposal) : null;
 	const page = script.dataset.webshardPage ?? 'index.html';
 	const app = script.dataset.webshardApp ?? '';
 	const comments = script.dataset.webshardComments === '1';
@@ -24,6 +27,7 @@
 
 	send('ready', {
 		version,
+		proposal,
 		page,
 		path: location.pathname + location.search,
 		title: document.title,
@@ -60,8 +64,8 @@
 	});
 
 	// Anchors. A comment points at an element (a CSS path, the offset inside its box, and the
-	// start of its text). On its own version the path is enough, since the file is the same; on
-	// another version the text must match too, or the comment stays in the list instead of being
+	// start of its text). On the files it was written on the path is enough; on another version,
+	// or on a proposal, the text must match too, or the comment stays in the list instead of being
 	// pinned somewhere it does not belong.
 	/** @param {Element} el */
 	function textOf(el) {
@@ -117,7 +121,7 @@
 			el = null;
 		}
 		if (el && host.contains(el)) el = null;
-		if (t.version === version) return el;
+		if (t.same) return el;
 		if (!a.text) return el;
 		if (el && textOf(el) === a.text) return el;
 		if (a.text.length < 3) return null;
@@ -168,7 +172,7 @@
 				.filter((t) => placed.has(t.id))
 				.map((t) => {
 					const pin = document.createElement('button');
-					pin.className = `pin${t.version !== version ? ' other' : ''}${t.done ? ' done' : ''}${
+					pin.className = `pin${t.same ? '' : ' other'}${t.done ? ' done' : ''}${
 						t.id === active ? ' active' : ''
 					}`;
 					pin.dataset.id = t.id;
