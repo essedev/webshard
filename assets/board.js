@@ -8,12 +8,15 @@
 (() => {
 	/** @typedef {{ id: string, title: string, note: string | null, x: number, y: number, w: number, h: number }} Section */
 	/**
-	 * A frame as the server shows it to this reader: `src` is the embedded review page, absent
-	 * when the frame holds a proposal for a guest (`team`), a removed shard (`gone`) or a proposal
-	 * already accepted or discarded (`decided`).
-	 * @typedef {{ id: string, title: string | null, section: string | null, x: number, y: number,
-	 *   w: number, h: number, proposal: number | null, version: number | null, pinned: boolean,
-	 *   src: string | null, state: 'ok' | 'gone' | 'team' | 'decided', link: string | null }} Frame
+	 * A frame as the server shows it to this reader. `title` is the composer's, or the shard's
+	 * name with the page when it is not the entry. `proposal` is there only for the team: a guest
+	 * never gets a proposal's frame. `src` is the embedded review page, absent for a removed shard
+	 * (`gone`) or a discarded proposal; an accepted proposal shows the version it became.
+	 * @typedef {{ id: string, title: string | null, name: string | null, page: string | null,
+	 *   section: string | null, x: number, y: number, w: number, h: number,
+	 *   proposal: { n: number, by: string, message: string | null, conflict: boolean } | null,
+	 *   version: number | null, latest: number | null, pinned: boolean, src: string | null,
+	 *   state: 'ok' | 'gone' | 'accepted' | 'discarded', link: string | null }} Frame
 	 */
 	/** @typedef {{ id: string, text: string, by: string | null, near: string | null, x: number, y: number, w: number }} Note */
 	/** @typedef {{ from: string, to: string, kind: 'link' | 'fork' }} Arrow */
@@ -56,6 +59,16 @@
 	// In use, the line under the bar sits above the frame's own head.
 	/** @type {Pads} */
 	const USE_PADS = { t: 104, r: 24, b: 24, l: 24 };
+	// A frame that would fit the screen under 50% cannot be used in place: a desktop page on a phone
+	// fits at a quarter, where its buttons are a few pixels wide. It opens full screen instead.
+	const USABLE = 0.5;
+	// On a narrow screen the first view shows the first section across the width, never under 25%,
+	// where the labels of the frames still read.
+	const FIRST_MIN = 0.25;
+	const narrow = matchMedia('(max-width: 640px)');
+	// "Esc" means something only where there is a keyboard to press it.
+	const keyboard = matchMedia('(hover: hover) and (pointer: fine)');
+	const touch = matchMedia('(pointer: coarse)');
 	const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 	/** The member's key, set by an invite on the review or management page, if this browser has one. */
@@ -73,8 +86,10 @@
 	let status = 'loading';
 	const view = { x: 0, y: 0, z: 1 };
 	const ui = {
-		// The frame whose page receives input, and the frame the playback is on.
+		// The frame whose page receives input (in place or full screen), and the frame the playback
+		// is on.
 		using: '',
+		sheet: '',
 		step: '',
 		playing: false,
 		/** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -133,6 +148,8 @@
 	const PLAY = '<path d="M5 3.5v9l7-4.5z" fill="currentColor"/>';
 	const STOP = '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/>';
 	const OPEN = '<path d="M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5L7.5 8.5"/>';
+	const MANAGE =
+		'<path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="6" cy="4.5" r="1.4" fill="#fff"/><circle cx="10.5" cy="8" r="1.4" fill="#fff"/><circle cx="5" cy="11.5" r="1.4" fill="#fff"/>';
 
 	// The webshard mark: a tile with three round corners and a sharp one in the brand color.
 	function MARK() {
@@ -189,12 +206,27 @@
 			},
 			T.fit,
 		),
+		// The team manages the board on the management page; a guest has nothing there.
+		h(
+			'a',
+			{
+				class: 'manage',
+				href: `/_app/#/b/${encodeURIComponent(boardId)}`,
+				hidden: true,
+				title: T.manageHint,
+				'aria-label': T.manage,
+			},
+			icon(MANAGE),
+			h('span', { class: 'label' }, T.manage),
+		),
 	);
+	const manageLink = /** @type {HTMLElement} */ (bar.querySelector('.manage'));
 	const usingTitle = h('b', {});
+	const usingEsc = h('span', { class: 'esc' }, T.usingAfter);
 	const usingLine = h(
 		'div',
 		{ class: 'inuse', hidden: true, role: 'status' },
-		h('span', { class: 'txt' }, T.usingBefore, usingTitle, T.usingAfter),
+		h('span', { class: 'txt' }, T.usingBefore, usingTitle, usingEsc),
 		h('button', { type: 'button', class: 'btn', onclick: () => leave() }, T.leave),
 	);
 	const mapBoxes = h('div', {});
@@ -202,7 +234,32 @@
 	const minimap = h('div', { class: 'minimap', hidden: true, title: T.minimap }, mapBoxes, mapView);
 	const message = h('div', { class: 'message', role: 'status' });
 	const toast = h('div', { class: 'toast', role: 'alert', hidden: true });
-	const chrome = h('div', { class: 'chrome board' }, bar, usingLine, minimap, message, toast);
+	const hint = h('div', { class: 'gesture', hidden: true, 'aria-hidden': 'true' }, T.hint);
+	// A frame too wide for this screen, full screen: its review page at the screen's width.
+	const sheetTitle = h('strong', {});
+	const sheetBody = h('div', { class: 'sbody' });
+	const sheet = h(
+		'div',
+		{ class: 'sheet', hidden: true, role: 'dialog', 'aria-modal': 'true' },
+		h(
+			'div',
+			{ class: 'sbar' },
+			h('span', { class: 'where' }, sheetTitle),
+			h('button', { type: 'button', class: 'btn', onclick: () => closeSheet() }, T.close),
+		),
+		sheetBody,
+	);
+	const chrome = h(
+		'div',
+		{ class: 'chrome board' },
+		bar,
+		usingLine,
+		minimap,
+		message,
+		toast,
+		hint,
+		sheet,
+	);
 
 	const plane = h('div', { class: 'plane', tabindex: '-1' });
 	const world = h('div', { class: 'world' });
@@ -219,8 +276,8 @@
 	plane.append(world);
 	main.append(plane, chrome);
 
-	// Reading the board. A member's key shows the proposals it holds; anyone else gets their
-	// frames empty. A board that changes is read again whole; the view stays where it was.
+	// Reading the board. A member's key shows the proposals it holds; anyone else gets none. A
+	// board that changes is read again whole; the view stays where it was.
 	async function load() {
 		/** @type {Record<string, string>} */
 		const headers = {};
@@ -231,58 +288,88 @@
 		try {
 			res = await fetch(`/_c/${boardId}/board`, { headers, cache: 'no-store' });
 		} catch {
-			return failed(T.offline);
+			return failed(T.offline, '');
 		}
 		if (res.status === 404) {
-			status = board ? 'gone' : 'missing';
+			// A board removed while open keeps its room: restoring it says "changed" there, and the
+			// page comes back without a reload.
+			status = board || status === 'gone' ? 'gone' : 'missing';
 			board = null;
-			closeLive();
 			return renderAll();
 		}
-		if (!res.ok) return failed(T.serverError(res.status));
-		/** @type {Board} */
-		let next;
+		/** @type {any} */
+		let next = null;
 		try {
 			next = await res.json();
 		} catch {
-			return failed(T.serverError(res.status));
+			next = null;
 		}
-		const first = board === null;
-		board = next;
+		if (!res.ok || !next) {
+			const raw = next && typeof next.error === 'string' ? next.error : `HTTP ${res.status}`;
+			return failed(explain(raw), raw);
+		}
+		const fresh = board === null;
+		board = /** @type {Board} */ (next);
 		status = 'ready';
 		toast.hidden = true;
 		renderAll();
-		if (first) {
-			fitBoard(false);
+		if (fresh) {
+			firstView();
 			syncLive();
-			listen();
 		}
+		if (!socket) listen();
 	}
 
-	// Why the first read failed, in the words shown under the error.
+	/**
+	 * A server error in words a reader understands. The server writes in English for the CLI and
+	 * agents; the page shows its own sentence and keeps the original for a details line.
+	 * @param {string} raw
+	 */
+	function explain(raw) {
+		const s = raw.toLowerCase();
+		/** @type {[RegExp, string][]} */
+		const known = [
+			[/invite.*(used|expired)|(used|expired).*invite/, T.errInvite],
+			[/too many/, T.errTooMany],
+			[/already (accepted|discarded|decided)/, T.errDecided],
+			[/conflict markers/, T.errMarkers],
+			[/conflicts? with version/, T.errConflict],
+			[/behind/, T.errBehind],
+			[/not found|removed|no such/, T.errMissing],
+		];
+		return known.find(([re]) => re.test(s))?.[1] ?? T.errGeneric;
+	}
+
+	// Why the first read failed, in the words shown under the error, and the server's own text.
 	let errorWhy = '';
-	/** @param {string} why */
-	function failed(why) {
+	let errorRaw = '';
+	/** @param {string} why @param {string} raw */
+	function failed(why, raw) {
 		// With a board on screen a failed read is a note, not a page of error: what is shown stays.
 		if (board) {
-			toast.replaceChildren(h('span', {}, T.refreshFailed(why)));
+			toast.replaceChildren(h('span', { title: raw || null }, T.refreshFailed(why)));
 			toast.hidden = false;
 			return;
 		}
 		status = 'error';
 		errorWhy = why;
+		errorRaw = raw;
 		renderAll();
 	}
 
-	// Live updates: the board's room says "changed" and the page reads again. A dropped
-	// connection retries with a growing pause; the tab coming back to the foreground reads anyway.
+	// Live updates: the board's room says "changed" and the page reads again, also after the board
+	// was removed, so a restore shows it again. A dropped connection retries with a growing pause;
+	// the tab coming back to the foreground reads anyway.
 	let backoff = 1000;
 	/** @type {WebSocket | null} */
 	let socket = null;
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let soon;
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let retry;
 	function listen() {
-		if (status !== 'ready') return;
+		clearTimeout(retry);
+		if (socket || (status !== 'ready' && status !== 'gone')) return;
 		const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/_c/${boardId}/live`);
 		socket = ws;
 		ws.addEventListener('open', () => (backoff = 1000));
@@ -293,17 +380,14 @@
 		ws.addEventListener('close', () => {
 			if (socket !== ws) return;
 			socket = null;
-			setTimeout(listen, backoff);
+			retry = setTimeout(listen, backoff);
 			backoff = Math.min(backoff * 2, 30000);
 		});
 	}
-	function closeLive() {
-		const ws = socket;
-		socket = null;
-		ws?.close();
-	}
 	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible' && status === 'ready') load();
+		if (document.visibilityState === 'visible' && (status === 'ready' || status === 'gone')) {
+			load();
+		}
 	});
 
 	// Rendering. Sections, arrows and notes are rebuilt on every read; frames are kept by id.
@@ -313,6 +397,7 @@
 		if (!board || status !== 'ready') {
 			stopPlay();
 			leave();
+			closeSheet();
 			for (const v of views.values()) v.el.remove();
 			views.clear();
 			sectionLayer.replaceChildren();
@@ -320,6 +405,7 @@
 			noteLayer.replaceChildren();
 			minimap.hidden = true;
 			playButton.hidden = true;
+			manageLink.hidden = true;
 			titleEl.textContent = '';
 			composedEl.textContent = '';
 			return;
@@ -346,6 +432,10 @@
 			message,
 			texts[0] ? h('strong', {}, texts[0]) : null,
 			texts[1] ? h('p', {}, texts[1]) : null,
+			// The server's own words only when no sentence of ours says what happened.
+			status === 'error' && errorRaw && errorWhy === T.errGeneric
+				? h('small', { class: 'raw' }, errorRaw)
+				: null,
 			status === 'error'
 				? h(
 						'button',
@@ -369,20 +459,31 @@
 		titleEl.textContent = board.title;
 		titleEl.title = board.title;
 		document.title = board.title;
-		composedEl.textContent = T.composedBy(board.by, ago(board.updatedAt));
+		composedEl.textContent = T.composedBy(person(board.by), ago(board.updatedAt));
 		composedEl.title = new Date(board.updatedAt).toLocaleString(undefined, {
 			dateStyle: 'full',
 			timeStyle: 'short',
 		});
 		playButton.hidden = board.order.length === 0;
+		manageLink.hidden = !board.me?.team;
 		renderPlay();
 	}
+
+	/**
+	 * Who did something, for a sentence: the owner without a name is "the owner", never the raw
+	 * "owner" the server keeps.
+	 * @param {string} by
+	 * @returns {{ name: string, owner: boolean }}
+	 */
+	const person = (by) => ({ name: by === 'owner' ? T.owner : by, owner: by === 'owner' });
 	// "2 hours ago" stays true while the page is open.
 	setInterval(() => status === 'ready' && renderBar(), 60000);
 
 	function renderPlay() {
 		playIcon.innerHTML = ui.playing ? STOP : PLAY;
 		playLabel.textContent = ui.playing ? T.stop : T.play;
+		// The label is hidden on a phone, where the button is the icon alone.
+		playButton.setAttribute('aria-label', ui.playing ? T.stop : T.play);
 		playButton.setAttribute('aria-pressed', String(ui.playing));
 	}
 
@@ -437,7 +538,7 @@
 				const el = h(
 					'aside',
 					{ class: 'sticky' },
-					n.by ? h('b', {}, n.by) : null,
+					n.by ? h('b', {}, n.by === 'owner' ? T.ownerLabel : n.by) : null,
 					h('p', {}, n.text),
 				);
 				place(el, n.x, n.y, n.w);
@@ -449,16 +550,78 @@
 	/** @param {string} id */
 	const frameById = (id) => board?.frames.find((f) => f.id === id) ?? null;
 
+	/**
+	 * A frame's title before it is told apart from the others. Without a composer's title the
+	 * server names a proposal's frame after the shard; the team knows it as somebody's proposal.
+	 * @param {Frame} f
+	 */
+	function baseTitle(f) {
+		const p = f.proposal;
+		const t = f.title;
+		if (p && (t === null || (f.name !== null && (t === f.name || t.startsWith(`${f.name} · `))))) {
+			const page = t !== null && f.name !== null && t !== f.name ? t.slice(f.name.length) : '';
+			return T.proposalTitle(p.n, person(p.by)) + page;
+		}
+		return t ?? (f.state === 'gone' ? T.goneFrameTitle : T.untitled);
+	}
+
+	// The name each frame goes by in the line under the bar, the full screen view and the labels
+	// for assistive technology: two frames with the same title (one page at two widths, two
+	// versions) add what differs, so "You are using" always says which one.
+	/** @type {Map<string, string>} */
+	let labels = new Map();
+	function nameFrames() {
+		labels = new Map();
+		if (!board) return;
+		/** @type {Map<string, Frame[]>} */
+		const groups = new Map();
+		for (const f of board.frames) {
+			const t = baseTitle(f);
+			groups.set(t, [...(groups.get(t) ?? []), f]);
+		}
+		for (const [t, group] of groups) {
+			if (group.length === 1) {
+				labels.set(group[0].id, t);
+				continue;
+			}
+			/** @param {(f: Frame) => string} key */
+			const differ = (key) => new Set(group.map(key)).size > 1;
+			/** @param {Frame} f */
+			const version = (f) => (f.pinned && f.version !== null ? `v${f.version}` : T.latest);
+			const byWidth = differ((f) => String(f.w));
+			const byVersion = differ(version);
+			const named = group.map((f) => {
+				const parts = [byWidth ? T.px(f.w) : '', byVersion ? version(f) : ''].filter(Boolean);
+				return parts.length ? `${t} (${parts.join(', ')})` : t;
+			});
+			// Still the same: the place on the board is all that tells them apart.
+			const twice = named.filter((n, i) => named.indexOf(n) !== i);
+			group.forEach((f, i) => {
+				const n = named[i];
+				labels.set(
+					f.id,
+					twice.includes(n) ? `${n} ${named.slice(0, i + 1).filter((x) => x === n).length}` : n,
+				);
+			});
+		}
+	}
 	/** @param {Frame} f */
-	const frameTitle = (f) =>
-		f.title ??
-		(f.state === 'team' ? T.teamTitle : f.state === 'gone' ? T.goneFrameTitle : T.untitled);
+	const frameTitle = (f) => labels.get(f.id) ?? baseTitle(f);
+
+	/**
+	 * Why a proposal cannot be accepted yet, for its chip and its placeholder. The review page in
+	 * the frame says it in full, with the version, once it is loaded.
+	 * @param {Frame} f
+	 */
+	const conflictText = (f) =>
+		f.proposal?.conflict ? T.conflict(person(f.proposal.by), f.latest) : '';
 
 	/** @type {Map<string, FrameView>} */
 	const views = new Map();
 
 	function renderFrames() {
 		if (!board) return;
+		nameFrames();
 		const ids = new Set(board.frames.map((f) => f.id));
 		for (const [id, v] of views) {
 			if (!ids.has(id)) {
@@ -477,7 +640,10 @@
 		}
 		const using = ui.using ? frameById(ui.using) : null;
 		if (ui.using && !using?.src) leave();
-		else if (using) usingTitle.textContent = frameTitle(using);
+		else if (using) showUsing(using);
+		const shown = ui.sheet ? frameById(ui.sheet) : null;
+		if (ui.sheet && !shown?.src) closeSheet();
+		else if (shown) sheetTitle.textContent = frameTitle(shown);
 	}
 
 	/** @param {string} id @returns {FrameView} */
@@ -491,11 +657,30 @@
 		return { el, head, body, ph, shield, iframe: null, src: null };
 	}
 
+	/** The chips after a frame's title: what it shows and, for a proposal, where it stands. @param {Frame} f */
+	function chips(f) {
+		const p = f.proposal;
+		if (p) {
+			if (f.state === 'accepted') {
+				return [h('span', { class: 'chip ok' }, T.acceptedAs(f.version))];
+			}
+			if (f.state === 'discarded') return [h('span', { class: 'chip' }, T.discarded)];
+			const why = conflictText(f);
+			return [
+				h('span', { class: 'chip prop' }, T.proposal),
+				why ? h('span', { class: 'chip conflict', title: why }, T.conflictChip) : null,
+			];
+		}
+		if (f.pinned && f.version !== null) return [h('span', { class: 'chip' }, `v${f.version}`)];
+		return f.state === 'ok' ? [h('span', { class: 'fmeta' }, T.latest)] : [];
+	}
+
 	/** @param {FrameView} v @param {Frame} f */
 	function updateFrame(v, f) {
 		place(v.el, f.x, f.y, f.w, f.h);
 		const step = board ? board.order.indexOf(f.id) : -1;
-		const title = frameTitle(f);
+		const title = baseTitle(f);
+		const label = frameTitle(f);
 		v.el.classList.toggle('using', ui.using === f.id);
 		v.el.classList.toggle('off', !f.src);
 		fill(
@@ -503,49 +688,48 @@
 			step >= 0
 				? h('span', { class: `step${ui.step === f.id ? ' on' : ''}` }, String(step + 1))
 				: null,
-			h('b', { class: 'ftitle', title }, title),
-			f.state === 'team' || f.proposal !== null
-				? h('span', { class: 'chip prop' }, T.proposal)
-				: f.pinned && f.version !== null
-					? h('span', { class: 'chip' }, `v${f.version}`)
-					: f.state === 'ok'
-						? h('span', { class: 'fmeta' }, T.latest)
-						: null,
-			h('span', { class: 'fmeta' }, `${f.w}`),
+			h('b', { class: 'ftitle', title: label }, title),
+			...chips(f),
+			h('span', { class: 'fmeta' }, T.px(f.w)),
 			h('span', { class: 'pv' }, T.preview),
 			f.link
 				? h(
 						'a',
-						{ class: 'open', href: f.link, target: '_blank', rel: 'noopener', title: T.openHint },
+						{
+							class: 'open',
+							href: f.link,
+							target: '_blank',
+							rel: 'noopener',
+							title: T.openHint,
+							'aria-label': T.openLabel(label),
+						},
 						h('span', {}, T.open),
 						icon(OPEN),
 					)
 				: null,
 		);
 		const why =
-			f.state === 'team'
-				? T.teamBody
-				: f.state === 'gone'
-					? T.goneFrameBody
-					: f.state === 'decided'
-						? T.decidedBody
-						: '';
+			f.state === 'gone'
+				? T.goneFrameBody
+				: f.state === 'discarded'
+					? T.discardedBody
+					: conflictText(f);
 		fill(v.ph, h('strong', {}, title), why ? h('p', {}, why) : null);
-		v.shield.setAttribute('aria-label', f.src ? T.useLabel(title) : T.nearLabel(title));
+		v.shield.setAttribute('aria-label', f.src ? T.useLabel(label) : T.nearLabel(label));
 		v.shield.dataset.near = T.clickNear;
 		v.shield.dataset.use = f.src ? T.clickUse : T.clickNear;
 		if (v.src !== f.src) {
 			unmount(v);
 			v.src = f.src;
 		}
-		if (v.iframe) v.iframe.title = title;
+		if (v.iframe) v.iframe.title = label;
 	}
 
 	/** @param {FrameView} v */
 	function mount(v) {
 		if (v.iframe || !v.src) return;
 		const iframe = document.createElement('iframe');
-		iframe.title = v.head.querySelector('.ftitle')?.textContent ?? '';
+		iframe.title = v.head.querySelector('.ftitle')?.getAttribute('title') ?? '';
 		iframe.setAttribute('allow', 'clipboard-write; fullscreen');
 		iframe.src = v.src;
 		v.body.prepend(iframe);
@@ -666,7 +850,11 @@
 	// scaled. Labels scale against the world, capped, so they stay readable from far away.
 	function applyView() {
 		world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
-		world.style.setProperty('--inv', String(clamp(0.7 / view.z, 1, 4)));
+		const inv = clamp(0.7 / view.z, 1, 4);
+		world.style.setProperty('--inv', String(inv));
+		// Under 17.5% the labels stop growing against the world; the head's link grows on, so a
+		// finger can still hit it.
+		world.style.setProperty('--tap', String(Math.max(1, 0.7 / (inv * view.z))));
 		world.style.setProperty('--unz', String(1 / view.z));
 		plane.classList.toggle('preview', view.z < PREVIEW_BELOW);
 		zoomLabel.textContent = `${Math.round(view.z * 100)}%`;
@@ -707,13 +895,18 @@
 		};
 	}
 
-	/** @param {Rect} r @param {Pads} pads @param {boolean} animate */
-	function fitRect(r, pads, animate) {
+	/** The zoom that fits a rectangle in the plane. @param {Rect} r @param {Pads} pads */
+	function fitZoom(r, pads) {
 		const aw = Math.max(40, plane.clientWidth - pads.l - pads.r);
 		const ah = Math.max(40, plane.clientHeight - pads.t - pads.b);
 		const w = Math.max(1, r.x1 - r.x0);
 		const hgt = Math.max(1, r.y1 - r.y0);
-		const z = clamp(Math.min(aw / w, ah / hgt, FIT_MAX), MIN_Z, MAX_Z);
+		return { aw, ah, w, hgt, z: clamp(Math.min(aw / w, ah / hgt, FIT_MAX), MIN_Z, MAX_Z) };
+	}
+
+	/** @param {Rect} r @param {Pads} pads @param {boolean} animate */
+	function fitRect(r, pads, animate) {
+		const { aw, ah, w, hgt, z } = fitZoom(r, pads);
 		go(
 			{
 				z,
@@ -726,6 +919,44 @@
 
 	/** @param {boolean} animate */
 	const fitBoard = (animate) => fitRect(boardBounds(), BOARD_PADS, animate);
+
+	// The first view. A wide screen sees the whole board; a phone would see it at 10%, so it gets
+	// the first section across its width instead, from the section's left edge when even that
+	// would be too small to read, and a word on how to move.
+	function firstView() {
+		const s = board?.sections[0];
+		if (!narrow.matches || !s) fitBoard(false);
+		else {
+			const pads = { t: 56, r: 16, b: 16, l: 16 };
+			const aw = Math.max(40, plane.clientWidth - pads.l - pads.r);
+			const z = clamp(aw / s.w, FIRST_MIN, FIT_MAX);
+			const x = s.w * z <= aw ? pads.l + (aw - s.w * z) / 2 - s.x * z : pads.l - s.x * z;
+			go({ z, x, y: pads.t - s.y * z }, false);
+		}
+		showHint();
+	}
+
+	// The hint on a touch screen, once per browser: it fades by itself or at the first touch.
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let hintTimer;
+	function showHint() {
+		if (!touch.matches) return;
+		try {
+			if (localStorage.getItem('webshard:board-hint')) return;
+			localStorage.setItem('webshard:board-hint', '1');
+		} catch {
+			// Without storage the hint shows on every visit, which is better than never.
+		}
+		hint.hidden = false;
+		requestAnimationFrame(() => hint.classList.add('on'));
+		hintTimer = setTimeout(hideHint, 4000);
+	}
+	function hideHint() {
+		clearTimeout(hintTimer);
+		if (hint.hidden) return;
+		hint.classList.remove('on');
+		setTimeout(() => (hint.hidden = true), reducedMotion.matches ? 0 : 400);
+	}
 
 	let anim = 0;
 	/** @param {{ x: number, y: number, z: number }} target @param {boolean} animate */
@@ -775,6 +1006,13 @@
 		applyView();
 	}
 
+	/**
+	 * A frame this screen can show only below 50%: a desktop page on a phone. Using it in place
+	 * would mean buttons a few pixels wide, so it opens full screen instead.
+	 * @param {Frame} f
+	 */
+	const cramped = (f) => fitZoom(frameRect(f), USE_PADS).z < USABLE;
+
 	// Using a frame: the view fits it and its page receives input, until Esc, Esci or a click on
 	// the background. A frame with nothing to show is only looked at from closer.
 	/** @param {string} id */
@@ -783,10 +1021,11 @@
 		const v = views.get(id);
 		if (!f || !v) return;
 		if (!f.src) return zoomTo(f);
+		if (cramped(f)) return openSheet(id);
 		if (ui.using && ui.using !== id) views.get(ui.using)?.el.classList.remove('using');
 		ui.using = id;
 		v.el.classList.add('using');
-		usingTitle.textContent = frameTitle(f);
+		showUsing(f);
 		usingLine.hidden = false;
 		// The frame in use has the screen: the minimap would sit over its corner.
 		chrome.classList.add('using');
@@ -805,6 +1044,58 @@
 		plane.focus({ preventScroll: true });
 	}
 
+	/** The line under the bar for the frame in use. @param {Frame} f */
+	function showUsing(f) {
+		usingTitle.textContent = frameTitle(f);
+		usingEsc.hidden = !keyboard.matches;
+	}
+
+	// Full screen: a frame too wide for this screen, its review page at the screen's width, so the
+	// page reflows as it would on a phone. Chiudi, Esc or the back button close it.
+	/** @type {HTMLIFrameElement | null} */
+	let sheetFrame = null;
+	/** @param {string} id */
+	function openSheet(id) {
+		const f = frameById(id);
+		if (!f?.src) return;
+		stopPlay();
+		leave();
+		hideHint();
+		const iframe = document.createElement('iframe');
+		iframe.title = frameTitle(f);
+		iframe.setAttribute('allow', 'clipboard-write; fullscreen');
+		iframe.src = f.src;
+		sheetBody.replaceChildren(iframe);
+		sheetFrame = iframe;
+		const again = ui.sheet !== '';
+		ui.sheet = id;
+		sheetTitle.textContent = frameTitle(f);
+		sheet.hidden = false;
+		chrome.classList.add('sheeted');
+		// The back button closes the full screen view rather than leaving the board.
+		if (!again) {
+			try {
+				history.pushState({ webshardSheet: id }, '');
+			} catch {
+				// Without history the back button leaves the board; Chiudi still works.
+			}
+		}
+		iframe.focus();
+	}
+
+	/** @param {boolean} [fromHistory] */
+	function closeSheet(fromHistory = false) {
+		if (!ui.sheet) return;
+		ui.sheet = '';
+		sheet.hidden = true;
+		sheetBody.replaceChildren();
+		sheetFrame = null;
+		chrome.classList.remove('sheeted');
+		if (!fromHistory && history.state?.webshardSheet) history.back();
+		plane.focus({ preventScroll: true });
+	}
+	addEventListener('popstate', () => closeSheet(true));
+
 	/** @param {Frame} f */
 	const zoomTo = (f) => fitRect(frameRect(f), FRAME_PADS, true);
 
@@ -814,6 +1105,9 @@
 		if (id === ui.using) return;
 		const f = frameById(id);
 		if (!f) return;
+		// A frame this screen cannot show at a usable size opens full screen at the first tap:
+		// zooming to it first would only reach the same unusable size.
+		if (f.src && cramped(f)) return openSheet(id);
 		if (view.z < PREVIEW_BELOW || !f.src) {
 			leave();
 			zoomTo(f);
@@ -853,7 +1147,8 @@
 	// The minimap: the whole board in a corner, the view as a rectangle; a press moves the view.
 	let map = { s: 1, x0: 0, y0: 0 };
 	function renderMinimap() {
-		if (!board || board.frames.length === 0) {
+		// Under 640 px the minimap would cover a frame; pinching and dragging are enough there.
+		if (!board || board.frames.length === 0 || narrow.matches) {
 			minimap.hidden = true;
 			return;
 		}
@@ -945,6 +1240,7 @@
 
 	plane.addEventListener('pointerdown', (e) => {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
+		hideHint();
 		const target = e.target instanceof Element ? e.target : null;
 		// The head's link opens the shard on its own; it is not a press on the plane.
 		if (target?.closest('a')) return;
@@ -1080,10 +1376,12 @@
 			return;
 		}
 		if (e.key === 'Escape') {
-			if (ui.playing) stopPlay();
+			if (ui.sheet) closeSheet();
+			else if (ui.playing) stopPlay();
 			else leave();
 			return;
 		}
+		if (ui.sheet) return;
 		// A key on a button of the bar is that button's: Space on Ferma must not play again.
 		const onBar = t instanceof Element && t.closest('.chrome');
 		const cx = plane.clientWidth / 2;
@@ -1108,11 +1406,17 @@
 
 	// The embedded review pages talk to the board: Esc with nothing open inside leaves the frame,
 	// and a link followed to a page another frame shows moves the view to that frame, which
-	// takes the input, while the first frame goes back to the page it was composed with.
+	// takes the input, while the first frame goes back to the page it was composed with. Full
+	// screen, the page stays where it is and only the title follows it.
 	addEventListener('message', (e) => {
 		if (e.origin !== location.origin) return;
 		const m = e.data;
 		if (!m || m.webshard !== 1 || !board) return;
+		if (sheetFrame && sheetFrame.contentWindow === e.source) {
+			if (m.type === 'leave') closeSheet();
+			else if (m.type === 'page' && typeof m.path === 'string') retitleSheet(m.path);
+			return;
+		}
 		let id = '';
 		for (const [fid, v] of views) if (v.iframe && v.iframe.contentWindow === e.source) id = fid;
 		if (!id || id !== ui.using) return;
@@ -1120,11 +1424,26 @@
 		else if (m.type === 'page' && typeof m.path === 'string') follow(id, m.path);
 	});
 
+	/** @param {string | null} src */
+	const pathOf = (src) => (src ? new URL(src, location.href).pathname : '');
+
+	/** The full screen view followed a link: it now shows the frame of that page, if any. @param {string} path */
+	function retitleSheet(path) {
+		const from = frameById(ui.sheet);
+		if (!board || !from) return;
+		const now = pathOf(path);
+		if (pathOf(from.src) === now) return;
+		const showing = board.frames.filter((f) => f.src && pathOf(f.src) === now);
+		const to = showing.find((f) => f.w === from.w) ?? showing[0];
+		if (!to) return;
+		ui.sheet = to.id;
+		sheetTitle.textContent = frameTitle(to);
+		if (sheetFrame) sheetFrame.title = frameTitle(to);
+	}
+
 	/** @param {string} from @param {string} path */
 	function follow(from, path) {
 		if (!board) return;
-		/** @param {string | null} src */
-		const pathOf = (src) => (src ? new URL(src, location.href).pathname : '');
 		const now = pathOf(path);
 		const source = frameById(from);
 		if (!source || pathOf(source.src) === now) return;
@@ -1160,44 +1479,68 @@
 			zoomOut: 'Riduci',
 			fit: 'Adatta',
 			fitHint: 'Mostra tutta la board (0)',
+			manage: 'Gestisci',
+			manageHint: 'Gestisci la board nella pagina di gestione',
 			minimap: 'Clicca per spostare la vista',
+			hint: 'Trascina per muoverti, due dita per lo zoom',
 			usingBefore: 'Stai usando ',
 			usingAfter: ' · Esc per uscire',
 			leave: 'Esci',
-			/** @param {string} by @param {string} when */
-			composedBy: (by, when) => `composta da ${by}, ${when}`,
+			close: 'Chiudi',
+			owner: 'il proprietario',
+			ownerLabel: 'Il proprietario',
+			/** @param {{ name: string, owner: boolean }} by @param {string} when */
+			composedBy: (by, when) =>
+				`composta ${by.owner ? 'dal proprietario' : `da ${by.name}`}, ${when}`,
 			justNow: 'adesso',
 			latest: 'ultima versione',
 			proposal: 'Proposta',
+			/** @param {number} n @param {{ name: string, owner: boolean }} by */
+			proposalTitle: (n, by) => `Proposta ${n} ${by.owner ? 'del proprietario' : `di ${by.name}`}`,
+			/** @param {number | null} v */
+			acceptedAs: (v) => (v === null ? 'Accettata' : `Accettata come v${v}`),
+			discarded: 'Scartata',
+			discardedBody: 'Proposta scartata.',
+			conflictChip: 'In conflitto',
+			/** @param {{ name: string, owner: boolean }} by @param {number | null} v */
+			conflict: (by, v) =>
+				`In conflitto con ${v ? `la v${v}` : "l'ultima versione"}: ${by.name} deve aggiornarla prima che si possa accettare.`,
+			/** @param {number} w */
+			px: (w) => `${w} px`,
 			preview: 'anteprima',
 			open: 'Apri',
 			openHint: 'Apri lo shard da solo, in una nuova scheda',
+			/** @param {string} t */
+			openLabel: (t) => `Apri ${t} in una nuova scheda`,
 			untitled: 'Senza titolo',
-			teamTitle: 'Proposta del team',
-			teamBody: 'Le proposte le vede solo il team.',
 			goneFrameTitle: 'Shard rimosso',
 			goneFrameBody: 'Questo shard è stato rimosso o è scaduto.',
-			decidedBody: 'Questa proposta è già stata accettata o scartata.',
 			clickNear: 'Clic per avvicinarti',
-			clickUse: 'Clic per usarla',
+			clickUse: 'Clic per usare il riquadro',
 			/** @param {string} t */
 			useLabel: (t) => `Usa ${t}`,
 			/** @param {string} t */
 			nearLabel: (t) => `Avvicinati a ${t}`,
-			loading: 'Carico la board…',
+			loading: 'Caricamento della board…',
 			missingTitle: 'Questa board non c’è',
 			missingBody: 'Il link è sbagliato, oppure la board è stata rimossa o è scaduta.',
 			goneTitle: 'Questa board non c’è più',
 			goneBody: 'È stata rimossa o è scaduta mentre la guardavi.',
-			errorTitle: 'Non riesco a leggere la board',
+			errorTitle: 'Non è stato possibile leggere la board',
 			emptyTitle: 'Questa board è vuota',
-			emptyBody: 'Non ha ancora nessuna pagina da mostrare.',
+			emptyBody: 'Non ha ancora nessun riquadro.',
 			retry: 'Riprova',
 			offline: 'Sei offline o il server non risponde.',
-			/** @param {number} s */
-			serverError: (s) => `Il server ha risposto con un errore (${s}).`,
+			errInvite: 'Questo invito è già stato usato o è scaduto.',
+			errTooMany: 'Troppe richieste in poco tempo: riprova tra un minuto.',
+			errDecided: 'Questa proposta è già stata accettata o scartata.',
+			errConflict: 'La proposta è in conflitto con l’ultima versione: va aggiornata prima.',
+			errMarkers: 'Nei file ci sono ancora i segni di un conflitto: vanno risolti prima.',
+			errBehind: 'Nel frattempo è uscita una versione più nuova: ricarica e riprova.',
+			errMissing: 'Non c’è più: è stato rimosso, oppure il link è sbagliato.',
+			errGeneric: 'Non è andato a buon fine: riprova.',
 			/** @param {string} why */
-			refreshFailed: (why) => `Non riesco ad aggiornare la board. ${why}`,
+			refreshFailed: (why) => `La board non si è aggiornata. ${why}`,
 		};
 	}
 
@@ -1212,25 +1555,38 @@
 			zoomOut: 'Zoom out',
 			fit: 'Fit',
 			fitHint: 'Show the whole board (0)',
+			manage: 'Manage',
+			manageHint: 'Manage the board on the management page',
 			minimap: 'Click to move the view',
+			hint: 'Drag to move, pinch to zoom',
 			usingBefore: 'You are using ',
 			usingAfter: ' · Esc to leave',
 			leave: 'Leave',
-			composedBy: (by, when) => `composed by ${by}, ${when}`,
+			close: 'Close',
+			owner: 'the owner',
+			ownerLabel: 'The owner',
+			composedBy: (by, when) => `composed by ${by.name}, ${when}`,
 			justNow: 'just now',
 			latest: 'latest version',
 			proposal: 'Proposal',
+			proposalTitle: (n, by) => `Proposal ${n} by ${by.name}`,
+			acceptedAs: (v) => (v === null ? 'Accepted' : `Accepted as v${v}`),
+			discarded: 'Discarded',
+			discardedBody: 'Proposal discarded.',
+			conflictChip: 'In conflict',
+			/** @param {{ name: string, owner: boolean }} by @param {number | null} v */
+			conflict: (by, v) =>
+				`Conflicts with ${v ? `v${v}` : 'the latest version'}: ${by.name} has to update it before it can be accepted.`,
+			px: (w) => `${w} px`,
 			preview: 'preview',
 			open: 'Open',
 			openHint: 'Open the shard on its own, in a new tab',
+			openLabel: (t) => `Open ${t} in a new tab`,
 			untitled: 'Untitled',
-			teamTitle: 'Team proposal',
-			teamBody: 'Only the team sees proposals.',
 			goneFrameTitle: 'Shard removed',
 			goneFrameBody: 'This shard was removed or has expired.',
-			decidedBody: 'This proposal was already accepted or discarded.',
 			clickNear: 'Click to get closer',
-			clickUse: 'Click to use it',
+			clickUse: 'Click to use this frame',
 			useLabel: (t) => `Use ${t}`,
 			nearLabel: (t) => `Get closer to ${t}`,
 			loading: 'Loading the board…',
@@ -1240,10 +1596,17 @@
 			goneBody: 'It was removed or expired while you were looking at it.',
 			errorTitle: 'The board could not be read',
 			emptyTitle: 'This board is empty',
-			emptyBody: 'It has no pages to show yet.',
+			emptyBody: 'It has no frames yet.',
 			retry: 'Try again',
 			offline: 'You are offline or the server does not answer.',
-			serverError: (s) => `The server answered with an error (${s}).`,
+			errInvite: 'This invite was already used or has expired.',
+			errTooMany: 'Too many requests in a short time: try again in a minute.',
+			errDecided: 'This proposal was already accepted or discarded.',
+			errConflict: 'The proposal conflicts with the latest version: it has to be updated first.',
+			errMarkers: 'The files still hold the marks of a conflict: resolve them first.',
+			errBehind: 'A newer version came out meanwhile: reload and try again.',
+			errMissing: 'It is not there anymore: it was removed, or the link is wrong.',
+			errGeneric: 'That did not work: try again.',
 			refreshFailed: (why) => `The board could not be updated. ${why}`,
 		};
 	}

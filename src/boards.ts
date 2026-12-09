@@ -630,6 +630,8 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 			h: f.h,
 			proposal,
 			version,
+			// The version the link serves: a proposal in conflict is in conflict with this one.
+			latest: m && isLive(m) ? latest(m).n : null,
 			pinned: f.version !== null,
 			src,
 			state,

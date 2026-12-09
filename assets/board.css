@@ -67,6 +67,34 @@ body {
 	width: 14px;
 	height: 14px;
 }
+.chrome.board .bar .manage {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: var(--ctl);
+	box-sizing: border-box;
+	padding: 0 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--ctl-r);
+	background: #fff;
+	color: var(--ink);
+	font-weight: 600;
+	text-decoration: none;
+}
+.chrome.board .bar .manage:hover {
+	background: var(--sunk);
+}
+/* The ring of .btn on every control of the bar. Inside the zoom group, which clips, it is drawn
+   inside the button. */
+.chrome.board .bar button:focus-visible,
+.chrome.board .bar a:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.chrome.board .bar .zoom button:focus-visible {
+	outline-offset: -2px;
+}
 .chrome.board.idle .zoom,
 .chrome.board.idle .fit,
 .chrome.board.idle .chip.kind {
@@ -76,16 +104,33 @@ body {
 	.chrome.board .composed {
 		display: none;
 	}
-	.chrome.board .bar .play {
-		padding: 0 9px;
+	.chrome.board .bar .play,
+	.chrome.board .bar .manage {
+		justify-content: center;
+		width: var(--ctl);
+		padding: 0;
 	}
-	.chrome.board .bar .play .label {
+	.chrome.board .bar .play .label,
+	.chrome.board .bar .manage .label {
 		display: none;
 	}
 }
+/* A phone keeps Fit and the zoom buttons, without the percentage and the "Board" chip. */
 @media (max-width: 480px) {
-	.chrome.board .zoom {
+	.chrome.board .bar {
+		gap: 8px;
+	}
+	.chrome.board .chip.kind,
+	.chrome.board .zoom .pct {
 		display: none;
+	}
+	.chrome.board .bar .zoom button {
+		width: 34px;
+		padding: 0;
+		justify-content: center;
+	}
+	.chrome.board .bar .fit {
+		padding: 0 10px;
 	}
 }
 
@@ -192,18 +237,28 @@ body {
 	font-size: 14px;
 }
 .fhead .pv {
-	color: #8a94a6;
+	font-style: italic;
 }
 .plane:not(.preview) .fhead .pv,
 .frm.using .fhead .pv {
 	display: none;
 }
+/* The head is on the plane, outside the chrome that defines the colors of a chip. */
 .fhead .chip {
 	flex: none;
 	height: 24px;
 	padding: 0 9px;
 	border-radius: 8px;
+	background: #f3f5f8;
+	color: #5a6577;
 	font-size: 13px;
+}
+.fhead .chip.prop {
+	color: #2f6bff;
+}
+.fhead .chip.ok {
+	background: #e6f5ee;
+	color: #12663f;
 }
 @container (max-width: 420px) {
 	.fhead .fmeta,
@@ -215,6 +270,9 @@ body {
 	.fhead .open span,
 	.fhead .chip {
 		display: none;
+	}
+	.fhead .chip.conflict {
+		display: inline-flex;
 	}
 }
 .fhead .step {
@@ -232,11 +290,21 @@ body {
 	background: #2f6bff;
 	box-shadow: 0 0 0 4px rgb(47 107 255 / 0.25);
 }
+/* The link keeps a target a finger can hit when the head is scaled down: at least 30 by 30 in
+   the head's own pixels, a margin around it that takes the touch too, and its own scale (--tap,
+   set in board.js) once the labels stop growing. */
 .fhead .open {
+	position: relative;
+	scale: var(--tap, 1);
+	transform-origin: 100% 50%;
 	flex: none;
 	display: inline-flex;
 	align-items: center;
+	justify-content: center;
 	gap: 4px;
+	min-width: 30px;
+	height: 30px;
+	box-sizing: border-box;
 	margin-left: auto;
 	padding: 0 8px;
 	border-radius: 8px;
@@ -246,8 +314,17 @@ body {
 	text-decoration: none;
 	cursor: pointer;
 }
+.fhead .open::after {
+	content: '';
+	position: absolute;
+	inset: -8px -6px;
+}
 .fhead .open:hover {
 	background: #e8efff;
+}
+.fhead .open:focus-visible {
+	outline: 2px solid #2f6bff;
+	outline-offset: 2px;
 }
 .fhead .open svg {
 	width: 14px;
@@ -452,6 +529,7 @@ body {
 .inuse b {
 	color: #fff;
 }
+
 .inuse .btn {
 	border-color: var(--accent);
 	background: var(--accent);
@@ -500,13 +578,79 @@ body {
 .chrome.using .minimap {
 	display: none;
 }
-@media (max-width: 640px) {
-	.minimap {
-		right: 12px;
-		bottom: 12px;
-		width: 120px;
-		height: 80px;
+
+/* The gesture hint of a touch screen's first visit, in the middle of the plane, fading in and out. */
+.gesture {
+	position: fixed;
+	left: 50%;
+	bottom: 28px;
+	transform: translateX(-50%);
+	max-width: calc(100vw - 32px);
+	box-sizing: border-box;
+	padding: 8px 14px;
+	border-radius: calc(var(--ctl-r) + 4px);
+	background: var(--ink);
+	color: #fff;
+	font-weight: 600;
+	text-align: center;
+	opacity: 0;
+	transition: opacity 0.4s;
+	pointer-events: none;
+}
+.gesture.on {
+	opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+	.gesture {
+		transition: none;
 	}
+}
+
+/* Full screen: a frame too wide for this screen, its review page at the screen's width under a
+   bar with its title. It covers the bar of the board too. */
+.sheet {
+	position: fixed;
+	inset: 0;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	background: #fff;
+}
+.sheet .sbar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 48px;
+	box-sizing: border-box;
+	padding: 6px 12px 6px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.sheet .where {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.sheet .where strong {
+	overflow: hidden;
+	font-size: 14px;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.sheet .sbody {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+.sheet iframe {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
 }
 
 /* Loading, empty and error, in the middle of the plane. */
@@ -536,4 +680,9 @@ body {
 }
 .message .btn {
 	margin-top: 4px;
+}
+.message .raw {
+	color: var(--muted);
+	font-size: 12px;
+	overflow-wrap: anywhere;
 }
