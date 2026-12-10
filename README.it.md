@@ -275,7 +275,10 @@ riferiscono, le frecce ricavate dai link fra le pagine. Dopo, il team cambia la 
 delle operazioni (spostare, ridimensionare, aggiungere una pagina, rinominare una sezione), ognuna
 una revisione che si può ripristinare, mentre chiunque abbia il link ci lascia note, disegni e
 commenti, che restano suoi. Con `--order` i riquadri diventano una sequenza. Nel browser ci si sposta e si fa zoom, si clicca un riquadro per usarlo (commentare,
-aprire una proposta, seguirne i link) e, se la board ha un ordine, la si riproduce dall'inizio.
+aprire una proposta, seguirne i link) e, se la board ha un ordine, la si riproduce dall'inizio;
+la barra in basso aggiunge note, tratti a penna, frecce e commenti in qualunque punto del piano,
+e a chi è nel team permette di spostare e ridimensionare i riquadri, aggiungere pagine e
+guardare o ripristinare la cronologia.
 Ogni riquadro è la pagina di revisione dello shard, quindi commenti e proposte funzionano anche lì
 dentro, e mostra lo shard dal vivo: una versione nuova compare subito sulla board, a meno che il
 riquadro non ne fissi una. I riquadri con una proposta, con tutto quello che c'è sopra, non

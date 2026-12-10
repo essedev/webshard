@@ -1,7 +1,31 @@
 /* The board page: the review page's bar and tokens (review.css), a plane under it, and the
-   overlays of the plane in review.css's chrome layer. Light only, like the review page. */
+   workspace around it in review.css's chrome layer: tools, the selection's bar, panels, the
+   thread's box, dialogs. Light only, like the review page. */
 @import url('review.css');
 
+/* The board's own tokens: the selection, the four inks and the four note colors, someone
+   else's change, and the tools' size (48 on a touch screen, with every control at 40). */
+:root {
+	--sel: #2f6bff;
+	--other: #c11574;
+	--accent-soft: #e8efff;
+	--ink-0: #a3acba;
+	--ink-1: #0e1726;
+	--ink-2: #d92d20;
+	--ink-3: #2f6bff;
+	--ink-4: #0e9f6e;
+	--note-1: #fff4c2;
+	--note-2: #ffe0e6;
+	--note-3: #dde9ff;
+	--note-4: #dcf5e7;
+	--tool: 40px;
+}
+html.touch {
+	--tool: 48px;
+}
+html.touch .chrome {
+	--ctl: 40px;
+}
 html,
 body {
 	background: #eef1f5;
@@ -20,8 +44,16 @@ body {
 [hidden] {
 	display: none !important;
 }
+.sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
 
-/* The bar: review.css's, with the board's own controls on the same 32px scale. */
+/* The bar: review.css's, with the board's own controls on the same scale. */
 .chrome.board .bar .where {
 	flex: 0 1 auto;
 	align-items: center;
@@ -31,7 +63,7 @@ body {
 }
 .chrome.board .chip.kind {
 	flex: none;
-	background: #e8efff;
+	background: var(--accent-soft);
 	color: var(--accent);
 }
 .chrome.board .composed {
@@ -40,6 +72,25 @@ body {
 	color: var(--muted);
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+.chrome.board .bar button {
+	height: var(--ctl);
+}
+.chrome.board .bar .offline {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 24px;
+	padding: 0 8px;
+	border-radius: 6px;
+	background: #fff1e0;
+	color: #9a4a00;
+	font-weight: 600;
+}
+.chrome.board .bar .offline svg {
+	width: 14px;
+	height: 14px;
 }
 .chrome.board .zoom {
 	flex: none;
@@ -52,10 +103,14 @@ body {
 	background: #fff;
 }
 .chrome.board .bar .zoom button {
-	height: 30px;
+	height: calc(var(--ctl) - 2px);
 	border: 0;
 	border-radius: 0;
 	padding: 0 8px;
+}
+html.touch .chrome.board .bar .zoom button {
+	min-width: 40px;
+	justify-content: center;
 }
 /* The minus and plus keep the size the text signs had, so the group stays as wide. */
 .chrome.board .bar .zoom button svg {
@@ -72,31 +127,22 @@ body {
 	width: 14px;
 	height: 14px;
 }
-.chrome.board .bar .manage {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: var(--ctl);
-	box-sizing: border-box;
-	padding: 0 12px;
-	border: 1px solid var(--line);
-	border-radius: var(--ctl-r);
-	background: #fff;
-	color: var(--ink);
-	font-weight: 600;
-	text-decoration: none;
+.chrome.board .bar .more {
+	justify-content: center;
+	width: var(--ctl);
+	padding: 0;
 }
-.chrome.board .bar .manage:hover {
-	background: var(--sunk);
+.chrome.board .bar .cmts .count {
+	background: var(--accent);
+	color: #fff;
+}
+.chrome.board .bar .cmts.on {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	color: var(--accent);
 }
 /* The ring of .btn on every control of the bar. Inside the zoom group, which clips, it is drawn
    inside the button. */
-.chrome.board .bar button:focus-visible,
-.chrome.board .bar a:focus-visible {
-	outline: 2px solid var(--accent);
-	outline-offset: 2px;
-}
 .chrome.board .bar .zoom button:focus-visible {
 	outline-offset: -2px;
 }
@@ -105,44 +151,60 @@ body {
 .chrome.board.idle .chip.kind {
 	display: none;
 }
-@media (max-width: 640px) {
-	.chrome.board .composed {
-		display: none;
-	}
-	.chrome.board .bar .play,
-	.chrome.board .bar .manage {
-		justify-content: center;
-		width: var(--ctl);
-		padding: 0;
-	}
-	.chrome.board .bar .play .label,
-	.chrome.board .bar .manage .label {
-		display: none;
-	}
-}
-/* A phone keeps Fit and the zoom buttons, without the percentage and the "Board" chip. */
-@media (max-width: 480px) {
-	.chrome.board .bar {
-		gap: 8px;
-	}
+@media (max-width: 760px) {
+	.chrome.board .composed,
 	.chrome.board .chip.kind,
 	.chrome.board .zoom .pct {
 		display: none;
 	}
-	.chrome.board .bar .zoom button {
-		width: 34px;
-		padding: 0;
+	.chrome.board .bar {
+		gap: 8px;
+		padding: 0 8px 0 12px;
+	}
+	.chrome.board .bar .play,
+	.chrome.board .bar .cmts {
 		justify-content: center;
+		min-width: var(--ctl);
+		padding: 0 8px;
+	}
+	.chrome.board .bar .play .label,
+	.chrome.board .bar .cmts .label,
+	.chrome.board .bar .offline .label {
+		display: none;
+	}
+}
+/* A phone zooms with two fingers: the zoom buttons give their room to the title. */
+@media (max-width: 480px) {
+	.chrome.board .bar .zoom {
+		display: none;
 	}
 	.chrome.board .bar .fit {
 		padding: 0 10px;
 	}
 }
 
+/* The banner over a past revision, under the bar. */
+.chrome.board .banner {
+	position: fixed;
+	top: 48px;
+	left: 0;
+	right: 0;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	padding: 8px 16px;
+	background: #fff8e6;
+	border-bottom: 1px solid #f0dca8;
+}
+.chrome.board .banner p {
+	flex: 1 1 260px;
+}
+
 /* The plane: a viewport that clips, under the bar, and a world moved and scaled as one. */
 .plane {
 	position: fixed;
-	inset: 48px 0 0 0;
+	inset: var(--top, 48px) 0 0 0;
 	overflow: hidden;
 	outline: none;
 	background-color: #eef1f5;
@@ -157,6 +219,12 @@ body {
 .plane.panning {
 	cursor: grabbing;
 }
+.plane[data-mode='pen'],
+.plane[data-mode='arrow'],
+.plane[data-mode='note'],
+.plane[data-mode='comment'] {
+	cursor: crosshair;
+}
 .world {
 	position: absolute;
 	left: 0;
@@ -168,47 +236,98 @@ body {
 	left: 0;
 	top: 0;
 }
+/* The layers stack in the order of the keyboard path: a loaded page's iframe never covers the
+   notes, drawings and pins on it. */
+.layer.frames {
+	z-index: 1;
+}
+.layer.notes {
+	z-index: 2;
+}
+.ink {
+	z-index: 3;
+}
+.layer.mkbs {
+	z-index: 4;
+}
+.layer.pins {
+	z-index: 5;
+}
 
-/* Sections, with their label above. Labels keep a readable size at any zoom: they scale
-   against the world (--inv, capped in board.js). */
+/* Sections, with their title above: a button the team drags and selects. Titles keep a
+   readable size at any zoom: they scale against the world (--inv, capped in board.js). */
 .sec {
 	position: absolute;
 	border-radius: 24px;
 	background: rgb(255 255 255 / 0.55);
 	box-shadow: inset 0 0 0 1px #dfe4ec;
 }
-.sec h2 {
+.sec.empty {
+	background: rgb(255 255 255 / 0.3);
+	box-shadow: inset 0 0 0 calc(1px * var(--inv, 1)) #b8c1ce;
+}
+.sec.target {
+	background: rgb(232 239 255 / 0.7);
+	box-shadow: inset 0 0 0 calc(2px * var(--inv, 1)) var(--sel);
+}
+.sec .stitle {
 	position: absolute;
 	left: 24px;
 	bottom: calc(100% + 14px);
-	display: flex;
+	display: inline-flex;
 	align-items: baseline;
 	gap: 10px;
 	max-width: calc((100% - 48px) / var(--inv, 1));
 	margin: 0;
+	padding: 0 6px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
 	transform: scale(var(--inv, 1));
 	transform-origin: 0 100%;
 	color: #3b4658;
+	font: inherit;
 	font-size: 22px;
 	font-weight: 600;
-	line-height: 30px;
+	line-height: 34px;
 	white-space: nowrap;
+	cursor: default;
 }
-.sec h2 span,
-.sec h2 small {
+.plane.team .sec .stitle {
+	cursor: move;
+}
+.plane.team .sec .stitle:hover {
+	background: rgb(14 23 38 / 0.05);
+}
+.sec.selected .stitle {
+	box-shadow: 0 0 0 2px var(--sel);
+}
+.sec .stitle:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.sec .stitle span,
+.sec .stitle small {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.sec h2 small {
+.sec .stitle small {
 	flex: 0 1 auto;
 	color: #5a6577;
 	font-size: 15px;
 	font-weight: 500;
 }
 
-/* Frames. The head sits above the body, scaled like the labels and never wider than the frame. */
+/* Frames. The head sits above the body, scaled like the titles and never wider than the frame. */
 .frm {
 	position: absolute;
+}
+.frm.remote {
+	transition:
+		left 0.2s ease,
+		top 0.2s ease,
+		width 0.2s ease,
+		height 0.2s ease;
 }
 .fhead {
 	/* A narrow head drops its details before the title: a phone frame seen from far away. */
@@ -228,51 +347,99 @@ body {
 	line-height: 26px;
 	white-space: nowrap;
 }
+/* The head's button: the frame's stop on the keyboard path, what the team drags. */
+.fhead .grab {
+	flex: 0 1 auto;
+	min-width: 0;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	height: 34px;
+	margin: 0;
+	padding: 0 6px 0 2px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.plane.team .fhead .grab {
+	cursor: move;
+}
+/* On a touch screen the head takes a finger 60 head pixels tall, grown by --tap like the link:
+   40 screen pixels or more at any zoom, since the head never shows under 0.7. It reaches down
+   only across the head's 10px gap, where the frame's shield starts, and grows upward. */
+html.touch .fhead .grab {
+	position: relative;
+}
+html.touch .fhead .grab::after {
+	content: '';
+	position: absolute;
+	top: calc(44px - 60px * var(--tap, 1));
+	right: 0;
+	bottom: -10px;
+	left: 0;
+}
+.fhead .grab:hover {
+	background: rgb(14 23 38 / 0.05);
+}
+.fhead .grab:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
 .fhead .ftitle {
 	flex: 0 1 auto;
-	min-width: 32px;
+	min-width: 24px;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	font-weight: 600;
 }
-.fhead .fmeta,
 .fhead .pv {
 	flex: none;
 	color: #5a6577;
 	font-size: 14px;
-}
-.fhead .pv {
 	font-style: italic;
 }
 .plane:not(.preview) .fhead .pv,
 .frm.using .fhead .pv {
 	display: none;
 }
-/* The head is on the plane, outside the chrome that defines the colors of a chip. */
+/* The head is on the plane, outside the chrome that sizes a chip. */
 .fhead .chip {
 	flex: none;
+	gap: 4px;
 	height: 24px;
 	padding: 0 9px;
 	border-radius: 8px;
-	background: #f3f5f8;
-	color: #5a6577;
 	font-size: 13px;
-}
-.fhead .chip.prop {
-	color: #2f6bff;
 }
 .fhead .chip.ok {
 	background: #e6f5ee;
 	color: #12663f;
 }
-@container (max-width: 420px) {
-	.fhead .fmeta,
+.fhead .chip.ver {
+	background: #f3f5f8;
+	color: #3b4658;
+}
+.fhead .chip.threads {
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.fhead svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+@container (max-width: 380px) {
+	.fhead .chip.ver,
+	.fhead .open span,
 	.fhead .pv {
 		display: none;
 	}
 }
+/* A narrow head keeps the number and the title, and the conflict that blocks a proposal. */
 @container (max-width: 240px) {
-	.fhead .open span,
 	.fhead .chip {
 		display: none;
 	}
@@ -289,6 +456,7 @@ body {
 	color: #fff;
 	font-size: 13px;
 	font-weight: 600;
+	line-height: 26px;
 	text-align: center;
 }
 .fhead .step.on {
@@ -297,7 +465,7 @@ body {
 }
 /* The link keeps a target a finger can hit when the head is scaled down: at least 30 by 30 in
    the head's own pixels, a margin around it that takes the touch too, and its own scale (--tap,
-   set in board.js) once the labels stop growing. */
+   set in board.js) once the titles stop growing. */
 .fhead .open {
 	position: relative;
 	scale: var(--tap, 1);
@@ -331,10 +499,6 @@ body {
 	outline: 2px solid #2f6bff;
 	outline-offset: 2px;
 }
-.fhead .open svg {
-	width: 14px;
-	height: 14px;
-}
 .fbody {
 	position: relative;
 	width: 100%;
@@ -349,10 +513,37 @@ body {
 .frm.off .fbody {
 	background: #f3f5f8;
 }
+.frm.selected .fbody {
+	box-shadow:
+		0 0 0 calc(2px * var(--unz, 1)) var(--sel),
+		0 12px 32px rgb(14 23 38 / 0.14);
+}
 .frm.using .fbody {
 	box-shadow:
 		0 0 0 calc(3px * var(--unz, 1)) #2f6bff,
 		0 12px 32px rgb(14 23 38 / 0.18);
+}
+.frm.flash .fbody {
+	box-shadow:
+		0 0 0 calc(3px * var(--unz, 1)) var(--other),
+		0 12px 32px rgb(14 23 38 / 0.14);
+}
+/* Who moved a frame under someone else's eyes, for two seconds. */
+.frm > .who {
+	position: absolute;
+	left: 0;
+	top: calc(-48px * var(--inv, 1));
+	transform: scale(var(--inv, 1));
+	transform-origin: 0 100%;
+	padding: 2px 8px;
+	border-radius: 6px;
+	background: var(--other);
+	color: #fff;
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 20px;
+	white-space: nowrap;
+	pointer-events: none;
 }
 .fbody iframe {
 	position: absolute;
@@ -413,13 +604,12 @@ body {
 .frm.using .shield {
 	display: none;
 }
-.shield:hover {
+.plane[data-mode='select'] .shield:hover {
 	background: rgb(47 107 255 / 0.04);
 	box-shadow: inset 0 0 0 calc(2px * var(--unz, 1)) rgb(47 107 255 / 0.5);
 }
-.shield:focus-visible {
-	outline: none;
-	box-shadow: inset 0 0 0 calc(3px * var(--unz, 1)) #2f6bff;
+.plane:not([data-mode='select']) .shield {
+	cursor: crosshair;
 }
 .shield::after {
 	content: attr(data-use);
@@ -443,8 +633,7 @@ body {
 .preview .shield::after {
 	content: attr(data-near);
 }
-.shield:hover::after,
-.shield:focus-visible::after {
+.plane[data-mode='select'] .shield:hover::after {
 	opacity: 1;
 }
 .plane.panning .shield::after {
@@ -455,9 +644,55 @@ body {
 		display: none;
 	}
 }
+/* The corner a selected frame is resized from, at a constant size on screen. */
+.handle {
+	position: absolute;
+	z-index: 3;
+	right: calc(-12px * var(--unz, 1));
+	bottom: calc(-12px * var(--unz, 1));
+	width: calc(24px * var(--unz, 1));
+	height: calc(24px * var(--unz, 1));
+	display: none;
+	cursor: nwse-resize;
+	touch-action: none;
+}
+.handle::after {
+	content: '';
+	position: absolute;
+	inset: 25%;
+	border: calc(2px * var(--unz, 1)) solid var(--sel);
+	border-radius: calc(3px * var(--unz, 1));
+	background: #fff;
+}
+html.touch .handle {
+	right: calc(-20px * var(--unz, 1));
+	bottom: calc(-20px * var(--unz, 1));
+	width: calc(40px * var(--unz, 1));
+	height: calc(40px * var(--unz, 1));
+}
+.plane.team .frm.selected.only .handle {
+	display: block;
+}
+.size-tag {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 8px * var(--unz, 1));
+	transform: scale(var(--unz, 1));
+	transform-origin: 100% 0;
+	padding: 2px 8px;
+	border-radius: 6px;
+	background: var(--sel);
+	color: #fff;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 18px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
 
 /* Arrows between frames: links solid, proposals of a version dashed and blue. */
-.arrows {
+.arrows,
+.ink {
 	position: absolute;
 	left: 0;
 	top: 0;
@@ -483,36 +718,242 @@ body {
 	fill: #2f6bff;
 }
 
-/* Notes, next to the frame they are about. */
-.sticky {
+/* Strokes and drawn arrows. A spent one (every thread on it resolved) is grey, under the
+   others; the selected one has a halo. */
+.ink .stroke {
+	fill: none;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+.ink .halo {
+	fill: none;
+	stroke: transparent;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+.ink .mk.selected .halo {
+	stroke: rgb(47 107 255 / 0.3);
+}
+.ink .past {
+	opacity: 0.45;
+}
+.ink .stroke.c0 {
+	stroke: var(--ink-0);
+}
+.ink .stroke.c1 {
+	stroke: var(--ink-1);
+}
+.ink .stroke.c2 {
+	stroke: var(--ink-2);
+}
+.ink .stroke.c3 {
+	stroke: var(--ink-3);
+}
+.ink .stroke.c4 {
+	stroke: var(--ink-4);
+}
+.ink .head.c0 {
+	fill: var(--ink-0);
+}
+.ink .head.c1 {
+	fill: var(--ink-1);
+}
+.ink .head.c2 {
+	fill: var(--ink-2);
+}
+.ink .head.c3 {
+	fill: var(--ink-3);
+}
+.ink .head.c4 {
+	fill: var(--ink-4);
+}
+.ink .guide {
+	stroke: var(--other);
+}
+.ink .marquee {
+	fill: rgb(47 107 255 / 0.08);
+	stroke: var(--sel);
+}
+/* The keyboard's way to a stroke or an arrow: a button over its box, seen only with the focus.
+   The plane finds drawings by their line, so the button takes no pointer. */
+.mkb {
+	position: absolute;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	pointer-events: none;
+}
+.mkb:focus-visible {
+	outline: calc(2px * var(--unz, 1)) solid var(--accent);
+	outline-offset: calc(4px * var(--unz, 1));
+}
+
+/* Notes: content of the board, scaled with it, 26 px text on 36 px lines (the server sizes
+   them the same way when it places them). */
+.bnote {
 	position: absolute;
 	box-sizing: border-box;
-	padding: 16px 18px;
-	border-radius: 4px;
-	background: #fff3b8;
-	box-shadow: 0 6px 18px rgb(14 23 38 / 0.12);
-	color: #3d3410;
-	font-size: 18px;
-	line-height: 1.45;
+	min-height: 140px;
+	padding: 18px 20px 14px;
+	border-radius: 4px 4px 4px 18px;
+	background: var(--note-1);
+	box-shadow:
+		0 1px 0 rgb(14 23 38 / 0.06),
+		0 8px 20px rgb(14 23 38 / 0.12);
+	color: #0e1726;
+	font-size: 26px;
+	line-height: 36px;
+	cursor: pointer;
+	outline: none;
 }
-.sticky b {
-	display: block;
-	margin-bottom: 6px;
-	color: #7a6a1f;
-	font-size: 14px;
-	font-weight: 600;
+.bnote.nc2 {
+	background: var(--note-2);
 }
-.sticky p {
-	margin: 0;
+.bnote.nc3 {
+	background: var(--note-3);
+}
+.bnote.nc4 {
+	background: var(--note-4);
+}
+.bnote.mine {
+	cursor: move;
+}
+.bnote.editing {
+	cursor: text;
+}
+.bnote.selected {
+	box-shadow:
+		0 0 0 calc(2px * var(--unz, 1)) var(--sel),
+		0 8px 20px rgb(14 23 38 / 0.12);
+}
+.bnote:focus-visible {
+	box-shadow:
+		0 0 0 calc(3px * var(--unz, 1)) var(--accent),
+		0 8px 20px rgb(14 23 38 / 0.12);
+}
+.bnote.past {
+	opacity: 0.55;
+	filter: grayscale(1);
+}
+.bnote .ntext {
+	min-height: 30px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+.bnote .nfield {
+	display: block;
+	width: 100%;
+	min-height: 90px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	resize: none;
+	outline: none;
+	cursor: text;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.bnote .nby {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 10px;
+	color: #4a5466;
+	font-size: 15px;
+	line-height: 20px;
+}
+.bnote .nby .chip {
+	height: 24px;
+	padding: 0 8px;
+	font-size: 13px;
+}
+.ncheck {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--team);
+	font-weight: 600;
+	cursor: pointer;
+}
+.ncheck input {
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	accent-color: var(--team);
+}
+.bnote .ncheck {
+	margin-top: 10px;
+	font-size: 15px;
+	line-height: 24px;
+}
+.bnote .ncheck input {
+	width: 18px;
+	height: 18px;
+}
+
+/* Pins: the threads of the board, at a constant size on screen, the sharp corner on the point. */
+.bpin {
+	position: absolute;
+	transform: scale(var(--unz, 1)) translateY(-100%);
+	transform-origin: 0 0;
+	min-width: 28px;
+	height: 28px;
+	margin: 0;
+	padding: 0 6px;
+	border: 2px solid #fff;
+	border-radius: 9px 9px 9px 0;
+	background: var(--accent);
+	color: #fff;
+	font:
+		600 12px/24px 'Sora',
+		system-ui,
+		sans-serif;
+	text-align: center;
+	box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+	cursor: pointer;
+}
+.bpin::after {
+	content: '';
+	position: absolute;
+	inset: -8px;
+}
+html.touch .bpin {
+	min-width: 40px;
+	height: 40px;
+	font-size: 14px;
+	line-height: 36px;
+}
+.bpin.team {
+	background: var(--team);
+}
+.bpin.done {
+	background: var(--muted);
+}
+.bpin.draft {
+	background: var(--ink);
+}
+.bpin.active {
+	outline: 3px solid rgb(47 107 255 / 0.35);
+}
+.bpin.past {
+	opacity: 0.55;
+	pointer-events: none;
+}
+.bpin:focus-visible {
+	outline: 3px solid var(--accent);
+	outline-offset: 2px;
 }
 
 /* The line under the bar while a frame is in use. */
 .inuse {
 	position: fixed;
 	left: 50%;
-	top: 56px;
+	top: calc(var(--top, 48px) + 8px);
 	transform: translateX(-50%);
 	display: flex;
 	align-items: center;
@@ -534,7 +975,6 @@ body {
 .inuse b {
 	color: #fff;
 }
-
 .inuse .btn {
 	border-color: var(--accent);
 	background: var(--accent);
@@ -544,7 +984,545 @@ body {
 	background: var(--accent-hover);
 }
 
-/* The minimap, in the bottom right corner. */
+/* The tools, at the bottom in the middle. */
+.chrome .tools {
+	position: fixed;
+	left: 50%;
+	bottom: max(16px, env(safe-area-inset-bottom));
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border-radius: 14px;
+	background: #fff;
+	box-shadow: var(--shadow);
+}
+.chrome .tools.dim {
+	filter: grayscale(1);
+}
+.tools .t {
+	position: relative;
+	width: var(--tool);
+	height: var(--tool);
+	display: grid;
+	place-items: center;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: 10px;
+	background: none;
+	color: var(--ink);
+	cursor: pointer;
+}
+.chrome .tools .t svg {
+	width: 20px;
+	height: 20px;
+}
+.tools .t:hover {
+	background: var(--sunk);
+}
+.tools .t[aria-pressed='true'] {
+	background: var(--accent);
+	color: #fff;
+}
+.tools .t:disabled {
+	background: none;
+	color: #9aa3b2;
+	cursor: not-allowed;
+}
+.tools .t:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.tools .sep {
+	flex: none;
+	width: 1px;
+	height: 24px;
+	margin: 0 4px;
+	background: var(--line);
+}
+.tools .add {
+	height: var(--tool);
+	padding: 0 14px 0 10px;
+	border-radius: 10px;
+}
+.tools .add:disabled,
+.ctx .btn:disabled {
+	border-color: var(--line);
+	background: var(--sunk);
+	color: #9aa3b2;
+	cursor: not-allowed;
+}
+
+/* Colors: over the tools for Pen and Arrow, in the selection's bar for a mark. */
+.chrome .swatches {
+	position: fixed;
+	display: flex;
+	gap: 6px;
+	padding: 6px;
+	border-radius: 12px;
+	background: #fff;
+	box-shadow: var(--shadow);
+}
+.sw {
+	flex: none;
+	width: 28px;
+	height: 28px;
+	margin: 0;
+	padding: 0;
+	border: 2px solid #fff;
+	border-radius: 50%;
+	box-shadow: 0 0 0 1px var(--line);
+	cursor: pointer;
+}
+html.touch .sw {
+	width: 40px;
+	height: 40px;
+}
+.sw[aria-pressed='true'] {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.sw:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.sw:disabled {
+	cursor: not-allowed;
+}
+.sw.c1 {
+	background: var(--ink-1);
+}
+.sw.c2 {
+	background: var(--ink-2);
+}
+.sw.c3 {
+	background: var(--ink-3);
+}
+.sw.c4 {
+	background: var(--ink-4);
+}
+.sw.nc1 {
+	background: var(--note-1);
+}
+.sw.nc2 {
+	background: var(--note-2);
+}
+.sw.nc3 {
+	background: var(--note-3);
+}
+.sw.nc4 {
+	background: var(--note-4);
+}
+
+/* The selection's bar, over what is selected. */
+.chrome .ctx {
+	position: fixed;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	max-width: calc(100vw - 16px);
+	padding: 4px;
+	border-radius: 12px;
+	background: #fff;
+	box-shadow: var(--shadow);
+}
+.ctx .n {
+	padding: 0 8px;
+	overflow: hidden;
+	color: var(--muted);
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.ctx .sep {
+	flex: none;
+	width: 1px;
+	height: 20px;
+	margin: 0 2px;
+	background: var(--line);
+}
+.ctx .btn.danger {
+	border-color: transparent;
+	background: transparent;
+	color: var(--danger);
+}
+.ctx .btn.danger:hover {
+	background: #fdecea;
+}
+.ctx .btn[aria-pressed='true'] {
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+
+/* The invite to say what a drawing means. */
+.chrome .invite {
+	position: fixed;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: var(--ctl);
+	margin: 0;
+	padding: 0 12px 0 10px;
+	border: 0;
+	border-radius: var(--ctl-r);
+	background: var(--ink);
+	color: #fff;
+	font-weight: 600;
+	white-space: nowrap;
+	box-shadow: var(--shadow);
+	cursor: pointer;
+}
+.chrome .invite:hover {
+	background: #24304a;
+}
+
+/* Tooltips. */
+.chrome .btip {
+	position: fixed;
+	z-index: 3;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--ink);
+	color: #fff;
+	font-size: 12px;
+	line-height: 18px;
+	white-space: nowrap;
+	pointer-events: none;
+}
+.btip kbd {
+	margin-left: 6px;
+	color: #b9c2d0;
+	font: inherit;
+}
+
+/* Notes at the bottom, above the tools: what failed and what to do, what was undone. */
+.chrome .btoasts {
+	position: fixed;
+	left: 50%;
+	bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--tool) + 24px);
+	transform: translateX(-50%);
+	display: grid;
+	justify-items: center;
+	gap: 8px;
+	width: max-content;
+	max-width: calc(100vw - 32px);
+	pointer-events: none;
+}
+.btoast {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 40px;
+	padding: 6px 6px 6px 14px;
+	border-radius: 12px;
+	background: var(--ink);
+	color: #fff;
+	box-shadow: var(--shadow);
+	pointer-events: auto;
+}
+.btoast span {
+	overflow-wrap: anywhere;
+}
+.btoast .btn {
+	border-color: #3b4658;
+	background: transparent;
+	color: #fff;
+}
+.btoast .btn:hover {
+	background: #24304a;
+}
+
+/* The first visit of someone outside the team, above the tools. */
+.chrome .hintbox {
+	position: fixed;
+	left: 50%;
+	bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--tool) + 24px);
+	transform: translateX(-50%);
+	width: min(440px, calc(100vw - 32px));
+	padding: 14px 14px 12px 16px;
+	border-radius: var(--box-r);
+	background: #fff;
+	box-shadow: var(--shadow);
+}
+.hintbox p + p {
+	margin-top: 6px;
+	color: var(--muted);
+}
+.hintbox .row {
+	justify-content: flex-end;
+	margin-top: 10px;
+}
+
+/* The side panel: review.css's list of threads, with two tabs, and the history. */
+.chrome .bside {
+	z-index: 1;
+}
+.bside .stabs {
+	flex: none;
+	padding: 8px 12px 0;
+}
+.bside .stabs .seg {
+	display: flex;
+}
+.bside .stabs .seg button {
+	flex: 1;
+	justify-content: center;
+}
+.bside .item {
+	grid-template-columns: auto minmax(0, 1fr);
+}
+.bside .item .tag {
+	grid-row: span 3;
+}
+.bside .item .line b {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.bside .item .sub {
+	grid-column: 2;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 16px;
+}
+.bside .item .sub .btn {
+	margin: -4px 0 -4px auto;
+}
+.bside .item.rev,
+.bside .item.ev {
+	grid-template-columns: minmax(0, 1fr);
+}
+.bside .item.rev .sub,
+.bside .item.ev .sub {
+	grid-column: 1;
+}
+.bside .item.ev {
+	cursor: default;
+}
+.bside .item.ev:hover {
+	background: transparent;
+}
+.bside .item[aria-current='true'] {
+	background: var(--accent-soft);
+}
+.bside .chip.ok {
+	background: var(--ok-soft);
+	color: var(--ok-ink);
+}
+.bside .gone {
+	color: var(--muted);
+	font-style: italic;
+}
+
+/* The thread's box: review.css's popover. */
+.chrome .bthread .head b {
+	flex: none;
+}
+.bthread .head .chip {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.bthread .body .msg + .msg {
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+.bthread .msg .gone {
+	color: var(--muted);
+	font-style: italic;
+}
+.bthread .edit {
+	display: grid;
+	gap: 8px;
+}
+
+/* Menus. */
+.bmenu {
+	position: fixed;
+	min-width: 220px;
+	max-width: calc(100vw - 16px);
+	padding: 6px;
+	border-radius: 12px;
+	background: #fff;
+	box-shadow: var(--shadow);
+}
+.bmenu button {
+	width: 100%;
+	min-height: var(--ctl);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	text-align: left;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.bmenu button:hover,
+.bmenu button:focus-visible {
+	background: var(--sunk);
+	outline: none;
+}
+.bmenu button:disabled {
+	background: none;
+	color: #9aa3b2;
+	cursor: not-allowed;
+}
+.bmenu button.danger {
+	color: var(--danger);
+}
+.bmenu button[aria-checked='true'] {
+	color: var(--accent);
+}
+.bmenu .noicon {
+	flex: none;
+	width: 16px;
+}
+.bmenu hr {
+	margin: 6px 0;
+	border: 0;
+	border-top: 1px solid var(--line);
+}
+
+/* Dialogs. */
+.chrome dialog.bdlg {
+	width: min(440px, calc(100vw - 32px));
+	max-height: calc(100dvh - 32px);
+	padding: 0;
+	border: 0;
+	border-radius: var(--box-r);
+	background: #fff;
+	color: var(--ink);
+	box-shadow: var(--shadow);
+	overflow: auto;
+}
+.chrome dialog.bdlg.wide {
+	width: min(560px, calc(100vw - 32px));
+}
+.bdlg::backdrop {
+	background: rgb(14 23 38 / 0.35);
+}
+.bdlg header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 12px 4px 18px;
+}
+.bdlg header h2 {
+	flex: 1;
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+}
+.bdlg .dbody {
+	display: grid;
+	/* minmax(0, ...): a long label in the list or a wide row of widths must not push the
+	   dialog past a phone's edge. */
+	grid-template-columns: minmax(0, 1fr);
+	gap: 14px;
+	padding: 8px 18px 4px;
+}
+.bdlg footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 14px 18px 18px;
+}
+.bdlg .dfield {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 6px;
+}
+.bdlg .lbl {
+	font-weight: 600;
+}
+.bdlg .help {
+	margin-top: 0;
+}
+.bdlg .seg.wrap {
+	flex-wrap: wrap;
+	height: auto;
+	gap: 2px;
+}
+.bdlg .seg.wrap button {
+	height: calc(var(--ctl) - 4px);
+}
+.bdlg .pick {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 2px;
+	max-height: 220px;
+	overflow: auto;
+	padding: 2px;
+}
+.bdlg .pick button {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: var(--ctl);
+	padding: 6px 10px;
+	border: 1px solid transparent;
+	border-radius: var(--ctl-r);
+	background: none;
+	text-align: left;
+	cursor: pointer;
+}
+.bdlg .pick button:hover {
+	background: var(--sunk);
+}
+.bdlg .pick button[aria-selected='true'] {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.bdlg .pick button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.bdlg .pick b {
+	/* The name keeps its width up to 60% of the row; the detail beside it gives way first. */
+	flex: none;
+	max-width: 60%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.bdlg .pick span {
+	flex: 0 1 auto;
+	min-width: 0;
+	margin-left: auto;
+	overflow: hidden;
+	color: var(--muted);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.bdlg .keys {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 6px 16px;
+	align-items: center;
+}
+.bdlg .keys kbd {
+	justify-self: start;
+	padding: 0 6px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--sunk);
+	font: inherit;
+	font-weight: 600;
+}
+html.touch .chrome .field {
+	font-size: 16px;
+}
+
+/* The minimap, in the bottom right corner; beside the side panel when it is open, and above the
+   tools when they would meet. */
 .minimap {
 	position: fixed;
 	right: 16px;
@@ -559,6 +1537,14 @@ body {
 	touch-action: none;
 	user-select: none;
 	-webkit-user-select: none;
+}
+.chrome:has(.bside:not([hidden])) .minimap {
+	right: 376px;
+}
+@media (max-width: 1000px) {
+	.minimap {
+		bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--tool) + 24px);
+	}
 }
 .minimap i {
 	position: absolute;
@@ -584,11 +1570,11 @@ body {
 	display: none;
 }
 
-/* The gesture hint of a touch screen's first visit, in the middle of the plane, fading in and out. */
+/* The gesture hint of a touch screen's first visit, fading in and out. */
 .gesture {
 	position: fixed;
 	left: 50%;
-	bottom: 28px;
+	bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--tool) + 24px);
 	transform: translateX(-50%);
 	max-width: calc(100vw - 32px);
 	box-sizing: border-box;
@@ -604,11 +1590,6 @@ body {
 }
 .gesture.on {
 	opacity: 1;
-}
-@media (prefers-reduced-motion: reduce) {
-	.gesture {
-		transition: none;
-	}
 }
 
 /* Full screen: a frame too wide for this screen, its review page at the screen's width under a
@@ -658,7 +1639,7 @@ body {
 	border: 0;
 }
 
-/* Loading, empty and error, in the middle of the plane. */
+/* Loading, empty and error, in the middle of the plane; a board that is gone covers it. */
 .message {
 	position: fixed;
 	left: 50%;
@@ -668,7 +1649,7 @@ body {
 	flex-direction: column;
 	align-items: center;
 	gap: 8px;
-	width: min(380px, calc(100vw - 32px));
+	width: min(400px, calc(100vw - 32px));
 	box-sizing: border-box;
 	padding: 20px;
 	border-radius: var(--box-r);
@@ -690,4 +1671,53 @@ body {
 	color: var(--muted);
 	font-size: 12px;
 	overflow-wrap: anywhere;
+}
+.message.full {
+	inset: 48px 0 0 0;
+	top: 48px;
+	left: 0;
+	width: auto;
+	transform: none;
+	justify-content: center;
+	border-radius: 0;
+	background: #eef1f5;
+	box-shadow: none;
+}
+
+/* A phone: the side panel is a sheet from the bottom, like the thread's box; the selection's bar
+   and the tools keep a finger's targets. */
+@media (max-width: 640px) {
+	.chrome .bside {
+		top: auto;
+		left: 0;
+		width: 100vw;
+		height: 70dvh;
+		border-left: 0;
+		border-radius: var(--box-r) var(--box-r) 0 0;
+		box-shadow: var(--shadow);
+	}
+	.chrome dialog.bdlg,
+	.chrome dialog.bdlg.wide {
+		width: 100vw;
+		max-width: 100vw;
+		margin: auto 0 0;
+		border-radius: var(--box-r) var(--box-r) 0 0;
+	}
+}
+@media (max-width: 480px) {
+	.chrome .tools {
+		gap: 0;
+		padding: 3px;
+	}
+	.tools .sep {
+		margin: 0 2px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.frm.remote,
+	.gesture,
+	.shield::after {
+		transition: none;
+	}
 }

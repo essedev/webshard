@@ -262,7 +262,9 @@ links between its pages. Afterwards the team changes the layout by operations (m
 add a page, rename a section), each one a revision that can be brought back, while anyone with
 the link leaves notes, drawings and comments on it, which stay theirs. `--order` makes the frames a sequence. In the browser you move around
 it and zoom, click a frame to use it (comment, open a proposal, follow its links), and play it
-in order when it has one. Each frame is the shard's review page, so comments and proposals work
+in order when it has one; the toolbar at the bottom adds notes, pen strokes, arrows and comments
+anywhere on the plane, and for the team moves and resizes frames, adds pages and keeps a history
+to look at and restore. Each frame is the shard's review page, so comments and proposals work
 inside it, and it shows the shard live: a new version appears on the board unless the frame pins
 one. A frame holding a proposal, with whatever hangs on it, is left out for whoever is not on
 the team, so a board for a client does not rely on them; every other note is read by everyone

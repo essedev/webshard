@@ -179,7 +179,25 @@ uses it: the frame takes clicks and scrolling, comments and proposals work insid
 Esci button or a click on the background leave it. Following a link inside a frame in use to a page
 another frame shows moves the view there. At most 8 frames are loaded at once, the nearest; the
 others keep their place with their title. A board with an order has Riproduci, which walks the
-frames in that order. The layout follows changes live.
+frames in that order.
+
+The toolbar at the bottom holds the tools: select (V), note (N), pen (P), arrow (A) and comment
+(C), undo and redo, and for the team Aggiungi pagina. A stroke, an arrow end or a comment made
+over a loaded frame asks that frame's page which element lies under the point (`elementAt`, at
+most 300 ms) and keeps it as `over` or `element`, so the mark still says what it was about after
+the page changes. Each drawing is a focusable button in Tab order after the frames and notes, so
+it can be selected, commented on and deleted from the keyboard. Undo and redo are this person's,
+in this tab, over layout operations and mark changes alike; a step whose object someone else
+changed in the meantime is skipped with a message. A guest names themselves once, at their first
+annotation (`webshard:name`).
+
+For the team, frames move by their head and resize by the corner, with guides to their
+neighbours (Alt turns them off); a move is applied at once and rolled back with a message when
+the server refuses it. The side panel holds the comments, on the board and in its pages, and the
+history: a past revision opens read-only behind a banner and Ripristina questa versione restores
+it; a deleted mark can be restored from there too. Nascondi i risolti hides resolved pins and the
+drawings whose threads are all resolved. Changes made by others arrive live and move into place
+with the name of who made them; `?` lists the shortcuts.
 
 Each frame is the review page with `?embed=1`: a compact bar without the mark, no first-visit
 hint, no banner for an older version, links that keep `embed=1`, and Esc with nothing open hands
