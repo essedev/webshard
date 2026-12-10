@@ -44,12 +44,18 @@ A mock is any static HTML, and the three common kinds ask different things of co
 
 ## Boards
 
-- **Arranging a board by dragging**, with sections, notes and arrows drawn by hand: the
-  whiteboard of the concept's direction C. It needs board-level comments with coordinates and a
-  merge of concurrent layout edits.
+- **The board as the access perimeter for guests**: today a board's link hands out the links of
+  its shards. For anyone outside the team, frames would be served through the board
+  (`/<board>/~f/<frame>/`), without the shard's id or its list of versions, only the pages of
+  that version, and access would end when the board or the frame goes away; a personal link for
+  the board (`shard board invite`) would hold in all its frames. To decide before a board goes to
+  a client.
+- **Do guests draw?** Give a board to two real clients and count strokes and comments; if they
+  draw little, the pen goes away for guests without touching the rest.
+- **Sections and reading order from the browser**: the page moves, renames and removes sections,
+  but a new section and the order still come from the CLI, the MCP server or the API.
 - **Previews of frames far away** as images instead of live frames: a frame of another origin
   cannot be captured in the browser, so it needs Cloudflare's Browser Rendering (paid).
-- **Comments on the board itself**, not inside a frame: an anchor `{board, x, y}`.
 
 ## Access
 

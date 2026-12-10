@@ -30,8 +30,10 @@ webshard does not ask which, and serves and comments them the same way.
 - **D1**, database `webshard`: comments and personal links, marks on boards, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
-  serves them with the public headers: `review.js` and `review.css` for the review page and
-  `app.js` and `app.css` for the management page, all under `/_c/`, with the brand's font
+  serves them with the public headers: `review.js` and `review.css` for the review page,
+  `app.js` and `app.css` for the management page, `board.js` and `board.css` (on top of
+  `review.css`) for a board, `authorize.js` and `authorize.css` for the MCP consent page, all
+  under `/_c/`, with the brand's font
   (`sora.woff2`, SIL OFL, license in `sora-OFL.txt`) and `favicon.svg`, both kept here since the
   pages' policy allows only their own origin, and the Lucide icons (ISC, license in
   `lucide-LICENSE.txt`) inlined in the scripts; `frame.js` for the mock's pages at
