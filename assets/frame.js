@@ -62,6 +62,23 @@
 			send('key', { key: 'c' });
 		}
 	});
+	// A board asks, through the review page, what element of the page is under a point where
+	// someone drew or commented: the selector and the text of the nearest element with words,
+	// so an agent reads "on the Family card" instead of a circle. Comments on or off alike.
+	addEventListener('message', (e) => {
+		if (e.source !== window.parent || e.origin !== app || e.data?.webshard !== 1) return;
+		if (e.data.type !== 'elementAt') return;
+		/** @type {Element | null} */
+		let el = document.elementFromPoint(Number(e.data.x), Number(e.data.y));
+		if (el && el.tagName.toLowerCase() === 'webshard-pins') el = null;
+		// Up to the nearest element that says something, never the whole page.
+		for (let i = 0; el && i < 4 && !textOf(el); i++) el = el.parentElement;
+		const page = !el || el === document.body || el === document.documentElement;
+		send('element', {
+			req: e.data.req,
+			over: page || !el ? null : { selector: cssPath(el), text: textOf(el) },
+		});
+	});
 	if (!comments) return;
 
 	// State pushed by the review page.

@@ -630,6 +630,12 @@
 				same: onShow(c),
 				done: c.resolvedAt !== null,
 			}));
+		// The board counts the open threads of the page each frame shows, in the frame's head.
+		const open = threads.filter((t) => t.same && !t.done).length;
+		if (open !== toldOpen) {
+			toldOpen = open;
+			tellBoard('open', { count: open });
+		}
 		const msg = {
 			threads,
 			active: ui.popover?.kind === 'thread' ? ui.popover.id : '',
@@ -644,6 +650,8 @@
 		pinLatest(numbers);
 		position();
 	}
+
+	let toldOpen = -1;
 
 	// Beside a proposal, the latest version shows the pins of the threads written on it, to look
 	// at: a click opens the thread, and nothing new is placed there.
@@ -2527,7 +2535,24 @@
 				if (m.key === 'Escape') escape();
 				else togglePlacing();
 				break;
+			case 'element':
+				tellBoard('element', { req: m.req, over: m.over ?? null });
+				break;
 		}
+	});
+	// The board asks what is under a point of this page, in this page's coordinates: the frame
+	// of the mock answers in its own, below the bar.
+	addEventListener('message', (e) => {
+		if (!embedded || e.source !== window.parent || e.origin !== location.origin) return;
+		const m = e.data;
+		if (!m || m.webshard !== 1 || m.type !== 'elementAt') return;
+		const r = iframe.getBoundingClientRect();
+		const x = Number(m.x) - r.left;
+		const y = Number(m.y) - r.top;
+		if (gated || x < 0 || y < 0 || x > r.width || y > r.height) {
+			return tellBoard('element', { req: m.req, over: null });
+		}
+		tell('elementAt', { req: m.req, x, y });
 	});
 	let ready = false;
 	// The frame announces itself once, on load; when it loaded before this script ran, the
