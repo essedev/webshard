@@ -1,7 +1,7 @@
 # Backlog
 
-What may come after the milestones in [ROADMAP.md](ROADMAP.md), by area and in no order. Most of
-it belongs to the direction described there and waits for the same decisions.
+What may come after the work in [ROADMAP.md](ROADMAP.md), by area and in no order. Most of
+it follows the direction in [DECISIONS.md](DECISIONS.md) and waits for the same choices.
 
 ## Documents and demos
 
