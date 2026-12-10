@@ -600,7 +600,6 @@ const stored: Board = {
 			h: 900,
 		},
 	],
-	notes: [{ id: 'n1', text: 'One screen to pay', by: 'Anna', near: 'f2' }],
 	arrows: [
 		{ from: 'f1', to: 'f2', kind: 'link' },
 		{ from: 'f1', to: 'f3', kind: 'fork' },
@@ -628,7 +627,7 @@ describe('boardInput and addFrame', () => {
 			height: 842,
 		});
 		expect(input.sections[1]).toMatchObject({ id: 's2', title: 'Desktop', note: 'wide' });
-		expect(input.notes).toEqual([{ id: 'n1', text: 'One screen to pay', by: 'Anna', near: 'f2' }]);
+		expect(input).not.toHaveProperty('notes');
 		expect(boardInput({ ...stored, order: ['f3', 'f1'] }).order).toEqual(['f3', 'f1']);
 		expect(boardInput({ ...stored, order: [] }).order).toBeUndefined();
 	});
@@ -697,6 +696,39 @@ describe('describeBoard and formatBoard', () => {
 		const text = formatBoard(
 			{ ...stored, frames: [...stored.frames, { ...stored.frames[0], id: 'f9', shard: 'Z' }] },
 			{ A: { label: '~/work/shop', url: 'https://h/A/', state: 'removed' } },
+			[
+				{
+					id: 'n1',
+					kind: 'note',
+					on: 'f2',
+					data: { text: 'One screen to pay' },
+					author: { name: 'Anna' },
+					teamOnly: false,
+				},
+				{
+					id: 'k1',
+					kind: 'ink',
+					on: 'f2',
+					data: { over: { text: 'Famiglia' } },
+					author: { name: 'Giulia' },
+					teamOnly: false,
+				},
+			],
+			[
+				{
+					id: 'c1',
+					number: 1,
+					parentId: null,
+					deleted: false,
+					version: 0,
+					page: '',
+					anchor: { board: { x: 0, y: 0, on: 'k1' } } as never,
+					body: 'Too expensive?',
+					author: { name: 'Giulia', verified: false, role: null },
+					resolvedAt: null,
+					createdAt: '2026-12-09T10:00:00.000Z',
+				},
+			],
 		);
 		expect(text).toContain('Shards:\n- shop: https://h/A/ (removed)\n- Z (gone)\n');
 		expect(text).toContain('## Phone [s1]');
@@ -707,7 +739,9 @@ describe('describeBoard and formatBoard', () => {
 		expect(
 			formatBoard({ ...stored, sections: [{ id: 's1', title: '', note: null }] }, {}),
 		).toContain('## (untitled section) [s1]');
-		expect(text).toContain('- n1 near f2 by Anna: One screen to pay');
+		expect(text).toContain('- n1 by Anna on f2: One screen to pay');
+		expect(text).toContain('- k1, a stroke by Giulia on f2 over "Famiglia"');
+		expect(text).toContain('- #1 by Giulia on the drawing k1: Too expensive?');
 		expect(formatBoard(stored, {})).toContain('Order: f1 > f2 > f3 (plays as a sequence)');
 		expect(formatBoard({ ...stored, order: [] }, {})).toContain('Order: none (not a sequence)');
 		expect(text).toContain('- f1 > f2, a link\n- f1 > f3, a proposal of it');

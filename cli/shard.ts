@@ -23,6 +23,7 @@ import {
 	type Activity,
 	type Board,
 	type BoardInput,
+	type BoardMark,
 	type BoardShard,
 	type Comment,
 	type FrameInput,
@@ -32,6 +33,7 @@ import {
 	type VersionInfo,
 	addFrame,
 	boardInput,
+	boardThreads,
 	count,
 	describeBoard,
 	folderName,
@@ -112,9 +114,9 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
   shard restore <id|path>          Serves a removed shard again
   shard comments <id|path> [--all] [--proposal n]
       Open comments as Markdown, for you or an agent (--all: resolved too; --proposal: only the
-      threads written on that proposal)
+      threads written on that proposal). A board's link or id gives the board's threads
   shard comments <id|path> on|off  Turns the comments overlay on or off
-  shard reply <id|path> <n> -m "..."  Answers thread n, as you: why a comment was left out
+  shard reply <id|path> <n> -m "..."  Answers thread n of a shard or a board, as you
   shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
   shard reviewers <id|path>        Who has a personal link, revoked ones included
   shard revoke <id|path> <name>    Stops the personal link of that name from writing
@@ -150,7 +152,10 @@ a flow, one page at two widths. They show the shards live; a pinned version stay
             [--section "title"] [--title "..."]
       One more frame, at the end of that section (a new one when no section has that title) or
       of the last one; without --at, as wide as the frame before it.
-  shard board show <board>         Sections and frames with their ids, notes, order and arrows
+  shard board show <board>         Sections and frames with their ids, order and arrows, then the
+                                   notes, drawings and threads people left on it
+  shard board note <board> "<text>" [--near <frame>]
+      A note on the board, under that frame or under everything
   shard board ls [--all]           Live boards (--all: also removed and expired)
   shard board title <board> "<title>"  Renames it
   shard board rm <board> [--purge [--yes]]  Stops serving it (--purge: deletes it for good)
@@ -1245,7 +1250,22 @@ async function comments(
 	if (arg !== undefined) {
 		throw new Error('usage: shard comments <id|path> [on|off] [--all] [--proposal n]');
 	}
-	const mock = await getMock(id);
+	const mock = await getMock(id).catch(async (e: unknown) => {
+		if (!(e instanceof ApiError) || e.status !== 404) throw e;
+		// A board's threads, under the same command: its id has a shard's shape.
+		const b = await boardApi<Board>('GET', `/boards/${id}`).catch(() => null);
+		if (!b) throw e;
+		const [{ marks }, { comments }] = await Promise.all([
+			boardApi<{ marks: BoardMark[] }>('GET', `/boards/${id}/marks`),
+			boardApi<{ comments: Comment[] }>('GET', `/boards/${id}/comments`),
+		]);
+		const lines = boardThreads(b, marks, comments, all);
+		console.log(
+			[`# ${b.title}`, b.url, '', ...(lines.length > 0 ? lines : ['no open threads'])].join('\n'),
+		);
+		return null;
+	});
+	if (!mock) return;
 	if (only !== undefined) proposalOf(mock, only);
 	const { comments: list } = (await (await api('GET', `/mocks/${id}/comments`)).json()) as {
 		comments: Comment[];
@@ -1539,13 +1559,19 @@ async function boardPush(file: string, values: Record<string, unknown>) {
 	});
 	const refs = new Map<string, { id: string; proposal: number | null }>();
 	for (const name of names) refs.set(name, await shardRef(name, dirname(key)));
-	const { rev: _ignored, ...layout } = resolveFrames(raw, (s) => refs.get(s)!);
+	const { rev: _ignored, notes, ...layout } = resolveFrames(raw, (s) => refs.get(s)!);
 	const ttl = values.ttl === undefined ? undefined : parseDuration(values.ttl as string);
 
 	const boards = await readBoards();
 	const known = values.new ? undefined : boards[key];
 	let board: Board | undefined;
 	if (known) {
+		// Notes are annotations of the board once it exists: a file brings them only to a new one.
+		if (notes && notes.length > 0) {
+			console.warn(
+				'the notes of the file were left out: an existing board takes notes with "shard board note"',
+			);
+		}
 		try {
 			board = await boardApi<Board>(
 				'PUT',
@@ -1573,6 +1599,7 @@ async function boardPush(file: string, values: Record<string, unknown>) {
 	}
 	board ??= await boardApi<Board>('POST', '/boards', {
 		...layout,
+		...(notes ? { notes } : {}),
 		...(ttl !== undefined ? { ttl } : {}),
 	});
 	boards[key] = { id: board.id, rev: board.rev };
@@ -1678,9 +1705,13 @@ async function boardShow(target: string) {
 			if (!(e instanceof ApiError) || e.status !== 404) throw e;
 		}
 	}
+	const [{ marks }, { comments }] = await Promise.all([
+		boardApi<{ marks: BoardMark[] }>('GET', `/boards/${id}/marks`),
+		boardApi<{ comments: Comment[] }>('GET', `/boards/${id}/comments`),
+	]);
 	// Only reading. A board file goes over the board from the revision it was pushed or pulled
 	// at: showing the board must not make a stale file look current.
-	console.log(formatBoard(b, shards));
+	console.log(formatBoard(b, shards, marks, comments));
 }
 
 // `board pull`: the layout as a composer writes it, into a file that `board push` takes back,
@@ -1697,8 +1728,8 @@ async function boardPull(target: string, file: string | undefined) {
 			throw new Error(`${out} exists and is not a file of this board: pass another name`);
 		}
 	}
-	// The ids of the server's layout stay, so notes and the order keep pointing at their frames;
-	// the revision lives in the CLI's records, not in the file.
+	// The ids of the server's layout stay, so the order keeps pointing at its frames; the revision
+	// lives in the CLI's records, not in the file. Notes stay on the board, apart from the layout.
 	const { rev: _rev, ...layout } = boardInput(b);
 	await writeFile(out, JSON.stringify(layout, null, '\t') + '\n');
 	boards[await realpath(out)] = { id, rev: b.rev };
@@ -1752,6 +1783,22 @@ async function board(sub: string | undefined, args: string[], values: Record<str
 		case 'show':
 			need(1);
 			return boardShow(args[0]);
+		case 'note': {
+			need(2);
+			const id = await resolveBoard(args[0]);
+			const near = values.near as string | undefined;
+			const b = await getBoard(id);
+			const f = near === undefined ? undefined : b.frames.find((x) => x.id === near);
+			if (near !== undefined && !f)
+				throw new Error(`the board has no frame ${near}: shard board show lists them`);
+			const bottom = Math.max(0, ...b.frames.map((x) => x.y + x.h));
+			const mark = await boardApi<BoardMark>('POST', `/boards/${id}/marks`, {
+				kind: 'note',
+				data: { text: args[1] },
+				...(f ? { on: f.id, x: 0, y: f.h + 32 } : { x: 80, y: bottom + 120 }),
+			});
+			return console.log(`note ${mark.id}${f ? ` under ${f.id}` : ''} on ${b.url}`);
+		}
 		case 'pull':
 			if (args.length < 1 || args.length > 2)
 				throw new Error('usage: shard board pull <board> [file.json]');
@@ -1828,6 +1875,7 @@ async function main() {
 			proposals: { type: 'boolean' },
 			pages: { type: 'boolean' },
 			section: { type: 'string' },
+			near: { type: 'string' },
 			order: { type: 'boolean' },
 			page: { type: 'string' },
 			version: { type: 'string' },
@@ -1954,10 +2002,14 @@ async function main() {
 			need(2);
 			if (!values.message) throw new Error('usage: shard reply <id|path> <n> -m "..."');
 			const id = await resolveId(args[0]);
-			await api('POST', `/mocks/${id}/comments/${args[1]}/replies`, {
-				body: values.message,
-				name: ownerName(),
-			});
+			const body = { body: values.message, name: ownerName() };
+			await api('POST', `/mocks/${id}/comments/${args[1]}/replies`, body).catch(
+				async (e: unknown) => {
+					// A board's thread: the same number, on the board.
+					if (!(e instanceof ApiError) || e.status !== 404) throw e;
+					await boardApi('POST', `/boards/${id}/comments/${args[1]}/replies`, body);
+				},
+			);
 			return console.log(`replied to #${args[1]}`);
 		}
 		case 'team':

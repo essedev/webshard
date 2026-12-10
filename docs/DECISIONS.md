@@ -76,12 +76,18 @@ once; the CLI merges on the author's machine and the author pushes again.
 Active, 2026-12-09. webshard has no author of a shard: members do everything on every shard, and
 adding an author only for this would be a permission to manage. The activity log says who accepted.
 
-## 11. Boards are composed, not drawn
+## 11. A board's layout is the team's, its marks are everyone's
 
-Active, 2026-12-09. A whiteboard people edit by dragging was weighed: it needs comments on the board
-itself, concurrent edits of one layout and a toolbar, for a team whose pages an agent already
-writes. A person or an agent declares the board, the server places it, the browser is for looking
-and commenting. Dragging stays in the backlog ([features/BOARDS.md](features/BOARDS.md)).
+Active, 2026-12-10, rewriting the 2026-12-09 entry ("boards are composed, not drawn"). A board is
+both a page an agent composes and a place to work: the layout (sections, frames, order) is changed
+by the team from the browser, the CLI, the MCP server or the API, through operations applied on the
+latest revision, so two people moving two frames never refuse each other; whole-layout replacement
+with a `rev` check was dropped as the way to edit. Notes, strokes and arrows are marks in D1, each
+owned by its author like a comment, and anyone who may comment may make one: a guest circles a page
+but cannot move it. A board's threads are comments with the board's id, not a second thread system
+([#12](#12-a-boards-frame-is-the-shards-review-page-embedded)). The plane is written by hand, not
+on a whiteboard library: frames are live review pages with their own lifecycle, and the scope is
+five tools without shapes ([features/BOARDS.md](features/BOARDS.md)).
 
 ## 12. A board's frame is the shard's review page, embedded
 

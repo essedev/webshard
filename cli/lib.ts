@@ -524,7 +524,6 @@ export interface Board {
 	title: string;
 	sections: { id: string; title: string; note: string | null }[];
 	frames: BoardFrame[];
-	notes: { id: string; text: string; by: string | null; near: string | null }[];
 	arrows: { from: string; to: string; kind: 'link' | 'fork' }[];
 	order: string[];
 	rev: number;
@@ -532,6 +531,21 @@ export interface Board {
 	updatedAt: string;
 	expiresAt: string | null;
 	deletedAt: string | null;
+}
+
+/** A note or a drawing on a board, as `/_api/boards/<id>/marks` returns it. */
+export interface BoardMark {
+	id: string;
+	kind: 'note' | 'ink' | 'arrow';
+	on: string | null;
+	data: {
+		text?: string;
+		from?: { on: string | null };
+		to?: { on: string | null };
+		over?: { selector?: string; text?: string };
+	};
+	author: { name: string };
+	teamOnly: boolean;
 }
 
 /** A frame as a composer sends it: the shard and what of it to show; the server places it. */
@@ -663,12 +677,6 @@ export function boardInput(b: Board): BoardInput {
 	return {
 		title: b.title,
 		sections,
-		notes: b.notes.map((n) => ({
-			id: n.id,
-			text: n.text,
-			...(n.by ? { by: n.by } : {}),
-			...(n.near ? { near: n.near } : {}),
-		})),
 		...(bySections ? { order: 'sections' as const } : b.order.length > 0 ? { order: b.order } : {}),
 		rev: b.rev,
 	};
@@ -773,9 +781,15 @@ export interface BoardShard {
 /**
  * A board as an agent or a person reads it before changing it: the shards it shows, each once
  * with its link, then each section with its frames (id, shard, page, what of it, size, title),
- * the notes, the reading order and the arrows. A shard missing from `shards` is gone for good.
+ * the reading order and the arrows; then what people left on it: notes and drawings with the
+ * frame they are on, and the board's threads. A shard missing from `shards` is gone for good.
  */
-export function formatBoard(b: Board, shards: Record<string, BoardShard>): string {
+export function formatBoard(
+	b: Board,
+	shards: Record<string, BoardShard>,
+	marks: BoardMark[] = [],
+	threads: Comment[] = [],
+): string {
 	const out = [describeBoard(b), '', 'Shards:'];
 	const name = (id: string) =>
 		shards[id] ? (shards[id].label ? shardName(shards[id].label) : id) : `${id} (gone)`;
@@ -802,14 +816,38 @@ export function formatBoard(b: Board, shards: Record<string, BoardShard>): strin
 			);
 		}
 	}
-	if (b.notes.length > 0) {
+	const loose = b.frames.filter((f) => f.section === null);
+	if (loose.length > 0) {
+		out.push('', '## Outside any section');
+		for (const f of loose)
+			out.push(`- ${f.id}: ${name(f.shard)}, ${f.page ?? 'entry page'}, ${f.w}x${f.h}`);
+	}
+	const where = (on: string | null | undefined) => {
+		if (!on) return '';
+		if (b.frames.some((f) => f.id === on)) return ` on ${on}`;
+		const m = marks.find((x) => x.id === on);
+		return m ? ` on the ${m.kind === 'note' ? 'note' : 'drawing'} ${on}` : '';
+	};
+	const over = (m: BoardMark) =>
+		m.data.over?.text ? ` over "${m.data.over.text.slice(0, 60)}"` : '';
+	const notes = marks.filter((m) => m.kind === 'note');
+	if (notes.length > 0) {
 		out.push('', 'Notes:');
-		for (const n of b.notes) {
+		for (const n of notes) out.push(`- ${n.id} by ${n.author.name}${where(n.on)}: ${n.data.text}`);
+	}
+	const drawings = marks.filter((m) => m.kind !== 'note');
+	if (drawings.length > 0) {
+		out.push('', 'Drawings:');
+		for (const d of drawings) {
 			out.push(
-				`- ${n.id}${n.near ? ` near ${n.near}` : ''}${n.by ? ` by ${n.by}` : ''}: ${n.text}`,
+				d.kind === 'arrow'
+					? `- ${d.id}, an arrow by ${d.author.name}, from${where(d.data.from?.on) || ' the plane'} to${where(d.data.to?.on) || ' the plane'}${over(d)}`
+					: `- ${d.id}, a stroke by ${d.author.name}${where(d.on)}${over(d)}`,
 			);
 		}
 	}
+	const thread = boardThreads(b, marks, threads, true);
+	if (thread.length > 0) out.push('', 'Threads:', ...thread);
 	out.push(
 		'',
 		b.order.length > 0
@@ -823,6 +861,36 @@ export function formatBoard(b: Board, shards: Record<string, BoardShard>): strin
 		}
 	}
 	return out.join('\n');
+}
+
+/**
+ * The comment threads of a board, one line each with what it is attached to (a frame, a note, a
+ * drawing) and its replies under it; resolved ones only with `all`.
+ */
+export function boardThreads(
+	b: Pick<Board, 'frames'>,
+	marks: BoardMark[],
+	threads: Comment[],
+	all: boolean,
+): string[] {
+	const out: string[] = [];
+	const where = (on: string | null | undefined) => {
+		if (!on) return '';
+		if (b.frames.some((f) => f.id === on)) return ` on ${on}`;
+		const m = marks.find((x) => x.id === on);
+		return m ? ` on the ${m.kind === 'note' ? 'note' : 'drawing'} ${on}` : ' on something deleted';
+	};
+	for (const c of threads) {
+		if (c.parentId !== null || c.deleted || (c.resolvedAt && !all)) continue;
+		const point = (c.anchor as { board?: { on?: string | null } } | null)?.board;
+		out.push(
+			`- #${c.number} by ${c.author.name}${where(point?.on)}${c.resolvedAt ? ' (resolved)' : ''}: ${c.body}`,
+		);
+		for (const r of threads.filter((x) => x.parentId === c.id && !x.deleted)) {
+			out.push(`  - ${r.author.name}: ${r.body}`);
+		}
+	}
+	return out;
 }
 
 const isPage = (path: string) => /\.html?$/i.test(path);

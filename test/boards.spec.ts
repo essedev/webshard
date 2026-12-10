@@ -14,7 +14,6 @@ type Board = {
 	title: string;
 	frames: Frame[];
 	sections: { id: string; x: number; y: number; w: number; h: number }[];
-	notes: { id: string; near: string | null; x: number; y: number }[];
 	arrows: { from: string; to: string; kind: string }[];
 	order: string[];
 	deletedAt: string | null;
@@ -112,9 +111,21 @@ describe('boards', () => {
 			{ from: 'home', to: 'plans', kind: 'link' },
 			{ from: 'plans', to: 'pay', kind: 'link' },
 		]);
-		// Under the frame it is about, and its section grows to hold it.
-		expect(b.notes[0]).toMatchObject({ near: 'pay', x: pay.x, y: pay.y + pay.h + 32 });
-		expect(b.sections[0].y + b.sections[0].h).toBeGreaterThan(b.notes[0].y + 64);
+		// A note becomes a mark of the composer, attached under the frame it is about, and its
+		// section grows to hold it.
+		const { marks } = (await (await SELF.fetch(`${BASE}/_c/${b.id}/board`)).json()) as {
+			marks: { kind: string; on: string; x: number; y: number; data: { text: string } }[];
+		};
+		expect(marks).toEqual([
+			expect.objectContaining({
+				kind: 'note',
+				on: 'pay',
+				x: 0,
+				y: pay.h + 32,
+				data: expect.objectContaining({ text: 'Una schermata sola per pagare' }),
+			}),
+		]);
+		expect(b.sections[0].y + b.sections[0].h).toBeGreaterThan(pay.y + pay.h + 32 + 64);
 		expect(b.sections[1].y).toBeGreaterThan(b.sections[0].y + b.sections[0].h);
 		expect(b.order).toEqual(['home', 'plans', 'pay', 'f4']);
 	});
@@ -264,16 +275,15 @@ describe('boards', () => {
 		const stored = Object.fromEntries(b.frames.map((f) => [f.id, f]));
 		const guest = (await (await SELF.fetch(`${BASE}/_c/${b.id}/board`)).json()) as {
 			frames: (PublicFrame & { x: number })[];
-			notes: { text: string; x: number }[];
+			marks: { data: { text: string }; on: string }[];
 			order: string[];
 		};
 		expect(guest.frames.map((f) => [f.id, f.x])).toEqual([
 			['a', stored.a.x],
 			['c', stored.c.x - stored.p.w - 120],
 		]);
-		expect(guest.notes.map((n) => [n.text, n.x])).toEqual([
-			['about c', stored.c.x - stored.p.w - 120],
-		]);
+		// Notes hang on their frame, so they move with it.
+		expect(guest.marks.map((n) => [n.data.text, n.on])).toEqual([['about c', 'c']]);
 		expect(guest.order).toEqual(['a', 'c']);
 		const view = guest as unknown as { sections: { w: number }[] };
 		expect(view.sections[0].w).toBe(b.sections[0].w - stored.p.w - 120);

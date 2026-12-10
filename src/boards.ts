@@ -1,12 +1,17 @@
 // Boards: several pages of shards laid out on one plane, to look at side by side (the screens of a
 // flow, the variants of a proposal, one page at two widths). A board is composed by a person or an
-// agent through the API, the CLI or the MCP server, and looked at in the browser at `/<id>/`, where
-// each frame is the shard's own review page, embedded: comments, pins and proposals work inside it
-// as they do on the shard's link. People do not drag things on it: the layout comes from what the
-// composer declares, placed by the server (docs/features/BOARDS.md).
+// agent through the API, the CLI or the MCP server, and changed afterwards by operations (move a
+// frame, add a page, rename a section) from the same clients and from the browser at `/<id>/`,
+// where each frame is the shard's own review page, embedded (docs/features/BOARDS.md).
 //
-// A board lives in R2 at `_boards/<id>.json`, written through mutateJson like a manifest. Its id
-// has the shape of a shard's, and its link is the only secret, as for a shard.
+// This module holds the layout, which belongs to the team: sections, frames, reading order. What
+// people draw and write on the plane (notes, strokes, arrows) is in marks.ts, and comments on the
+// board are comments with the board's id.
+//
+// A board lives in R2 at `_boards/<id>.json`, written through mutateJson like a manifest. Every
+// change is a revision: the board keeps an index of the recent ones and each one's layout sits at
+// `_board-revs/<id>/<rev>.json`, outside `_boards/` so that listing boards never reads them. Its
+// id has the shape of a shard's, and its link is the only secret, as for a shard.
 
 import { BadRequest, Conflict } from './http';
 import {
@@ -27,7 +32,14 @@ import {
 } from './mocks';
 
 /** How much one board may hold. */
-export const LIMITS = { frames: 24, sections: 12, notes: 40, title: 200, note: 1000 } as const;
+export const LIMITS = {
+	frames: 24,
+	sections: 12,
+	notes: 40,
+	title: 200,
+	note: 4000,
+	revisions: 200,
+} as const;
 
 /** One page of a shard on the board, at the width it renders at. */
 export interface BoardFrame {
@@ -60,15 +72,28 @@ export interface BoardSection {
 	h: number;
 }
 
-/** A note on the board, next to the frame it is about or at the end of its section. */
-export interface BoardNote {
-	id: string;
+/**
+ * A note a composer sent with the layout, placed by the server next to the frame it is about or
+ * under the last section: it becomes a mark (marks.ts) when the board is stored.
+ */
+export interface PlacedNote {
 	text: string;
 	by: string | null;
 	near: string | null;
 	x: number;
 	y: number;
 	w: number;
+}
+
+/** One revision of the layout, as the board's index lists it. */
+export interface BoardRevision {
+	rev: number;
+	by: string;
+	at: string;
+	// When a run of changes by the same person, folded into this revision, began.
+	since: string;
+	// What changed, as short descriptions ("move_frame f2"), for the history panel.
+	ops: string[];
 }
 
 /** An arrow between two frames: a link from one page to the other, or a proposal of a version. */
@@ -83,12 +108,19 @@ export interface Board {
 	title: string;
 	sections: BoardSection[];
 	frames: BoardFrame[];
-	notes: BoardNote[];
 	arrows: BoardArrow[];
 	// Frame ids in reading order: the board can be played as a sequence. Empty: no order.
 	order: string[];
 	// Bumped by every change of layout: a writer names the one it started from.
 	rev: number;
+	// The recent revisions, oldest first, at most LIMITS.revisions.
+	history?: BoardRevision[];
+	// Who removed a frame or a section lately, so an operation on it can say so.
+	removed?: { id: string; by: string; at: string }[];
+	// The answers to the latest operation requests, so a request sent again is not applied twice.
+	requests?: { id: string; by: string; rev: number; results: OpResult[] }[];
+	// Notes from before notes were marks: moved to marks the first time the board is read.
+	notes?: (PlacedNote & { id: string })[];
 	by: string;
 	createdAt: string;
 	updatedAt: string;
@@ -102,13 +134,17 @@ const GAP = 120;
 const PAD = 80;
 const HEAD = 110;
 const SECTION_GAP = 220;
-const NOTE_W = 280;
+export const NOTE_W = 440;
 const NOTE_GAP = 32;
 
-// A note's height on the board, from its length: wide enough to keep notes from overlapping.
-function noteHeight(text: string, w: number): number {
-	const perLine = Math.max(16, Math.floor((w - 36) / 10));
-	return 64 + Math.ceil(text.length / perLine) * 26;
+// A note's height on the board, from its length, as board.css sets it (26 px text on 36 px lines,
+// 24 px of padding, a 40 px footer): enough to keep the notes under a frame from overlapping.
+export function noteHeight(text: string, w: number): number {
+	const perLine = Math.max(8, Math.floor((w - 48) / 13));
+	const lines = text
+		.split('\n')
+		.reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0);
+	return 48 + 40 + lines * 36;
 }
 
 export async function getBoard(bucket: R2Bucket, id: string): Promise<Board | null> {
@@ -159,9 +195,20 @@ export async function mutateBoard<T>(
 	return done ? { board: done.doc, result: done.result } : null;
 }
 
-/** Deletes a board for good. */
-export function purgeBoard(bucket: R2Bucket, id: string): Promise<void> {
-	return bucket.delete(boardKey(id));
+/** Deletes a board for good, with the layouts of its revisions. */
+export async function purgeBoard(bucket: R2Bucket, id: string): Promise<void> {
+	let cursor: string | undefined;
+	do {
+		const page = await bucket.list({ prefix: `_board-revs/${id}/`, cursor });
+		if (page.objects.length > 0) await bucket.delete(page.objects.map((o) => o.key));
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor);
+	await bucket.delete(boardKey(id));
+}
+
+/** The frames of a board a reader outside the team does not get: those holding a proposal. */
+export function hiddenFrames(b: Pick<Board, 'frames'>, team: boolean): Set<string> {
+	return new Set(team ? [] : b.frames.filter((f) => f.proposal !== null).map((f) => f.id));
 }
 
 // What a composer sends: sections of frames in reading order, notes, and whether the board is a
@@ -187,7 +234,7 @@ export async function layout(
 	bucket: R2Bucket,
 	input: Record<string, unknown>,
 	by: string,
-): Promise<Pick<Board, 'title' | 'sections' | 'frames' | 'notes' | 'arrows' | 'order'>> {
+): Promise<Layout & { notes: PlacedNote[] }> {
 	known(input, ['title', 'sections', 'notes', 'order', 'rev', 'ttl'], 'board');
 	const title = text(input.title, 'title', LIMITS.title) ?? 'Board';
 	const rawSections = list(input.sections, 'sections');
@@ -266,23 +313,23 @@ export async function layout(
 
 	// Notes sit under the frame they are about, stacked, and their section grows to hold them; the
 	// sections below move down by as much. Notes about no frame go under the last section.
-	const notes: BoardNote[] = [];
+	const notes: PlacedNote[] = [];
 	const rawNotes = list(input.notes, 'notes');
 	if (rawNotes.length > LIMITS.notes) {
 		throw new BadRequest(`a board holds at most ${LIMITS.notes} notes`);
 	}
 	const under = new Map<string, number>();
-	const free: BoardNote[] = [];
-	for (const [ni, raw] of rawNotes.entries()) {
+	const free: PlacedNote[] = [];
+	for (const raw of rawNotes) {
 		const n = object(raw, 'note');
+		// An id from a file pulled before notes were marks is let through and dropped.
 		known(n, ['id', 'text', 'near', 'by'], 'note');
 		const body = text(n.text, 'note text', LIMITS.note);
 		if (!body) throw new BadRequest('a note needs a text');
 		const near = n.near === undefined || n.near === null ? null : String(n.near);
 		const anchor = near === null ? null : frames.find((f) => f.id === near);
 		if (near !== null && !anchor) throw new BadRequest(`note near an unknown frame: ${near}`);
-		const note: BoardNote = {
-			id: claim(n.id, `n${ni + 1}`, 'a note'),
+		const note: PlacedNote = {
 			text: body,
 			by: text(n.by, 'note author', 60) ?? by,
 			near,
@@ -294,7 +341,6 @@ export async function layout(
 			const below = under.get(anchor.id) ?? 0;
 			note.x = anchor.x;
 			note.y = anchor.y + anchor.h + NOTE_GAP + below;
-			note.w = Math.min(Math.max(anchor.w, NOTE_W), 480);
 			under.set(anchor.id, below + noteHeight(body, note.w) + NOTE_GAP);
 		} else free.push(note);
 		notes.push(note);
@@ -322,7 +368,7 @@ export async function layout(
 	const floor = last.y + last.h + SECTION_GAP;
 	for (const [i, note] of free.entries()) {
 		note.x = PAD + (i % 4) * (NOTE_W + 60);
-		note.y = floor + Math.floor(i / 4) * 280;
+		note.y = floor + Math.floor(i / 4) * 360;
 	}
 
 	const order = parseOrder(input.order, frames, sections);
@@ -526,58 +572,575 @@ function optionalNumber(value: unknown, what: string): number | null {
 	return value;
 }
 
-/** A new board from a composer's input. */
+/** What a board's layout is made of, without its bookkeeping. */
+export type Layout = Pick<Board, 'title' | 'sections' | 'frames' | 'arrows' | 'order'>;
+
+/** One stored revision of the layout. */
+export interface RevisionSnapshot extends Layout {
+	rev: number;
+	by: string;
+	at: string;
+}
+
+const revKey = (id: string, rev: number) => `_board-revs/${id}/${rev}.json`;
+
+// Changes by the same person this close together are one revision: dragging a frame around for a
+// minute is one step of the history, not forty.
+const FOLD_MS = 10_000;
+const REQUESTS_KEPT = 30;
+const REMOVED_KEPT = 100;
+const EMPTY_SECTION = { w: 1200, h: 600 };
+
+/** A new board from a composer's input, with the notes it came with, placed. */
 export async function newBoard(
 	bucket: R2Bucket,
 	input: Record<string, unknown>,
 	by: string,
 	expiresAt: string | null,
-): Promise<Board> {
+): Promise<{ board: Board; notes: PlacedNote[] }> {
 	const now = new Date().toISOString();
+	const { notes, ...placed } = await layout(bucket, input, by);
 	return {
-		id: newId(),
-		...(await layout(bucket, input, by)),
-		rev: 1,
-		by,
-		createdAt: now,
-		updatedAt: now,
-		expiresAt,
-		deletedAt: null,
+		board: {
+			id: newId(),
+			...placed,
+			rev: 1,
+			history: [{ rev: 1, by, at: now, since: now, ops: ['create'] }],
+			by,
+			createdAt: now,
+			updatedAt: now,
+			expiresAt,
+			deletedAt: null,
+		},
+		notes,
 	};
 }
 
-/** Replaces a board's layout, only over the revision the writer started from when it names one. */
-export async function replaceBoard(
+/** The outcome of one operation: applied, or refused on its own with the reason. */
+export type OpResult =
+	{ ok: true } | { ok: false; error: string; code: 'gone' | 'limit' | 'invalid'; by?: string };
+
+/** What a batch of operations did. */
+export interface OpsOutcome {
+	board: Board;
+	rev: number;
+	results: OpResult[];
+	// The frames this batch took off the board, as they were: what was attached to them stays
+	// where it was on the plane (marks.ts detaches it).
+	removedFrames: BoardFrame[];
+	// Whether the batch started a step of the history, rather than folding into the last one or
+	// changing nothing: what the activity log records.
+	newStep: boolean;
+}
+
+// A refusal of one operation, caught per operation; anything else fails the whole batch.
+class OpError extends Error {
+	constructor(
+		message: string,
+		readonly code: 'gone' | 'limit' | 'invalid',
+		readonly by?: string,
+	) {
+		super(message);
+	}
+}
+
+const OPS = [
+	'move_frame',
+	'resize_frame',
+	'add_frame',
+	'set_frame',
+	'remove_frame',
+	'add_section',
+	'move_section',
+	'rename_section',
+	'remove_section',
+	'set_order',
+	'set_title',
+	'replace_layout',
+	'restore',
+] as const;
+type OpName = (typeof OPS)[number];
+
+/**
+ * Applies operations on the layout in order, over whatever revision is the latest: an operation on
+ * a frame or section that is gone fails alone, saying who removed it, and the others apply. One
+ * new revision for the batch, folded into the previous one when the same person made it moments
+ * ago. `expectedRev` refuses the whole batch when the board moved past it; `requestId` makes the
+ * batch safe to send again. Null when the board does not exist.
+ */
+export async function applyOps(
 	bucket: R2Bucket,
 	id: string,
-	input: Record<string, unknown>,
+	rawOps: unknown,
 	by: string,
-): Promise<Board | null> {
-	const placed = await layout(bucket, input, by);
-	const expected = optionalNumber(input.rev, 'rev');
-	const done = await mutateBoard(bucket, id, (b) => {
-		if (b.deletedAt) throw new BadRequest('the board was removed');
-		if (expected !== null && expected !== b.rev) {
-			throw new Conflict(`the board changed since revision ${expected}: read it again`, {
-				rev: b.rev,
+	opts: { expectedRev?: number | null; requestId?: string | null } = {},
+): Promise<OpsOutcome | null> {
+	const ops = list(rawOps, 'ops').map((raw) => {
+		const op = object(raw, 'operation');
+		if (!OPS.includes(op.op as OpName)) throw new BadRequest(`unknown operation: ${String(op.op)}`);
+		return op as Record<string, unknown> & { op: OpName };
+	});
+	if (ops.length === 0) throw new BadRequest('no operations');
+	if (ops.length > 200) throw new BadRequest('at most 200 operations at once');
+	const requestId = opts.requestId ?? null;
+	if (requestId !== null && !/^[0-9A-Za-z_-]{8,64}$/.test(requestId)) {
+		throw new BadRequest('invalid requestId');
+	}
+	// The layouts a restore brings back, read once outside the write that may be retried.
+	const snapshots = new Map<number, RevisionSnapshot>();
+	for (const op of ops.filter((o) => o.op === 'restore')) {
+		const rev = optionalNumber(op.rev, 'rev');
+		if (rev === null) throw new BadRequest('restore needs the rev to bring back');
+		const snap = await getRevision(bucket, id, rev);
+		if (!snap) throw new BadRequest(`revision ${rev} is not kept`);
+		snapshots.set(rev, snap);
+	}
+	const manifests = new Map<string, Manifest>();
+	let superseded: number | null = null;
+	let dropped: number[] = [];
+	const done = await mutateBoard(bucket, id, async (current) => {
+		if (current.deletedAt) throw new Conflict('the board was removed');
+		const seen = requestId ? current.requests?.find((r) => r.id === requestId) : undefined;
+		if (seen) {
+			if (seen.by !== by) throw new BadRequest('requestId already used');
+			return {
+				next: current,
+				result: { rev: seen.rev, results: seen.results, removedFrames: [], same: true },
+			};
+		}
+		if (opts.expectedRev != null && opts.expectedRev !== current.rev) {
+			throw new Conflict(`the board changed since revision ${opts.expectedRev}: read it again`, {
+				rev: current.rev,
 			});
 		}
-		const next: Board = { ...b, ...placed, rev: b.rev + 1, updatedAt: new Date().toISOString() };
-		return { next, result: next };
+		const b: Board = structuredClone(current);
+		const now = new Date().toISOString();
+		const removed = [...(b.removed ?? [])];
+		const results: OpResult[] = [];
+		let relink = false;
+		const touched = new Set<string>();
+		for (const op of ops) {
+			try {
+				relink =
+					(await applyOne(bucket, manifests, b, op, by, now, removed, touched, snapshots)) ||
+					relink;
+				results.push({ ok: true });
+			} catch (e) {
+				if (!(e instanceof OpError)) throw e;
+				results.push({ ok: false, error: e.message, code: e.code, ...(e.by ? { by: e.by } : {}) });
+			}
+		}
+		const applied = results.some((r) => r.ok);
+		if (!applied) {
+			return {
+				next: current,
+				result: { rev: current.rev, results, removedFrames: [], same: true },
+			};
+		}
+		for (const sid of touched) fitSection(b, sid);
+		if (relink) {
+			// Arrows come from the pages of live shards; a frame whose shard is gone draws none.
+			for (const f of b.frames) {
+				if (manifests.has(f.shard)) continue;
+				const m = await getManifest(bucket, f.shard);
+				if (m && isLive(m)) manifests.set(f.shard, m);
+			}
+			const linkable = b.frames.filter((f) => {
+				const m = manifests.get(f.shard);
+				if (!m) return false;
+				if (f.proposal !== null) return findProposal(m, f.proposal) !== null;
+				return f.version === null || findVersion(m, f.version) !== null;
+			});
+			b.arrows = [...(await linkArrows(bucket, manifests, linkable)), ...forkArrows(b.frames)];
+		}
+		b.rev = current.rev + 1;
+		b.updatedAt = now;
+		b.removed = removed.slice(-REMOVED_KEPT);
+		// The history: this batch, folded into the last revision when it is the same person's and
+		// recent, except across a restore or a whole new layout, which stay steps of their own.
+		const history = [...(b.history ?? [])];
+		const summary = ops.filter((_, i) => results[i].ok).map(describe);
+		const last = history[history.length - 1];
+		const whole = ops.some((o) => o.op === 'restore' || o.op === 'replace_layout');
+		superseded = null;
+		if (
+			last &&
+			!whole &&
+			last.by === by &&
+			last.rev === current.rev &&
+			!last.ops.some(
+				(o) => o.startsWith('restore') || o.startsWith('replace_layout') || o === 'create',
+			) &&
+			Date.parse(now) - Date.parse(last.at) < FOLD_MS
+		) {
+			history.pop();
+			superseded = last.rev;
+			history.push({
+				rev: b.rev,
+				by,
+				at: now,
+				since: last.since,
+				ops: [...new Set([...last.ops, ...summary])].slice(0, 20),
+			});
+		} else history.push({ rev: b.rev, by, at: now, since: now, ops: summary.slice(0, 20) });
+		dropped = history.slice(0, Math.max(0, history.length - LIMITS.revisions)).map((h) => h.rev);
+		b.history = history.slice(-LIMITS.revisions);
+		if (requestId) {
+			b.requests = [...(b.requests ?? []), { id: requestId, by, rev: b.rev, results }].slice(
+				-REQUESTS_KEPT,
+			);
+		}
+		const left = new Set(b.frames.map((f) => f.id));
+		const removedFrames = current.frames.filter((f) => !left.has(f.id));
+		return { next: b, result: { rev: b.rev, results, removedFrames, same: false } };
 	});
-	return done?.board ?? null;
+	if (!done) return null;
+	const { result, board } = done;
+	if (!result.same) {
+		await putRevision(bucket, board);
+		const stale = [...dropped, ...(superseded !== null ? [superseded] : [])];
+		if (stale.length > 0) await bucket.delete(stale.map((rev) => revKey(id, rev)));
+	}
+	return {
+		board,
+		rev: result.rev,
+		results: result.results,
+		removedFrames: result.removedFrames,
+		newStep: !result.same && superseded === null,
+	};
+}
+
+/** Stores the layout of the board's current revision, for the history. */
+export async function putRevision(bucket: R2Bucket, b: Board): Promise<void> {
+	const last = b.history?.[b.history.length - 1];
+	const snap: RevisionSnapshot = {
+		rev: b.rev,
+		by: last?.by ?? b.by,
+		at: last?.at ?? b.updatedAt,
+		title: b.title,
+		sections: b.sections,
+		frames: b.frames,
+		arrows: b.arrows,
+		order: b.order,
+	};
+	await bucket.put(revKey(b.id, b.rev), JSON.stringify(snap), {
+		httpMetadata: { contentType: 'application/json' },
+	});
+}
+
+/** The layout of one revision, when it is still kept. */
+export async function getRevision(
+	bucket: R2Bucket,
+	id: string,
+	rev: number,
+): Promise<RevisionSnapshot | null> {
+	const obj = await bucket.get(revKey(id, rev));
+	return obj ? ((await obj.json()) as RevisionSnapshot) : null;
+}
+
+function describe(op: Record<string, unknown> & { op: OpName }): string {
+	if (op.op === 'restore') return `restore ${String(op.rev)}`;
+	const target = typeof op.id === 'string' ? ` ${op.id}` : '';
+	return `${op.op}${target}`;
+}
+
+// Applies one operation to the board in place; true when the arrows between pages may have changed.
+async function applyOne(
+	bucket: R2Bucket,
+	manifests: Map<string, Manifest>,
+	b: Board,
+	op: Record<string, unknown> & { op: OpName },
+	by: string,
+	now: string,
+	removed: { id: string; by: string; at: string }[],
+	touched: Set<string>,
+	snapshots: Map<number, RevisionSnapshot>,
+): Promise<boolean> {
+	const gone = (what: string, itemId: unknown) => {
+		const who = removed.findLast((r) => r.id === itemId)?.by;
+		return new OpError(
+			`no ${what} ${String(itemId)}${who ? `: ${who} removed it` : ''}`,
+			'gone',
+			who,
+		);
+	};
+	const frameOf = (fid: unknown) => {
+		const f = b.frames.find((x) => x.id === fid);
+		if (!f) throw gone('frame', fid);
+		return f;
+	};
+	const sectionOf = (sid: unknown) => {
+		const s = b.sections.find((x) => x.id === sid);
+		if (!s) throw gone('section', sid);
+		return s;
+	};
+	const coord = (value: unknown, what: string) => {
+		if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1_000_000) {
+			throw new BadRequest(`${what} must be a number`);
+		}
+		return Math.round(value);
+	};
+	// A frame moved or resized by hand fixes every frame of its section where it stands: the server
+	// no longer lays that row out, so nothing moves under the hands of whoever arranges it.
+	const freeze = (sid: string | null) => {
+		if (sid === null) return;
+		for (const f of b.frames) if (f.section === sid) f.placed = true;
+		touched.add(sid);
+	};
+	const takenId = (value: unknown, prefix: string) => {
+		const used = new Set([...b.frames.map((f) => f.id), ...b.sections.map((s) => s.id)]);
+		if (value === undefined || value === null) {
+			let n = 1;
+			while (used.has(`${prefix}${n}`)) n++;
+			return `${prefix}${n}`;
+		}
+		if (typeof value !== 'string' || !ITEM_ID.test(value)) {
+			throw new BadRequest(`ids are lowercase letters, digits and dashes: ${String(value)}`);
+		}
+		if (used.has(value)) throw new OpError(`the id ${value} is taken`, 'invalid');
+		return value;
+	};
+	const sectionArg = (value: unknown) => {
+		if (value === undefined || value === null) return null;
+		return sectionOf(value).id;
+	};
+
+	switch (op.op) {
+		case 'move_frame': {
+			known(op, ['op', 'id', 'x', 'y', 'section'], 'move_frame');
+			const f = frameOf(op.id);
+			f.x = coord(op.x, 'x');
+			f.y = coord(op.y, 'y');
+			const before = f.section;
+			freeze(before);
+			let relink = false;
+			if ('section' in op) {
+				const after = sectionArg(op.section);
+				if (after !== before) {
+					f.section = after;
+					freeze(after);
+					relink = true;
+				}
+			}
+			f.placed = true;
+			return relink;
+		}
+		case 'resize_frame': {
+			known(op, ['op', 'id', 'w', 'h'], 'resize_frame');
+			const f = frameOf(op.id);
+			const w = coord(op.w, 'w');
+			const h = coord(op.h, 'h');
+			if (w < 280 || w > 2560) throw new BadRequest('width must be 280 to 2560');
+			if (h < 280 || h > 4000) throw new BadRequest('height must be 280 to 4000');
+			f.w = w;
+			f.h = h;
+			freeze(f.section);
+			return false;
+		}
+		case 'add_frame': {
+			known(
+				op,
+				[
+					'op',
+					'id',
+					'shard',
+					'version',
+					'proposal',
+					'page',
+					'title',
+					'width',
+					'height',
+					'x',
+					'y',
+					'section',
+				],
+				'add_frame',
+			);
+			if (b.frames.length >= LIMITS.frames) {
+				throw new OpError(`a board holds at most ${LIMITS.frames} frames`, 'limit');
+			}
+			const fid = takenId(op.id, 'f');
+			const frame = await resolveFrame(bucket, manifests, op as FrameInput, fid);
+			frame.section = sectionArg(op.section);
+			const x = optionalNumber(op.x, 'x');
+			const y = optionalNumber(op.y, 'y');
+			if (x !== null && y !== null) {
+				frame.x = x;
+				frame.y = y;
+				frame.placed = true;
+			} else if (frame.section !== null) {
+				// At the end of its section's row.
+				const s = b.sections.find((x) => x.id === frame.section)!;
+				const row = b.frames.filter((f) => f.section === s.id);
+				frame.x = row.length ? Math.max(...row.map((f) => f.x + f.w)) + GAP : s.x + PAD;
+				frame.y = row.length ? Math.min(...row.map((f) => f.y)) : s.y + HEAD;
+				frame.placed = true;
+			} else {
+				// Under everything there is.
+				const bottom = Math.max(
+					0,
+					...b.sections.map((s) => s.y + s.h),
+					...b.frames.map((f) => f.y + f.h),
+				);
+				frame.x = PAD;
+				frame.y = bottom + SECTION_GAP;
+				frame.placed = true;
+			}
+			b.frames.push(frame);
+			if (frame.section) touched.add(frame.section);
+			return true;
+		}
+		case 'set_frame': {
+			known(op, ['op', 'id', 'version', 'proposal', 'page', 'title'], 'set_frame');
+			const f = frameOf(op.id);
+			const next = await resolveFrame(
+				bucket,
+				manifests,
+				{
+					shard: f.shard,
+					version: 'version' in op ? op.version : f.version,
+					proposal: 'proposal' in op ? op.proposal : f.proposal,
+					page: 'page' in op ? op.page : f.page,
+					title: 'title' in op ? op.title : f.title,
+					width: f.w,
+					height: f.h,
+				},
+				f.id,
+			);
+			Object.assign(f, {
+				version: next.version,
+				proposal: next.proposal,
+				page: next.page,
+				title: next.title,
+			});
+			return true;
+		}
+		case 'remove_frame': {
+			known(op, ['op', 'id'], 'remove_frame');
+			const f = frameOf(op.id);
+			b.frames = b.frames.filter((x) => x !== f);
+			b.order = b.order.filter((x) => x !== f.id);
+			removed.push({ id: f.id, by, at: now });
+			if (f.section) touched.add(f.section);
+			return true;
+		}
+		case 'add_section': {
+			known(op, ['op', 'id', 'title', 'note', 'x', 'y'], 'add_section');
+			if (b.sections.length >= LIMITS.sections) {
+				throw new OpError(`a board holds at most ${LIMITS.sections} sections`, 'limit');
+			}
+			const bottom = Math.max(0, ...b.sections.map((s) => s.y + s.h + SECTION_GAP));
+			b.sections.push({
+				id: takenId(op.id, 's'),
+				title: text(op.title, 'section title', LIMITS.title) ?? '',
+				note: text(op.note, 'section note', LIMITS.title),
+				x: op.x === undefined ? 0 : coord(op.x, 'x'),
+				y: op.y === undefined ? bottom : coord(op.y, 'y'),
+				...EMPTY_SECTION,
+			});
+			return false;
+		}
+		case 'move_section': {
+			known(op, ['op', 'id', 'x', 'y'], 'move_section');
+			const s = sectionOf(op.id);
+			const dx = coord(op.x, 'x') - s.x;
+			const dy = coord(op.y, 'y') - s.y;
+			s.x += dx;
+			s.y += dy;
+			for (const f of b.frames) {
+				if (f.section !== s.id) continue;
+				f.x += dx;
+				f.y += dy;
+			}
+			return false;
+		}
+		case 'rename_section': {
+			known(op, ['op', 'id', 'title', 'note'], 'rename_section');
+			const s = sectionOf(op.id);
+			if ('title' in op) s.title = text(op.title, 'section title', LIMITS.title) ?? '';
+			if ('note' in op) s.note = text(op.note, 'section note', LIMITS.title);
+			return false;
+		}
+		case 'remove_section': {
+			// Its frames stay on the plane, outside any section: removing them too is a remove_frame each.
+			known(op, ['op', 'id'], 'remove_section');
+			const s = sectionOf(op.id);
+			b.sections = b.sections.filter((x) => x !== s);
+			for (const f of b.frames) {
+				if (f.section !== s.id) continue;
+				f.section = null;
+				f.placed = true;
+			}
+			touched.delete(s.id);
+			removed.push({ id: s.id, by, at: now });
+			return true;
+		}
+		case 'set_order': {
+			known(op, ['op', 'order'], 'set_order');
+			b.order = parseOrder(op.order, b.frames, b.sections);
+			return false;
+		}
+		case 'set_title': {
+			known(op, ['op', 'title'], 'set_title');
+			const title = text(op.title, 'title', LIMITS.title);
+			if (!title) throw new BadRequest('title must be 1 to 200 characters');
+			b.title = title;
+			return false;
+		}
+		case 'replace_layout': {
+			known(op, ['op', 'layout'], 'replace_layout');
+			const input = object(op.layout, 'layout');
+			if (list(input.notes, 'notes').length > 0) {
+				throw new BadRequest(
+					'notes are annotations now, kept apart from the layout: add them as notes of the board',
+				);
+			}
+			const { notes: _, ...placed } = await layout(bucket, input, by);
+			Object.assign(b, placed);
+			touched.clear();
+			return false;
+		}
+		case 'restore': {
+			known(op, ['op', 'rev'], 'restore');
+			const snap = snapshots.get(Number(op.rev))!;
+			Object.assign(b, {
+				title: snap.title,
+				sections: structuredClone(snap.sections),
+				frames: structuredClone(snap.frames),
+				arrows: structuredClone(snap.arrows),
+				order: [...snap.order],
+			});
+			touched.clear();
+			return false;
+		}
+	}
+}
+
+// A section's box follows its frames, with the margins the server lays rows out with; an empty one
+// keeps its box.
+function fitSection(b: Board, sid: string): void {
+	const s = b.sections.find((x) => x.id === sid);
+	if (!s) return;
+	const held = b.frames.filter((f) => f.section === sid);
+	if (held.length === 0) return;
+	const left = Math.min(...held.map((f) => f.x)) - PAD;
+	const top = Math.min(...held.map((f) => f.y)) - HEAD;
+	s.x = left;
+	s.y = top;
+	s.w = Math.max(...held.map((f) => f.x + f.w)) + PAD - left;
+	s.h = Math.max(...held.map((f) => f.y + f.h)) + PAD - top;
 }
 
 /**
  * The board as a browser gets it: each frame with the address of the review page it embeds and a
  * name a reader can show. Proposals are the team's, as on a shard's link: for anyone else the
- * frames holding one, their notes, their arrows and their steps are not there at all, and the
- * frames after them in a row move left to close the gap. A proposal accepted since shows the
- * version it became.
+ * frames holding one, their arrows and their steps are not there at all (`hiddenFrames` says which,
+ * so that what is attached to them goes too), and the frames after them in a row move left to
+ * close the gap. A proposal accepted since shows the version it became.
  */
 export async function publicView(bucket: R2Bucket, b: Board, app: string, team: boolean) {
 	const manifests = new Map<string, Manifest | null>();
-	const hidden = new Set(team ? [] : b.frames.filter((f) => f.proposal !== null).map((f) => f.id));
+	const hidden = hiddenFrames(b, team);
 	const frames = [];
 	for (const f of b.frames) {
 		if (hidden.has(f.id)) continue;
@@ -639,7 +1202,7 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 			link: src && f.proposal === null ? `${app}/${f.shard}/` : null,
 		});
 	}
-	const moved = hidden.size > 0 ? closeGaps(b, frames) : new Map<string, number>();
+	if (hidden.size > 0) closeGaps(b, frames);
 	const kept = (id: string | null) => id === null || !hidden.has(id);
 	// How far right each section's frames still reach once hidden ones are gone.
 	const rights = new Map<string | null, number>();
@@ -650,6 +1213,8 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 		rev: b.rev,
 		by: b.by,
 		updatedAt: b.updatedAt,
+		// Who made the latest change, for the label on what moved under someone else's eyes.
+		lastBy: b.history?.[b.history.length - 1]?.by ?? b.by,
 		// A row that lost frames is narrower: its section shrinks to what it still holds.
 		sections:
 			hidden.size === 0
@@ -660,21 +1225,14 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 						return { ...section, w: Math.min(section.w, right - section.x + PAD) };
 					}),
 		frames,
-		notes: b.notes
-			.filter((n) => kept(n.near))
-			.map((n) => (n.near && moved.has(n.near) ? { ...n, x: n.x - moved.get(n.near)! } : n)),
 		arrows: b.arrows.filter((a) => kept(a.from) && kept(a.to)),
 		order: b.order.filter((id) => kept(id)),
 	};
 }
 
 // A frame the reader may not see leaves a hole in its row: the frames placed by the server after
-// it move left by its width and the gap, and notes under them follow. Hand-placed frames stay.
-function closeGaps(
-	b: Board,
-	frames: { id: string; x: number; section: string | null }[],
-): Map<string, number> {
-	const moved = new Map<string, number>();
+// it move left by its width and the gap. Hand-placed frames stay.
+function closeGaps(b: Board, frames: { id: string; x: number; section: string | null }[]): void {
 	const shown = new Set(frames.map((f) => f.id));
 	for (const section of b.sections) {
 		const row = b.frames
@@ -687,13 +1245,9 @@ function closeGaps(
 				continue;
 			}
 			const out = frames.find((x) => x.id === f.id);
-			if (out && shift > 0) {
-				out.x -= shift;
-				moved.set(f.id, shift);
-			}
+			if (out && shift > 0) out.x -= shift;
 		}
 	}
-	return moved;
 }
 
 /**

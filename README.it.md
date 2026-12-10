@@ -260,7 +260,9 @@ shard board new "Flusso" app/ --pages --at 390 --at 1440   # ogni pagina, su tel
 shard board add <board> checkout.html --page pay.html --at 390
 shard board push board.json           # qualunque disposizione, descritta in JSON; di nuovo: stesso link
 shard board pull <board> board.json   # la disposizione attuale in JSON, da modificare e ripubblicare
-shard board show <board>              # sezioni, riquadri, note, ordine, frecce
+shard board show <board>              # sezioni, riquadri, ordine, frecce; note, disegni, thread
+shard board note <board> "Troppo testo" --near f2
+shard comments <board>                # i thread della board, come per uno shard
 shard board ls                        # le board attive (--all: anche rimosse e scadute)
 shard board title <board> "Flusso di pagamento"
 shard board rm <board>                # smette di servirla (--purge: la elimina per sempre)
@@ -269,16 +271,19 @@ shard board restore <board>
 
 `<board>` è un file di board già pubblicato, un link o un id. La board la compone una persona o
 un agent, e il server la dispone: le sezioni in righe, le note accanto al riquadro a cui si
-riferiscono, le frecce ricavate dai link fra le pagine. Con `--order` i riquadri diventano una
-sequenza. Nel browser ci si sposta e si fa zoom, si clicca un riquadro per usarlo (commentare,
+riferiscono, le frecce ricavate dai link fra le pagine. Dopo, il team cambia la disposizione con
+delle operazioni (spostare, ridimensionare, aggiungere una pagina, rinominare una sezione), ognuna
+una revisione che si può ripristinare, mentre chiunque abbia il link ci lascia note, disegni e
+commenti, che restano suoi. Con `--order` i riquadri diventano una sequenza. Nel browser ci si sposta e si fa zoom, si clicca un riquadro per usarlo (commentare,
 aprire una proposta, seguirne i link) e, se la board ha un ordine, la si riproduce dall'inizio.
 Ogni riquadro è la pagina di revisione dello shard, quindi commenti e proposte funzionano anche lì
 dentro, e mostra lo shard dal vivo: una versione nuova compare subito sulla board, a meno che il
-riquadro non ne fissi una. I riquadri con una proposta, con le loro note e frecce, non compaiono
-a chi non è nel team, per cui una board pensata per un cliente non deve contarci; tutte le altre
+riquadro non ne fissi una. I riquadri con una proposta, con tutto quello che c'è sopra, non
+compaiono a chi non è nel team, per cui una board pensata per un cliente non deve contarci; tutte le altre
 note le legge chiunque abbia il link. Se qualcuno ha modificato la board dopo il tuo ultimo push
 o pull, ripubblicare il file viene rifiutato: `shard board pull` scarica la disposizione attuale
-(con `--force` la si sovrascrive comunque). Il formato JSON è descritto in
+(con `--force` la si sovrascrive comunque); le note di un file contano solo quando crea una board
+nuova. Il formato JSON e le operazioni sono descritti in
 [docs/features/BOARDS.md](docs/features/BOARDS.md).
 
 ### Team

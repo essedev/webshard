@@ -25,9 +25,9 @@ webshard does not ask which, and serves and comments them the same way.
     `updatedAt`, `expiresAt`, `deletedAt`. `from` maps a file to the directory that already
     holds its bytes, so an unchanged image is stored once.
 - **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
-  offers): the review pages open on it, as hibernating WebSockets, to tell when something
+  offers), and one per board: the pages open on it, as hibernating WebSockets, to tell when something
   changed.
-- **D1**, database `webshard`: comments and personal links, see
+- **D1**, database `webshard`: comments and personal links, marks on boards, see
   [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
 - **Static assets** (`assets/`), reachable only through the Worker (`run_worker_first`), which
   serves them with the public headers: `review.js` and `review.css` for the review page and
@@ -128,13 +128,16 @@ webshard does not ask which, and serves and comments them the same way.
   proposing a dropped file or folder (a folder needs an `index.html`; a page that loads files
   from elsewhere is for the CLI, which finds them). Without a key it shows only how to get in.
 - **Boards** ([features/BOARDS.md](features/BOARDS.md)): pages of shards laid out on one plane,
-  at a link of their own as secret as a shard's, stored at `_boards/<id>.json` and written
-  through the same conditional write. The layout is declared (by the CLI, the MCP server or the
-  API) and placed by the server, which also draws arrows from the links between pages; nobody
-  drags things in the browser. Each frame is the shard's review page, embedded (`?embed=1`), so
-  comments and proposals work inside it unchanged: that is why the review page may be framed by
-  its own origin (`frame-ancestors 'self'`) and by nothing else. A frame holding a proposal is
-  empty for whoever is not on the team.
+  at a link of their own as secret as a shard's. The layout (sections, frames, order) is the
+  team's: stored at `_boards/<id>.json`, changed by operations applied on the latest revision
+  through the same conditional write, each change a revision kept at `_board-revs/<id>/`. A
+  composer may declare it whole and let the server place it, which also draws arrows from the
+  links between pages. Notes, strokes and arrows are marks in D1 (`src/marks.ts`), owned by their
+  author, and the board's threads are comments with the board's id: anyone with the link writes
+  them. Each frame is the shard's review page, embedded (`?embed=1`), so comments and proposals
+  work inside it unchanged: that is why the review page may be framed by its own origin
+  (`frame-ancestors 'self'`) and by nothing else. A frame holding a proposal, and whatever hangs
+  on it, is not there for whoever is not on the team.
 - **Proposals** ([features/PROPOSALS.md](features/PROPOSALS.md)): versions offered to the team on
   the same link, served at their own secret path until accepted. The three-way merge
   (`src/merge.ts`) runs on the server for proposals and in the CLI for local copies, one

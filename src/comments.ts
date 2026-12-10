@@ -126,7 +126,7 @@ const SELECT = `SELECT c.*, r.role AS reviewer_role, m.role AS member_role FROM 
 	LEFT JOIN reviewers r ON r.id = c.reviewer_id LEFT JOIN members m ON m.id = c.member_id`;
 
 /** Whether `identity` sees team-only threads. */
-function seesTeam(identity: Identity): boolean {
+export function seesTeam(identity: Identity): boolean {
 	return identity.kind === 'member' || identity.kind === 'all';
 }
 
@@ -193,23 +193,12 @@ export async function createComment(
 	input: Record<string, unknown>,
 ): Promise<CommentView> {
 	const author = writer(identity);
-	let requestId: string | null = null;
-	if (input.requestId !== undefined) {
-		if (typeof input.requestId !== 'string' || !REQUEST_PATTERN.test(input.requestId)) {
-			throw new BadRequest('invalid requestId');
-		}
-		requestId = input.requestId;
+	const requestId = parseRequestId(input.requestId);
+	if (requestId) {
 		const done = await sentBefore(db, manifest.id, requestId, author);
 		if (done) return done;
 	}
-	let place: {
-		version: number;
-		proposal: number | null;
-		page: string;
-		anchor: string;
-		parent: string | null;
-		teamOnly: boolean;
-	};
+	let place: Place;
 	if (input.parent !== undefined) {
 		if (typeof input.parent !== 'string') throw new BadRequest('parent must be a comment id');
 		const parent = await getRow(db, manifest.id, input.parent, identity, 'visible');
@@ -256,6 +245,86 @@ export async function createComment(
 			teamOnly: teamOnly || proposal !== null,
 		};
 	}
+	return insertComment(db, manifest.id, author, place, input, requestId);
+}
+
+/**
+ * A new thread on a board by `identity`, or a reply when `parent` is given. A thread's anchor is
+ * `{ board: { x, y, on } }`: a point of the plane, or of the frame or mark named by `on`, which
+ * `checkOn` accepts or refuses for this caller. Board threads have no version and no page.
+ */
+export async function createBoardComment(
+	db: D1Database,
+	boardId: string,
+	identity: Identity,
+	input: Record<string, unknown>,
+	checkOn: (on: string) => Promise<boolean>,
+): Promise<CommentView> {
+	const author = writer(identity);
+	const requestId = parseRequestId(input.requestId);
+	if (requestId) {
+		const done = await sentBefore(db, boardId, requestId, author);
+		if (done) return done;
+	}
+	let place: Place;
+	if (input.parent !== undefined) {
+		if (typeof input.parent !== 'string') throw new BadRequest('parent must be a comment id');
+		const parent = await getRow(db, boardId, input.parent, identity, 'visible');
+		if (!parent) throw new BadRequest('unknown parent');
+		if (parent.parent_id !== null) throw new BadRequest('replies go to the first comment');
+		place = { ...parent, parent: parent.id, teamOnly: parent.team_only === 1 };
+	} else {
+		if (input.teamOnly !== undefined && typeof input.teamOnly !== 'boolean') {
+			throw new BadRequest('teamOnly must be a boolean');
+		}
+		const teamOnly = input.teamOnly === true;
+		if (teamOnly && author.kind !== 'member') {
+			throw new Forbidden('only members write team-only comments');
+		}
+		const anchor = parseAnchor(input.anchor);
+		const point = (JSON.parse(anchor) as { board?: { x?: unknown; y?: unknown; on?: unknown } })
+			.board;
+		if (!point || typeof point !== 'object')
+			throw new BadRequest('a board comment needs anchor.board');
+		if (typeof point.x !== 'number' || typeof point.y !== 'number') {
+			throw new BadRequest('anchor.board needs x and y');
+		}
+		if (point.on !== undefined && point.on !== null) {
+			if (typeof point.on !== 'string' || !(await checkOn(point.on))) {
+				throw new BadRequest('anchor.board.on names nothing on this board');
+			}
+		}
+		place = { version: 0, proposal: null, page: '', anchor, parent: null, teamOnly };
+	}
+	return insertComment(db, boardId, author, place, input, requestId);
+}
+
+type Place = {
+	version: number;
+	proposal: number | null;
+	page: string;
+	anchor: string;
+	parent: string | null;
+	teamOnly: boolean;
+};
+
+function parseRequestId(value: unknown): string | null {
+	if (value === undefined) return null;
+	if (typeof value !== 'string' || !REQUEST_PATTERN.test(value)) {
+		throw new BadRequest('invalid requestId');
+	}
+	return value;
+}
+
+// A thread takes the next number of its mock (or board) in the same statement that inserts it.
+async function insertComment(
+	db: D1Database,
+	mockId: string,
+	author: ReturnType<typeof writer>,
+	place: Place,
+	input: Record<string, unknown>,
+	requestId: string | null,
+): Promise<CommentView> {
 	const body = parseBody(input.body);
 	let name: string;
 	if (author.kind === 'reviewer') name = author.reviewer.name;
@@ -264,14 +333,14 @@ export async function createComment(
 
 	const count = await db
 		.prepare('SELECT COUNT(*) AS n FROM comments WHERE mock_id = ?')
-		.bind(manifest.id)
+		.bind(mockId)
 		.first<{ n: number }>();
 	if ((count?.n ?? 0) >= MAX_COMMENTS_PER_MOCK) throw new Forbidden('too many comments');
 
 	const now = new Date().toISOString();
 	const row: CommentRow = {
 		id: newId(),
-		mock_id: manifest.id,
+		mock_id: mockId,
 		version: place.version,
 		page: place.page,
 		anchor: place.anchor,
@@ -328,7 +397,7 @@ export async function createComment(
 		.first<{ number: number | null }>();
 	// Nothing inserted: the same request won a race with this one.
 	if (!inserted && requestId) {
-		const done = await sentBefore(db, manifest.id, requestId, author);
+		const done = await sentBefore(db, mockId, requestId, author);
 		if (done) return done;
 	}
 	row.number = inserted?.number ?? null;
@@ -687,6 +756,37 @@ function insertEvent(db: D1Database, e: EventRow): D1PreparedStatement {
 		.bind(e.id, e.mock_id, e.thread_id, e.comment_id, e.at, e.kind, e.actor, e.verified, e.detail);
 }
 
+/**
+ * Rewrites the anchors of the board threads attached to any of `ons` (frames or marks that went
+ * away), each through `rewrite`, which gets the `board` part of the anchor and returns the new one.
+ */
+export async function rewriteBoardAnchors(
+	db: D1Database,
+	boardId: string,
+	ons: string[],
+	rewrite: (point: { x: number; y: number; on: string }) => Record<string, unknown>,
+): Promise<void> {
+	if (ons.length === 0) return;
+	const { results } = await db
+		.prepare(
+			`SELECT id, anchor FROM comments WHERE mock_id = ? AND parent_id IS NULL
+			 AND json_extract(anchor, '$.board.on') IN (${ons.map(() => '?').join(', ')})`,
+		)
+		.bind(boardId, ...ons)
+		.all<{ id: string; anchor: string }>();
+	if (results.length === 0) return;
+	await db.batch(
+		results.map((r) => {
+			const anchor = JSON.parse(r.anchor) as { board: { x: number; y: number; on: string } };
+			const next = JSON.stringify({ ...anchor, board: rewrite(anchor.board) });
+			// Replies carry their thread's anchor too.
+			return db
+				.prepare('UPDATE comments SET anchor = ? WHERE mock_id = ? AND (id = ? OR parent_id = ?)')
+				.bind(next, boardId, r.id, r.id);
+		}),
+	);
+}
+
 /** The thread numbers among `numbers` that the mock does not have, open or resolved. */
 export async function missingThreads(
 	db: D1Database,
@@ -790,7 +890,8 @@ export async function threadByNumber(
 	return row?.id ?? null;
 }
 
-function writer(identity: Identity) {
+/** The identity as an author: refused when it holds no key or a revoked one. */
+export function writer(identity: Identity) {
 	if (identity.kind === 'none' || identity.kind === 'all') {
 		throw new Forbidden('a key is needed to write');
 	}
@@ -859,7 +960,8 @@ function parseBody(value: unknown): string {
 	return body;
 }
 
-function parseName(value: unknown): string {
+/** A name a browser user typed, trimmed: 1 to 60 characters. */
+export function parseName(value: unknown): string {
 	if (typeof value !== 'string') throw new BadRequest('name must be text');
 	const name = value.trim().replace(/\s+/g, ' ');
 	if (name.length === 0 || name.length > MAX_NAME) {

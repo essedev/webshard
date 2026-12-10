@@ -11,17 +11,27 @@ import { z } from 'zod';
 import { type Comment, formatComments, parseShardLink } from '../cli/lib';
 import {
 	type Upload,
+	announceBoardComment,
+	boardOps,
 	composeBoard,
 	memberIdentity,
+	signalBoard,
 	openThreads,
 	pushVersion,
 	readUpload,
 	removeBoard,
 	replyToThread,
-	updateBoard,
 } from './api';
-import { type Board, getBoard, isBoardLive, listBoards } from './boards';
-import { createComment, listComments, threadByNumber, updateComment } from './comments';
+import { type Board, NOTE_W, getBoard, isBoardLive, listBoards, noteHeight } from './boards';
+import {
+	type CommentView,
+	createBoardComment,
+	createComment,
+	listComments,
+	threadByNumber,
+	updateComment,
+} from './comments';
+import { type MarkView, createMark, listMarks, migrateNotes } from './marks';
 import { BadRequest, Conflict, Forbidden } from './http';
 import { signal } from './live';
 import {
@@ -62,7 +72,8 @@ How to work:
 - Never accept or discard a proposal on your own initiative: only when the user explicitly asks.
 - When a proposal or a push answers comment threads, list them in resolves. Answer a thread you leave out with reply, saying why.
 - On a conflict, resolve the conflict markers keeping the intent of both sides, guided by the two messages; if the two intents cannot both hold, ask the user.
-- To show several pages together (the variants of a proposal, the screens of a flow, one page at two widths), compose a board with create_board and send its one link instead of several shard links.`;
+- To show several pages together (the variants of a proposal, the screens of a flow, one page at two widths), compose a board with create_board and send its one link instead of several shard links.
+- A board is changed by operations (update_board): move or resize a frame, add or remove a page, rename a section. People also draw and write notes on it, and comment on it: get_board reads them all, add_note leaves a note, reply and resolve take the board's id like a shard's.`;
 
 /** The MCP endpoint for one request, acting as `actor`. */
 export function serveMcp(
@@ -115,6 +126,23 @@ async function shardOf(env: Env, ref: string): Promise<Manifest> {
 	return m;
 }
 
+// Threads live on shards and on boards, whose ids have the same shape.
+async function threadHolder(
+	env: Env,
+	ref: string,
+): Promise<{ kind: 'shard'; id: string; m: Manifest } | { kind: 'board'; id: string; b: Board }> {
+	const id = parseShardLink(ref)?.id;
+	if (id && isValidId(id)) {
+		const m = await getManifest(env.MOCKS, id);
+		if (m && !m.deletedAt) return { kind: 'shard', id, m };
+		const b = await getBoard(env.MOCKS, id);
+		if (b && !b.deletedAt) return { kind: 'board', id, b };
+	}
+	throw new BadRequest(
+		`"${ref}" is neither a shard nor a board: list_shards and list_boards give both`,
+	);
+}
+
 function versionOf(m: Manifest, n: number | undefined): Version {
 	if (n === undefined) return latest(m);
 	const v = findVersion(m, n);
@@ -142,14 +170,33 @@ async function boardOf(env: Env, ref: string): Promise<Board> {
 }
 
 // A board as the model reads it: what a composer sends, with the label of each frame's shard and
-// without positions, since the server places frames and a replacement does not need them.
-async function boardDetail(env: Env, b: Board, app: string) {
+// the positions of frames placed by hand; then what people left on it, described rather than drawn:
+// notes with the frame they are on, drawings with their author, their frame and the element of the
+// page they were drawn on, and the board's comment threads with what each is attached to.
+async function boardDetail(env: Env, b: Board, app: string, actor: Actor) {
 	const labels = new Map<string, string | null>();
 	for (const f of b.frames) {
 		if (labels.has(f.shard)) continue;
 		const m = await getManifest(env.MOCKS, f.shard);
 		labels.set(f.shard, m && isLive(m) ? m.label : null);
 	}
+	await migrateNotes(env.DB, env.MOCKS, b);
+	const identity = await memberIdentity(env.DB, actor, undefined);
+	const marks = await listMarks(env.DB, b, identity);
+	const threads = await listComments(env.DB, b.id, { kind: 'all' });
+	const frameName = (id: string | null) => {
+		const f = id ? b.frames.find((x) => x.id === id) : undefined;
+		return f
+			? (f.title ?? `${labels.get(f.shard) ?? f.shard}${f.page ? ` · ${f.page}` : ''}`)
+			: null;
+	};
+	const where = (on: string | null) => {
+		if (on === null) return null;
+		if (b.frames.some((f) => f.id === on)) return { frame: on, name: frameName(on) };
+		const m = marks.find((x) => x.id === on);
+		return m ? { [m.kind === 'ink' ? 'drawing' : m.kind]: on } : { gone: on };
+	};
+	const over = (m: MarkView) => (m.data.over ? { over: m.data.over } : {});
 	return {
 		id: b.id,
 		title: b.title,
@@ -163,27 +210,77 @@ async function boardDetail(env: Env, b: Board, app: string) {
 			id: s.id,
 			title: s.title,
 			...(s.note ? { note: s.note } : {}),
-			frames: b.frames
-				.filter((f) => f.section === s.id)
-				.map((f) => ({
-					id: f.id,
-					shard: f.shard,
-					// Null when the shard is gone: the frame stays on the board, empty.
-					label: labels.get(f.shard) ?? null,
-					page: f.page,
-					version: f.version,
-					proposal: f.proposal,
-					title: f.title,
-					width: f.w,
-					height: f.h,
-					// A frame placed by hand keeps x and y, to send back on update_board.
-					...(f.placed ? { x: f.x, y: f.y } : {}),
-				})),
+			frames: b.frames.filter((f) => f.section === s.id).map(frameDetail),
 		})),
-		notes: b.notes.map((n) => ({ id: n.id, text: n.text, near: n.near, by: n.by })),
+		// Frames outside any section, where someone put them by hand.
+		...(b.frames.some((f) => f.section === null)
+			? { loose: b.frames.filter((f) => f.section === null).map(frameDetail) }
+			: {}),
 		order: b.order,
 		arrows: b.arrows,
+		notes: marks
+			.filter((m) => m.kind === 'note')
+			.map((m) => ({
+				id: m.id,
+				text: m.data.text,
+				by: m.author.name,
+				on: where(m.on),
+				...(m.teamOnly ? { teamOnly: true } : {}),
+			})),
+		drawings: marks
+			.filter((m) => m.kind !== 'note')
+			.map((m) => ({
+				id: m.id,
+				kind: m.kind === 'ink' ? 'stroke' : 'arrow',
+				by: m.author.name,
+				...(m.kind === 'arrow'
+					? {
+							from: where((m.data.from as { on: string | null }).on),
+							to: where((m.data.to as { on: string | null }).on),
+						}
+					: { on: where(m.on) }),
+				...over(m),
+			})),
+		comments: threadsOf(threads).map(({ root, replies }) => {
+			const point = (root.anchor as { board?: { on?: string | null; was?: string } }).board;
+			return {
+				thread: root.number,
+				by: root.author.name,
+				body: root.body,
+				on: where(point?.on ?? null) ?? (point?.was ? { gone: point.was } : 'the board'),
+				...(root.anchor && (root.anchor as { element?: unknown }).element
+					? { over: (root.anchor as { element?: unknown }).element }
+					: {}),
+				resolved: root.resolvedAt !== null,
+				...(root.teamOnly ? { teamOnly: true } : {}),
+				replies: replies.map((r) => ({ by: r.author.name, body: r.body })),
+			};
+		}),
 	};
+	function frameDetail(f: Board['frames'][number]) {
+		return {
+			id: f.id,
+			shard: f.shard,
+			// Null when the shard is gone: the frame stays on the board, empty.
+			label: labels.get(f.shard) ?? null,
+			page: f.page,
+			version: f.version,
+			proposal: f.proposal,
+			title: f.title,
+			width: f.w,
+			height: f.h,
+			...(f.placed ? { x: f.x, y: f.y } : {}),
+		};
+	}
+}
+
+function threadsOf(comments: CommentView[]) {
+	return comments
+		.filter((c) => c.parentId === null && !c.deleted)
+		.map((root) => ({
+			root,
+			replies: comments.filter((c) => c.parentId === root.id && !c.deleted),
+		}));
 }
 
 function isText(path: string): boolean {
@@ -337,7 +434,7 @@ const layoutArgs = {
 	notes: z
 		.array(
 			z.object({
-				text: z.string().describe('The note, up to 1000 characters.'),
+				text: z.string().describe('The note, up to 4000 characters.'),
 				near: z
 					.string()
 					.optional()
@@ -345,7 +442,7 @@ const layoutArgs = {
 			}),
 		)
 		.optional()
-		.describe('At most 40.'),
+		.describe('At most 40. Only when creating: later, add_note.'),
 	order: z
 		.union([z.literal('sections'), z.array(z.string())])
 		.optional()
@@ -815,9 +912,9 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Reply to a thread',
 			description:
-				'Replies to comment thread n, as the user: to say why a comment was left out, or to answer a question.',
+				'Replies to comment thread n of a shard or a board, as the user: to say why a comment was left out, or to answer a question.',
 			inputSchema: z.object({
-				shard: shardArg,
+				shard: z.string().describe('The shard or the board: its id, or its link.'),
 				thread: z.number().int().positive().describe('The thread number.'),
 				body: z.string().describe('The reply.'),
 			}),
@@ -825,10 +922,21 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		},
 		({ shard, thread, body }) =>
 			run(async () => {
-				const m = await shardOf(env, shard);
-				const id = await threadByNumber(env.DB, m.id, thread);
-				if (!id) throw new BadRequest(`shard ${m.id} has no thread numbered ${thread}`);
-				const comment = await replyToThread(env, ctx, actor, m, thread, id, { body });
+				const target = await threadHolder(env, shard);
+				const id = await threadByNumber(env.DB, target.id, thread);
+				if (!id) throw new BadRequest(`${target.id} has no thread numbered ${thread}`);
+				if (target.kind === 'shard') {
+					const comment = await replyToThread(env, ctx, actor, target.m, thread, id, { body });
+					return data({ thread, reply: comment.id });
+				}
+				const comment = await createBoardComment(
+					env.DB,
+					target.id,
+					await memberIdentity(env.DB, actor, undefined),
+					{ parent: id, body },
+					async () => false,
+				);
+				announceBoardComment(env, ctx, target.b, comment);
 				return data({ thread, reply: comment.id });
 			}),
 	);
@@ -838,27 +946,28 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Resolve a thread',
 			description:
-				'Marks comment thread n as resolved, as the user: for a thread that needs no change or was settled in the conversation. A thread fixed by a change is resolved by listing it in resolves of propose or publish instead.',
+				'Marks comment thread n of a shard or a board as resolved, as the user: for a thread that needs no change or was settled in the conversation. A thread on a shard fixed by a change is resolved by listing it in resolves of propose or publish instead.',
 			inputSchema: z.object({
-				shard: shardArg,
+				shard: z.string().describe('The shard or the board: its id, or its link.'),
 				thread: z.number().int().positive().describe('The thread number.'),
 			}),
 			annotations: { ...write, idempotentHint: true },
 		},
 		({ shard, thread }) =>
 			run(async () => {
-				const m = await shardOf(env, shard);
-				const id = await threadByNumber(env.DB, m.id, thread);
-				if (!id) throw new BadRequest(`shard ${m.id} has no thread numbered ${thread}`);
+				const target = await threadHolder(env, shard);
+				const id = await threadByNumber(env.DB, target.id, thread);
+				if (!id) throw new BadRequest(`${target.id} has no thread numbered ${thread}`);
 				const done = await updateComment(
 					env.DB,
-					m.id,
+					target.id,
 					id,
 					await memberIdentity(env.DB, actor, undefined),
 					{ resolved: true },
 				);
-				if (!done) throw new BadRequest(`shard ${m.id} has no thread numbered ${thread}`);
-				signal(env, ctx, m.id);
+				if (!done) throw new BadRequest(`${target.id} has no thread numbered ${thread}`);
+				if (target.kind === 'shard') signal(env, ctx, target.id);
+				else signalBoard(env, ctx, target.id, { kind: 'comments' });
 				return data({ thread, resolvedAt: done.resolvedAt });
 			}),
 	);
@@ -896,11 +1005,12 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Get a board',
 			description:
-				"A board's layout: its sections, each with its frames (shard and its label, page, pinned version or proposal, width and height), its notes, reading order, the arrows the server drew between frames, and rev. To change it, edit this layout and send it whole to update_board with this rev.",
+				"A board's layout: its sections, each with its frames (shard and its label, page, pinned version or proposal, width and height), reading order, the arrows the server drew between frames, and rev. Then what people left on it: notes with the frame they are on, drawings (strokes and arrows) with their author, frame and the element of the page under them, and the board's comment threads with what each is attached to. A drawing without a thread is a mark whose meaning you do not know: do not guess it. Change the layout with update_board.",
 			inputSchema: z.object({ board: boardArg }),
 			annotations: read,
 		},
-		({ board }) => run(async () => data(await boardDetail(env, await boardOf(env, board), app))),
+		({ board }) =>
+			run(async () => data(await boardDetail(env, await boardOf(env, board), app, actor))),
 	);
 
 	s.registerTool(
@@ -930,28 +1040,107 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Update a board',
 			description:
-				"Replaces a board's layout whole, with the rev you read it at (get_board): send every section, frame and note it should keep, not only the changes. Refused when someone changed the board since that rev: then read it again and apply your change to the new layout.",
+				"Changes a board's layout by operations, applied in order on its latest revision: each one that names a frame or section someone removed meanwhile fails alone and says who removed it, the others apply. Operations: move_frame {id, x, y, section?}, resize_frame {id, w, h}, add_frame {shard, page?, version?, proposal?, title?, width?, height?, section?, x?, y?}, set_frame {id, page?, version?, proposal?, title?}, remove_frame {id}, add_section {title, note?, x?, y?}, move_section {id, x, y}, rename_section {id, title?, note?}, remove_section {id} (its frames stay, outside any section), set_order {order}, set_title {title}, replace_layout {layout} (a whole layout as create_board takes it, without notes). Notes, drawings and comments stay. Send rev to be refused instead when the board changed since you read it.",
 			inputSchema: z.object({
 				board: boardArg,
-				rev: z.number().int().positive().describe('The rev get_board gave.'),
-				...layoutArgs,
+				ops: z
+					.array(
+						z
+							.object({
+								op: z.enum([
+									'move_frame',
+									'resize_frame',
+									'add_frame',
+									'set_frame',
+									'remove_frame',
+									'add_section',
+									'move_section',
+									'rename_section',
+									'remove_section',
+									'set_order',
+									'set_title',
+									'replace_layout',
+								]),
+							})
+							.passthrough(),
+					)
+					.describe('The operations, in order.'),
+				rev: z
+					.number()
+					.int()
+					.positive()
+					.optional()
+					.describe('The rev get_board gave, to refuse the change if the board moved since.'),
 			}),
 			annotations: { ...write, idempotentHint: false },
 		},
-		({ board, rev, ...layout }) =>
+		({ board, ops, rev }) =>
 			run(async () => {
 				const current = await boardOf(env, board);
-				let b: Board | null;
+				let done: Awaited<ReturnType<typeof boardOps>>;
 				try {
-					b = await updateBoard(env, ctx, actor, current.id, { ...layout, rev });
+					done = await boardOps(env, ctx, actor, current.id, { ops, rev });
 				} catch (e) {
 					if (!(e instanceof Conflict)) throw e;
 					return refusal(
-						`Refused: the board changed since rev ${rev}, it is now at rev ${String(e.detail.rev)}. Nothing was saved. Read it again with get_board, apply your change to that layout and call update_board with its rev.`,
+						`Refused: the board changed since rev ${rev}, it is now at rev ${String(e.detail.rev)}. Nothing was saved. Read it again with get_board and decide again.`,
 					);
 				}
-				if (!b) throw new BadRequest(`no board ${current.id}`);
-				return data({ board: b.id, url: `${app}/${b.id}/`, rev: b.rev, frames: b.frames.length });
+				if (!done) throw new BadRequest(`no board ${current.id}`);
+				return data({
+					board: current.id,
+					url: `${app}/${current.id}/`,
+					rev: done.rev,
+					results: done.results,
+				});
+			}),
+	);
+
+	s.registerTool(
+		'add_note',
+		{
+			title: 'Add a note to a board',
+			description:
+				'Leaves a note on a board, as the user: under the frame it is about, or under everything when it names none. For a remark people read next to the pages; for something that needs an answer, a reply to a thread is better.',
+			inputSchema: z.object({
+				board: boardArg,
+				text: z.string().describe('The note, up to 4000 characters.'),
+				near: z.string().optional().describe('The id of the frame it is about.'),
+				team_only: z.boolean().optional().describe('Seen by the team only.'),
+			}),
+			annotations: { ...write, idempotentHint: false },
+		},
+		({ board, text, near, team_only }) =>
+			run(async () => {
+				const b = await boardOf(env, board);
+				await migrateNotes(env.DB, env.MOCKS, b);
+				const identity = await memberIdentity(env.DB, actor, undefined);
+				const marks = await listMarks(env.DB, b, identity);
+				let place: { x: number; y: number; on: string | null };
+				if (near !== undefined) {
+					const f = b.frames.find((x) => x.id === near);
+					if (!f) throw new BadRequest(`board ${b.id} has no frame ${near}`);
+					// Under the frame, below the notes already there.
+					const below = marks
+						.filter((m) => m.kind === 'note' && m.on === f.id && m.y >= f.h)
+						.map((m) => m.y + noteHeight(String(m.data.text), Number(m.data.w ?? NOTE_W)));
+					place = { x: 0, y: Math.max(f.h + 32, ...below.map((y) => y + 32)), on: f.id };
+				} else {
+					const bottom = Math.max(
+						0,
+						...b.sections.map((x) => x.y + x.h),
+						...b.frames.map((f) => f.y + f.h),
+					);
+					place = { x: 80, y: bottom + 120, on: null };
+				}
+				const mark = await createMark(env.DB, b, identity, {
+					kind: 'note',
+					data: { text },
+					...place,
+					...(team_only ? { teamOnly: true } : {}),
+				});
+				signalBoard(env, ctx, b.id, { kind: 'marks' });
+				return data({ board: b.id, note: mark.id, on: mark.on });
 			}),
 	);
 

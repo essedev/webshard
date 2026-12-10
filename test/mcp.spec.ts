@@ -105,6 +105,7 @@ describe('MCP with a bearer', () => {
 		expect(tools.map((t) => t.name).sort()).toEqual(
 			[
 				'accept_proposal',
+				'add_note',
 				'comment',
 				'create_board',
 				'discard_proposal',
@@ -408,7 +409,11 @@ describe('MCP board tools', () => {
 		]);
 		expect(board.sections[1].frames[0]).toMatchObject({ id: 'home-phone', width: 390 });
 		expect(board.notes).toEqual([
-			expect.objectContaining({ text: 'One screen to pay', near: 'plans' }),
+			expect.objectContaining({
+				text: 'One screen to pay',
+				by: m.name,
+				on: { frame: 'plans', name: expect.stringContaining('plans') },
+			}),
 		]);
 		expect(board.order).toEqual(['home', 'plans', 'home-phone']);
 		expect(board.arrows).toContainEqual({ from: 'home', to: 'plans', kind: 'link' });
@@ -448,32 +453,32 @@ describe('MCP board tools', () => {
 		expect(text(read)).toContain(`no board ${gone}`);
 	});
 
-	it('replaces the layout at the rev it read and refuses a stale rev', async () => {
+	it('changes a layout by operations, each refused alone, and refuses a stale rev', async () => {
 		const id = await create();
 		const m = await member();
 		const { board } = JSON.parse(
 			text(await call(m.key, 'create_board', { sections: [{ frames: [{ id: 'a', shard: id }] }] })),
 		) as { board: string };
-		const two = {
-			sections: [
-				{
-					frames: [
-						{ id: 'a', shard: id },
-						{ id: 'b', shard: id, width: 390 },
-					],
-				},
-			],
-		};
 
-		const ok = await call(m.key, 'update_board', { board, rev: 1, ...two });
+		const ok = await call(m.key, 'update_board', {
+			board,
+			rev: 1,
+			ops: [
+				{ op: 'add_frame', id: 'b', shard: id, width: 390, section: 's1' },
+				{ op: 'remove_frame', id: 'nope' },
+			],
+		});
 		expect(ok.isError).toBeFalsy();
-		expect(JSON.parse(text(ok))).toMatchObject({ rev: 2, frames: 2 });
+		expect(JSON.parse(text(ok))).toMatchObject({
+			rev: 2,
+			results: [{ ok: true }, { ok: false, code: 'gone' }],
+		});
 		expect(await activity(board)).toContainEqual([m.name, 'board.update']);
 
 		const stale = await call(m.key, 'update_board', {
 			board,
 			rev: 1,
-			sections: [{ frames: [{ shard: id }] }],
+			ops: [{ op: 'set_title', title: 'Late' }],
 		});
 		expect(stale.isError).toBe(true);
 		expect(text(stale)).toContain('changed since rev 1, it is now at rev 2');
@@ -481,6 +486,59 @@ describe('MCP board tools', () => {
 		const after = JSON.parse(text(await call(m.key, 'get_board', { board }))) as Detail;
 		expect(after.rev).toBe(2);
 		expect(after.sections[0].frames).toHaveLength(2);
+	});
+
+	it('leaves a note under a frame and answers a board thread by its number', async () => {
+		const id = await create();
+		const m = await member();
+		const { board } = JSON.parse(
+			text(await call(m.key, 'create_board', { sections: [{ frames: [{ id: 'a', shard: id }] }] })),
+		) as { board: string };
+		const noted = await call(m.key, 'add_note', { board, text: 'Too much text', near: 'a' });
+		expect(JSON.parse(text(noted))).toMatchObject({ on: 'a' });
+
+		// A guest comments on the board, the agent answers and resolves it.
+		const guestKey = newId();
+		const posted = await SELF.fetch(`${BASE}/_c/${board}/comments`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'X-Webshard-Key': guestKey },
+			body: JSON.stringify({
+				body: 'Is this the final flow?',
+				name: 'Giulia',
+				anchor: { board: { x: 10, y: 20, on: 'a' } },
+			}),
+		});
+		expect(posted.status).toBe(201);
+		expect(
+			(await call(m.key, 'reply', { shard: board, thread: 1, body: 'Yes' })).isError,
+		).toBeFalsy();
+		expect((await call(m.key, 'resolve', { shard: board, thread: 1 })).isError).toBeFalsy();
+
+		const detail = JSON.parse(text(await call(m.key, 'get_board', { board }))) as {
+			notes: { text: string; on: { frame: string } }[];
+			comments: {
+				thread: number;
+				by: string;
+				resolved: boolean;
+				on: { frame: string };
+				replies: unknown[];
+			}[];
+		};
+		expect(detail.notes).toEqual([
+			expect.objectContaining({
+				text: 'Too much text',
+				on: expect.objectContaining({ frame: 'a' }),
+			}),
+		]);
+		expect(detail.comments).toEqual([
+			expect.objectContaining({
+				thread: 1,
+				by: 'Giulia',
+				resolved: true,
+				on: expect.objectContaining({ frame: 'a' }),
+				replies: [{ by: m.name, body: 'Yes' }],
+			}),
+		]);
 	});
 
 	it("refuses a layout naming an unknown shard with the server's message", async () => {

@@ -247,7 +247,9 @@ shard board new "Flow" app/ --pages --at 390 --at 1440     # every page, on a ph
 shard board add <board> checkout.html --page pay.html --at 390
 shard board push board.json           # any layout, declared in JSON; again: same link
 shard board pull <board> board.json   # the current layout as JSON, to change and push again
-shard board show <board>              # sections, frames, notes, order, arrows
+shard board show <board>              # sections, frames, order, arrows; notes, drawings, threads
+shard board note <board> "Too much text" --near f2
+shard comments <board>                # the board's threads, as for a shard
 shard board ls                        # live boards (--all: removed and expired too)
 shard board title <board> "Checkout flow"
 shard board rm <board>                # stop serving it (--purge: delete it for good)
@@ -256,15 +258,18 @@ shard board restore <board>
 
 `<board>` is a board file pushed, a link or an id. A board is composed, by you or an agent, and
 the server places it: sections in rows, notes next to the frame they are about, arrows from the
-links between its pages. `--order` makes the frames a sequence. In the browser you move around
+links between its pages. Afterwards the team changes the layout by operations (move, resize,
+add a page, rename a section), each one a revision that can be brought back, while anyone with
+the link leaves notes, drawings and comments on it, which stay theirs. `--order` makes the frames a sequence. In the browser you move around
 it and zoom, click a frame to use it (comment, open a proposal, follow its links), and play it
 in order when it has one. Each frame is the shard's review page, so comments and proposals work
 inside it, and it shows the shard live: a new version appears on the board unless the frame pins
-one. A frame holding a proposal, with its notes and arrows, is left out for whoever is not on
+one. A frame holding a proposal, with whatever hangs on it, is left out for whoever is not on
 the team, so a board for a client does not rely on them; every other note is read by everyone
 with the link. A board file pushed again is refused when someone changed the board since it was
-pushed or pulled: `shard board pull` gets the current layout (`--force` replaces it anyway). The
-JSON layout is in [docs/features/BOARDS.md](docs/features/BOARDS.md).
+pushed or pulled: `shard board pull` gets the current layout (`--force` replaces it anyway); the
+notes of a file count only when it makes a new board. The JSON layout and the operations are in
+[docs/features/BOARDS.md](docs/features/BOARDS.md).
 
 ### Team
 

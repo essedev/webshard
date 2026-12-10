@@ -102,9 +102,18 @@ and on a desktop. Send the board's link instead of several shard links.
 
 A board shows the shards live: a new version of a shard appears on it, so it never needs pushing
 again for that; a frame pinned to a version (`--version n`) stays on it. Proposal frames, with
-their notes and arrows, are seen by the team only: a client opening the board does not see them,
+whatever hangs on them, are seen by the team only: a client opening the board does not see them,
 so a board for a client never relies on them. Notes are public: everyone with the link reads
 them, so never put in a note what a client must not read.
+
+People change a board in the browser too: the team moves and adds pages, anyone with the link
+leaves notes, drawings and comments. Before changing a board, read it with
+`shard board show <board>`: its notes and drawings say which frame and which element of the page
+they are on, and its threads what they are attached to. A drawing without a thread is a mark whose
+meaning you do not know: do not guess it, ask. Answer a board's threads like a shard's:
+`shard comments <board>`, `shard reply <board> <n> -m "..."`. A note of your own:
+`shard board note <board> "..." --near <frame>`. Notes in a JSON file count only when the push
+makes a new board.
 
 Other commands: `shard versions <file>` (every version, who pushed it, the proposal it came from),
 `shard log <file>` (who did what), `shard open <file>` (open it in the browser as you, a team

@@ -29,7 +29,6 @@
 	/**
 	 * @typedef {{ id: string, url: string, title: string,
 	 *   sections: { id: string, title: string, note: string | null }[], frames: BoardFrame[],
-	 *   notes: { id: string, text: string, by: string | null, near: string | null }[],
 	 *   rev: number, by: string, createdAt: string, updatedAt: string, expiresAt: string | null,
 	 *   deletedAt: string | null, live: boolean }} Board
 	 */
@@ -37,6 +36,7 @@
 	/** An API failure with its status and JSON body: a 409 says what to do next. @typedef {Error & { status?: number, body?: Record<string, any> }} ApiError */
 	/** @typedef {{ id: string, name: string, role: string, created_at: string, revoked_at?: string | null, devices?: number }} Person */
 	/** @typedef {{ at: string, actor: string, action: string, mock_id: string | null, detail: Record<string, unknown> | null }} Activity */
+	/** A note on a board, as /_api/boards/<id>/marks lists it. @typedef {{ id: string, kind: string, on: string | null, data: { text?: string }, author: { name: string } }} BoardNote */
 	/** A comment as /_api/mocks/<id>/comments lists it: only what the links to a thread need. @typedef {{ id: string, number: number | null, parentId: string | null, version: number, proposal: number | null, page: string }} Comment */
 	/** The latest version of a shard as this page last showed it. @typedef {{ version: number, files: string[], entry: string }} Shown */
 
@@ -1601,18 +1601,20 @@
 	}
 
 	// One board: on the left its link, what it shows and what happened to it, on the right what
-	// can be changed here. The layout itself is read only: it is composed by the CLI, the MCP
-	// server or the API, which place the frames, and the page says so. Each frame leads to its
-	// shard here and opens what it shows.
+	// can be changed here. The layout is changed on the board itself (or by the CLI, the MCP
+	// server, the API), and the page says so. Each frame leads to its shard here and opens what
+	// it shows.
 	/** @param {string} id */
 	async function boardView(id) {
-		const [b, { mocks }, { activity }] = await Promise.all([
+		const [b, { mocks }, { activity }, { marks }] = await Promise.all([
 			/** @type {Promise<Board>} */ (api('GET', `/boards/${id}`)),
 			/** @type {Promise<{ mocks: Mock[] }>} */ (api('GET', '/mocks?all=1')),
 			/** @type {Promise<{ activity: Activity[] }>} */ (
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
+			/** @type {Promise<{ marks: BoardNote[] }>} */ (api('GET', `/boards/${id}/marks`)),
 		]);
+		const notes = marks.filter((m) => m.kind === 'note');
 		const shards = new Map(mocks.map((m) => [m.id, m]));
 		const title = /** @type {HTMLInputElement} */ (
 			h('input', {
@@ -1642,13 +1644,13 @@
 					state.notice = T.saved;
 				}),
 		);
-		/** @param {Board['notes'][number]} n */
+		/** @param {BoardNote} n */
 		const note = (n) =>
 			h(
 				'p',
 				{ class: 'note' },
-				n.text,
-				n.by ? h('span', { class: 'muted' }, ` · ${who(n.by)}`) : null,
+				n.data.text ?? '',
+				h('span', { class: 'muted' }, ` · ${who(n.author.name)}`),
 			);
 		/** @param {BoardFrame} f */
 		const frameRow = (f) => {
@@ -1688,7 +1690,7 @@
 							`${f.w} px`,
 						].join(' · '),
 					),
-					...b.notes.filter((n) => n.near === f.id).map(note),
+					...notes.filter((n) => n.on === f.id).map(note),
 				),
 				href
 					? h(
@@ -1706,7 +1708,7 @@
 					: null,
 			);
 		};
-		const loose = b.notes.filter((n) => n.near === null);
+		const loose = notes.filter((n) => !b.frames.some((f) => f.id === n.on));
 		const owner = state.me?.role === 'owner';
 
 		return h(
@@ -2608,7 +2610,8 @@
 			proposalOf: (/** @type {number} */ n) => `proposta ${n}`,
 			goneShard: 'Shard eliminato',
 			notes: 'Note',
-			layoutHelp: 'La disposizione la decide chi compone la board, con Claude o dal terminale.',
+			layoutHelp:
+				'Per spostare le pagine, aggiungerne o scriverci accanto, apri la board: chi è del team la modifica lì, anche con Claude o dal terminale.',
 			title: 'Titolo',
 			boardRemoveHelp:
 				'Il link della board smette di funzionare, gli shard restano; si può ripristinare.',
@@ -2925,7 +2928,8 @@
 			proposalOf: (/** @type {number} */ n) => `proposal ${n}`,
 			goneShard: 'Deleted shard',
 			notes: 'Notes',
-			layoutHelp: 'The layout is up to whoever composes the board, with Claude or from a terminal.',
+			layoutHelp:
+				'To move pages, add some or write next to them, open the board: the team changes it there, or with Claude or from a terminal.',
 			title: 'Title',
 			boardRemoveHelp: 'The link of the board stops working, the shards stay; it can be restored.',
 			boardRemovedHelp: 'The link of the board answers as if it never existed; it can be restored.',

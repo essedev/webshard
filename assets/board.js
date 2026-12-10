@@ -548,7 +548,7 @@
 	function renderNotes() {
 		if (!board) return;
 		noteLayer.replaceChildren(
-			...board.notes.map((n) => {
+			...(board.notes ?? []).map((n) => {
 				const el = h(
 					'aside',
 					{ class: 'sticky' },
@@ -895,7 +895,7 @@
 				rects.push({ x0: s.x, y0: s.y, x1: s.x + s.w, y1: s.y + s.h });
 			for (const f of board.frames) rects.push(frameRect(f));
 			const drawn = noteLayer.children;
-			board.notes.forEach((n, i) => {
+			(board.notes ?? []).forEach((n, i) => {
 				const hgt = /** @type {HTMLElement | undefined} */ (drawn[i])?.offsetHeight ?? 160;
 				rects.push({ x0: n.x, y0: n.y, x1: n.x + n.w, y1: n.y + hgt });
 			});

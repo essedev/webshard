@@ -2,8 +2,9 @@
 
 D1 database `webshard`, binding `DB`, migrations in `migrations/` (`make db-migrate` applies them
 to the remote database, `make dev` to the local one, the tests to theirs). It holds comments and
-personal links, the team and its activity log: what a mock is and whether it is served stays in
-the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not at a table.
+personal links, the marks people leave on boards, the team and its activity log: what a mock is
+and whether it is served stays in the R2 manifest, so `mock_id` points at `_meta/<id>.json`, not
+at a table, and a board's id at `_boards/<id>.json`.
 
 ## labels
 
@@ -111,6 +112,9 @@ their name.
 | `request_id`       | TEXT    | the review page's id for the send; unique per mock when set, so a retry finds the comment                                        |
 | `proposal`         | INTEGER | the proposal it was written on, null on a version; such threads are always team-only                                             |
 
+A board's threads are comments too, with the board's id as `mock_id`, `version` 0, `page` empty
+and an anchor `{ board: { x, y, on } }` (docs/features/BOARDS.md).
+
 A thread takes `MAX(number) + 1` of its mock in the statement that inserts it, so two threads
 never share a number; a unique partial index on `(mock_id, number)` holds it. A reply copies
 `version`, `page` and `anchor` from the comment it answers, and only the comment
@@ -137,3 +141,34 @@ An event is written in the same batch as the change to the comment. Writing a co
 event: the comment row already records it.
 
 `rm --purge` deletes the rows of the mock in all three tables, like its files in R2.
+
+## board_marks
+
+Notes, strokes and arrows on a board. The board's layout stays in R2; a mark belongs to whoever
+made it, like a comment.
+
+| Column            | Type    | Notes                                                                                                                             |
+| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | TEXT    | primary key                                                                                                                       |
+| `board_id`        | TEXT    | indexed with `created_at`                                                                                                         |
+| `kind`            | TEXT    | `note`, `ink` or `arrow`                                                                                                          |
+| `data`            | TEXT    | JSON: a note's `text`, `color`, `w`; a stroke's `points`, `color`, `width`; an arrow's `from`, `to`, `color`; any may have `over` |
+| `x`, `y`          | REAL    | the origin, relative to what `on` names, or to the plane; 0 on arrows, whose ends say it                                          |
+| `on`              | TEXT    | the frame or note it is attached to; null on the plane                                                                            |
+| `author_key_hash` | TEXT    | SHA-256 of the key that made it                                                                                                   |
+| `author_name`     | TEXT    | the verified name, or the one the browser user typed                                                                              |
+| `reviewer_id`     | TEXT    | set when made through a personal link                                                                                             |
+| `member_id`       | TEXT    | set when made by a member: any of their keys changes it                                                                           |
+| `team_only`       | INTEGER | 1: hidden from anyone outside the team                                                                                            |
+| `request_id`      | TEXT    | the page's id for the send; unique per board when set, so a retry finds the mark                                                  |
+| `created_at`      | TEXT    |                                                                                                                                   |
+| `updated_at`      | TEXT    | changes when it moves or its data does                                                                                            |
+| `deleted_at`      | TEXT    | soft delete, by its author or the team; the history brings it back                                                                |
+
+## board_mark_events
+
+What happened to a mark after it was made: `edit` (a note's text, with the text it replaced in
+`detail.before`), `delete`, `restore`. Moves are not events. Columns as `comment_events`, with
+`board_id` and `mark_id` instead of `mock_id`, `thread_id` and `comment_id`.
+
+Purging a board deletes its rows here and its comments, with its layouts in R2.

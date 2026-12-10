@@ -43,24 +43,39 @@ import {
 import { signal } from './live';
 import {
 	type Board,
+	applyOps,
 	createBoard,
 	getBoard,
+	getRevision,
 	isBoardLive,
 	listBoards,
 	mutateBoard,
 	newBoard,
+	publicView,
 	purgeBoard,
-	replaceBoard,
+	putRevision,
 } from './boards';
+import {
+	createMark,
+	detachFrames,
+	importNotes,
+	listMarks,
+	markExists,
+	markHistory,
+	migrateNotes,
+	purgeMarks,
+} from './marks';
 import { claimLabel, origins } from './origins';
 import {
 	type CommentView,
 	type Identity,
+	createBoardComment,
 	createComment,
 	createReviewer,
 	deleteComment,
 	listComments,
 	listReviewers,
+	updateComment,
 	missingThreads,
 	purgeComments,
 	resolveThreads,
@@ -158,6 +173,8 @@ async function route(
 	if (parts[1] === 'team') return routeTeam(request, env, actor, parts[2], parts[3]);
 	if (parts[1] === 'boards' && parts.length <= 3)
 		return routeBoards(request, env, ctx, actor, url, parts[2]);
+	if (parts[1] === 'boards' && parts.length <= 6)
+		return routeBoardParts(request, env, ctx, actor, parts[2], parts[3], parts[4], parts[5]);
 	if (parts[1] === 'me' && parts.length === 2) {
 		if (request.method === 'GET') return json({ name: actorName(actor), role: actor.kind });
 		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
@@ -382,8 +399,9 @@ export async function pushVersion(
 }
 
 // Boards (boards.ts): list and create, read, replace the layout of, update, remove one. A layout
-// comes as JSON: `title`, `sections` (each with `frames`), `notes`, `order`; a replacement may
-// name the `rev` it started from, and is refused when the board changed since.
+// comes as JSON: `title`, `sections` (each with `frames`), `notes` (at creation only: they become
+// marks), `order`; a replacement may name the `rev` it started from, and is refused when the board
+// changed since. Finer changes go through `/ops`.
 async function routeBoards(
 	request: Request,
 	env: Env,
@@ -395,11 +413,10 @@ async function routeBoards(
 	const app = origins(env).app;
 	const bucket = env.MOCKS;
 	const now = new Date();
-	const boardView = (b: Board) => ({
-		...b,
-		url: `${app}/${b.id}/`,
-		live: isBoardLive(b, now),
-	});
+	const boardView = (b: Board) => {
+		const { history: _h, requests: _r, removed: _x, notes: _n, ...rest } = b;
+		return { ...rest, url: `${app}/${b.id}/`, live: isBoardLive(b, now) };
+	};
 	if (id === undefined) {
 		if (request.method === 'GET') {
 			const all = url.searchParams.get('all') === '1';
@@ -450,13 +467,15 @@ async function routeBoards(
 				id,
 				Object.keys(changed).length > 0 ? changed : null,
 			);
-			signal(env, ctx, id);
+			signalBoard(env, ctx, id, { kind: 'board' });
 			return json(boardView(done.board));
 		}
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
 				ownerOnly(actor);
 				await purgeBoard(bucket, id);
+				await purgeMarks(env.DB, id);
+				await purgeComments(env.DB, id);
 				await log(env.DB, actor, 'board.purge', id, { title: current.title });
 				return new Response(null, { status: 204 });
 			}
@@ -471,7 +490,7 @@ async function routeBoards(
 
 /**
  * A new board from a composer's layout (plus an optional `ttl`), stored and logged, as
- * `POST /_api/boards` and the MCP server make it.
+ * `POST /_api/boards` and the MCP server make it. The notes it came with become the composer's.
  */
 export async function composeBoard(
 	env: Env,
@@ -480,8 +499,18 @@ export async function composeBoard(
 	now = new Date(),
 ): Promise<Board> {
 	const ttl = parseTtl(body.ttl);
-	const b = await newBoard(env.MOCKS, body, actorName(actor), ttl ? expiry(now, ttl) : null);
+	const by = actorName(actor);
+	const { board: b, notes } = await newBoard(env.MOCKS, body, by, ttl ? expiry(now, ttl) : null);
 	await createBoard(env.MOCKS, b);
+	await putRevision(env.MOCKS, b);
+	const author = await memberIdentity(env.DB, actor, null);
+	if (author.kind === 'member') {
+		await importNotes(env.DB, b, notes, {
+			name: by,
+			memberId: author.member.id,
+			keyHash: author.keyHash,
+		});
+	}
 	await log(env.DB, actor, 'board.create', b.id, { title: b.title, frames: b.frames.length });
 	return b;
 }
@@ -498,12 +527,194 @@ export async function updateBoard(
 	id: string,
 	body: Record<string, unknown>,
 ): Promise<Board | null> {
-	const b = await replaceBoard(env.MOCKS, id, body, actorName(actor));
-	if (!b) return null;
-	await log(env.DB, actor, 'board.update', id, { rev: b.rev, frames: b.frames.length });
-	// Pages open on the board redraw it.
-	signal(env, ctx, id);
-	return b;
+	const { rev, ...layout } = body;
+	const done = await boardOps(env, ctx, actor, id, {
+		ops: [{ op: 'replace_layout', layout }],
+		rev,
+	});
+	if (!done) return null;
+	const failed = done.results.find((r) => !r.ok);
+	if (failed && !failed.ok) throw new BadRequest(failed.error);
+	return done.board;
+}
+
+/**
+ * Operations on a board's layout (`ops`, optionally the `rev` they were made on and a
+ * `requestId`), applied, logged when they start a step of the history, and announced to the pages
+ * open on the board. What hung on a frame that left stays where it was. Null when the board is gone.
+ */
+export async function boardOps(
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	id: string,
+	body: Record<string, unknown>,
+) {
+	const rev = body.rev === undefined || body.rev === null ? null : Number(body.rev);
+	if (rev !== null && !Number.isInteger(rev)) throw new BadRequest('rev must be a whole number');
+	if (body.requestId !== undefined && typeof body.requestId !== 'string') {
+		throw new BadRequest('invalid requestId');
+	}
+	const done = await applyOps(env.MOCKS, id, body.ops, actorName(actor), {
+		expectedRev: rev,
+		requestId: (body.requestId as string | undefined) ?? null,
+	});
+	if (!done) return null;
+	await detachFrames(env.DB, done.board, done.removedFrames);
+	if (done.newStep) {
+		const ops = done.board.history?.at(-1)?.ops ?? [];
+		await log(env.DB, actor, 'board.update', id, { rev: done.rev, ops: ops.slice(0, 5) });
+	}
+	signalBoard(env, ctx, id, { kind: 'layout', rev: done.rev });
+	return done;
+}
+
+/** Tells the pages open on a board what changed, so each reads it again with its own key. */
+export function signalBoard(
+	env: Env,
+	ctx: ExecutionContext,
+	id: string,
+	message: { kind: 'layout'; rev: number } | { kind: 'marks' | 'comments' | 'board' },
+): void {
+	signal(env, ctx, id, JSON.stringify(message));
+}
+
+// The parts of a board: its operations, its history and restoring a revision, its marks and its
+// comments, as the team reaches them through the API (the browser of a member, the CLI, the MCP
+// server). Guests reach marks and comments under `/_c/`.
+async function routeBoardParts(
+	request: Request,
+	env: Env,
+	ctx: ExecutionContext,
+	actor: Actor,
+	id: string,
+	part: string,
+	item: string | undefined,
+	sub: string | undefined,
+): Promise<Response> {
+	if (!isValidId(id)) return json({ error: 'not found' }, 404);
+	const board = await getBoard(env.MOCKS, id);
+	if (!board) return json({ error: 'not found' }, 404);
+	const app = origins(env).app;
+	if (part === 'ops' && item === undefined) {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		const done = await boardOps(env, ctx, actor, id, await readJson(request));
+		if (!done) return json({ error: 'not found' }, 404);
+		return json({ rev: done.rev, results: done.results });
+	}
+	if (part === 'revs' && sub === undefined) {
+		if (request.method !== 'GET') return methodNotAllowed('GET');
+		if (item === undefined) {
+			const identity = await memberIdentity(env.DB, actor, null);
+			return json({
+				rev: board.rev,
+				revisions: [...(board.history ?? [])].reverse(),
+				marks: await markHistory(env.DB, id, identity),
+			});
+		}
+		if (!/^[1-9]\d{0,8}$/.test(item)) return json({ error: 'not found' }, 404);
+		const snap = await getRevision(env.MOCKS, id, Number(item));
+		if (!snap) return json({ error: `revision ${item} is not kept` }, 404);
+		return json({
+			...snap,
+			view: await publicView(env.MOCKS, { ...board, ...snap }, app, true),
+		});
+	}
+	if (part === 'restore' && item === undefined) {
+		if (request.method !== 'POST') return methodNotAllowed('POST');
+		const body = await readJson(request);
+		const done = await boardOps(env, ctx, actor, id, {
+			ops: [{ op: 'restore', rev: body.rev }],
+			requestId: body.requestId,
+		});
+		if (!done) return json({ error: 'not found' }, 404);
+		return json({ rev: done.rev });
+	}
+	if (part === 'marks' && item === undefined && sub === undefined) {
+		const identity = await memberIdentity(env.DB, actor, null);
+		await migrateNotes(env.DB, env.MOCKS, board);
+		if (request.method === 'GET') return json({ marks: await listMarks(env.DB, board, identity) });
+		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+		if (!isBoardLive(board)) return json({ error: 'the board was removed or has expired' }, 410);
+		const mark = await createMark(env.DB, board, identity, await readJson(request));
+		signalBoard(env, ctx, id, { kind: 'marks' });
+		return json(mark, 201);
+	}
+	if (part === 'comments') {
+		const identity = await memberIdentity(env.DB, actor, null);
+		if (item === undefined) {
+			if (request.method === 'GET') {
+				return json({ comments: await listComments(env.DB, id, { kind: 'all' }) });
+			}
+			if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+			if (!isBoardLive(board)) return json({ error: 'the board was removed or has expired' }, 410);
+			const comment = await createBoardComment(
+				env.DB,
+				id,
+				identity,
+				await readJson(request),
+				async (on) =>
+					board.frames.some((f) => f.id === on) || (await markExists(env.DB, id, on, identity)),
+			);
+			announceBoardComment(env, ctx, board, comment);
+			return json(comment, 201);
+		}
+		if (sub === 'replies') {
+			if (request.method !== 'POST') return methodNotAllowed('POST');
+			if (!/^[1-9]\d{0,8}$/.test(item)) return json({ error: 'not found' }, 404);
+			const thread = await threadByNumber(env.DB, id, Number(item));
+			if (!thread) return json({ error: `no thread numbered ${item}` }, 404);
+			const body = await readJson(request);
+			const comment = await createBoardComment(
+				env.DB,
+				id,
+				await memberIdentity(env.DB, actor, body.name),
+				{ parent: thread, body: body.body },
+				async () => false,
+			);
+			await log(env.DB, actor, 'comment.reply', id, { thread: Number(item) });
+			announceBoardComment(env, ctx, board, comment);
+			return json(comment, 201);
+		}
+		if (sub !== undefined) return json({ error: 'not found' }, 404);
+		if (request.method === 'PATCH') {
+			// A thread by its number (the CLI, the MCP server) or a comment by its id.
+			const target = /^[1-9]\d{0,8}$/.test(item)
+				? await threadByNumber(env.DB, id, Number(item))
+				: item;
+			if (!target) return json({ error: 'not found' }, 404);
+			const comment = await updateComment(env.DB, id, target, identity, await readJson(request));
+			if (!comment) return json({ error: 'not found' }, 404);
+			signalBoard(env, ctx, id, { kind: 'comments' });
+			return json(comment);
+		}
+		if (request.method === 'DELETE') {
+			if (!(await deleteComment(env.DB, id, item, { owner: actorName(actor) }))) {
+				return json({ error: 'not found' }, 404);
+			}
+			await log(env.DB, actor, 'comment.delete', id, { comment: item });
+			signalBoard(env, ctx, id, { kind: 'comments' });
+			return new Response(null, { status: 204 });
+		}
+		return methodNotAllowed('PATCH, DELETE');
+	}
+	return json({ error: 'not found' }, 404);
+}
+
+/** Signals and announces a new comment on a board, as the review page does for a shard's. */
+export function announceBoardComment(
+	env: Env,
+	ctx: ExecutionContext,
+	board: Board,
+	comment: CommentView,
+): void {
+	signalBoard(env, ctx, board.id, { kind: 'comments' });
+	notifyComment(
+		env,
+		ctx,
+		{ id: board.id, label: board.title, url: `${origins(env).app}/${board.id}/` },
+		comment,
+	);
 }
 
 /** The board after it is removed (kept, restorable), or null when it is gone. */
@@ -520,7 +731,7 @@ export async function removeBoard(
 	});
 	if (!done) return null;
 	await log(env.DB, actor, 'board.remove', id);
-	signal(env, ctx, id);
+	signalBoard(env, ctx, id, { kind: 'board' });
 	return done.board;
 }
 
