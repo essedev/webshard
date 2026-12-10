@@ -71,7 +71,7 @@ with `?embed=1`) for whoever has the link, and a title for each frame: the compo
 shard's name (the last part of its label without the extension, or the folder above an index
 page, never a local path) with the page when it is not the entry. For anyone not on the team the
 frames holding a proposal are not there at all, nor their notes, arrows and steps, and the row
-closes the gap; for the team such a frame says whose proposal it is, whether it conflicts with the
+closes the gap, its section narrowed to the frames it still holds; for the team such a frame says whose proposal it is, whether it conflicts with the
 latest version, and once accepted shows the version it became. `/_c/<id>/live` signals a change
 of layout to open pages. The review page may be framed by its own origin only
 (`frame-ancestors 'self'`), which is what lets a board embed it.
