@@ -6,13 +6,15 @@
 		"dev": "wrangler dev",
 		"deploy": "wrangler deploy",
 		"test": "vitest run",
-		"typecheck": "tsc --noEmit -p . && tsc --noEmit -p test && tsc --noEmit -p cli && tsc --noEmit -p tsconfig.assets.json",
+		"typecheck": "tsc --noEmit -p . && tsc --noEmit -p test && tsc --noEmit -p cli && tsc --noEmit -p tsconfig.assets.json && tsc --noEmit -p e2e",
+		"e2e": "playwright test",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
 		"cf-typegen": "wrangler types"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "^1.4.3",
+		"@playwright/test": "^1.66.1",
 		"@types/node": "^26.6.6",
 		"prettier": "^3.9.10",
 		"typescript": "^5.5.2",

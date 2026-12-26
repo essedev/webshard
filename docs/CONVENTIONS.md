@@ -9,12 +9,18 @@ The rules of this repository.
   served goes through `notFound()`, so the 404 stays identical in every case.
 - Tests: integration against a local R2 through `SELF.fetch`, never a mocked bucket. The pure
   logic of the CLI lives in `cli/lib.ts` and is tested there.
-- The review page's overlay (`assets/review.css`) has one scale, set as tokens on `.chrome`:
+- What only a browser can tell (gestures, undo, a network that fails, live updates) is tested in
+  `e2e/` with Playwright, on a Worker of its own with its own data (`make e2e`). A test makes what
+  it needs through the API, opens pages with `visit`, and fails on any error in the console it did
+  not declare with `provoked`.
+- The review page's overlay (`assets/review.css`) has one scale, set as tokens on `:root`:
   controls 32px high with radius 8, as in the bar; boxes padded 12 with radius 20, so inner
   corners run parallel to outer ones. A thread's number in the overlay takes the state color of
   its pin in `assets/frame.js`. Type and color are inherited from `.chrome`, never set with a
   font shorthand on every element. Where the pointer is coarse the controls of the boxes grow to
   40px and their fields to 16px (iOS zooms below that): the one exception to the scale.
+- The board (`assets/board.css`) takes the same tokens from `review.css`; its tools, used without
+  looking, are 40px, and 48 where the pointer is coarse.
 - The management page (`assets/app.css`) shares the overlay's tokens and its 32px controls with
   radius 8; its cards are padded 16 with radius 12. Choices are a button with a list
   (`menuButton`) or a `button[role=switch]`, never a native select or checkbox, and a

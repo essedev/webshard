@@ -38,6 +38,11 @@ format: ## Prettier on everything
 lint: ## Prose language: English outside README.it.md (scripts/check-prose.py)
 	python3 scripts/check-prose.py
 
+e2e: ## The board in a real browser (Chromium, and WebKit as a phone), on a Worker of its own
+	pnpm exec playwright install --only-shell chromium
+	pnpm exec playwright install webkit
+	pnpm e2e
+
 check: ## The full run: format, prose language, typecheck, tests
 	pnpm format:check
 	$(MAKE) lint
@@ -50,7 +55,7 @@ types: ## Regenerate worker-configuration.d.ts after a change to wrangler.jsonc
 db-migrate: ## Apply migrations/ to the remote D1 database
 	pnpm exec wrangler d1 migrations apply webshard --remote
 
-deploy: deploy-config check db-migrate ## Deploy the Worker, after a green check and the migrations
+deploy: deploy-config check e2e db-migrate ## Deploy the Worker, after a green check, the browser tests and the migrations
 	pnpm exec wrangler deploy
 
 deploy-config:
@@ -60,4 +65,4 @@ deploy-config:
 logs: ## Live logs of the deployed Worker
 	pnpm exec wrangler tail
 
-.PHONY: help install skill dev test typecheck format lint check types db-migrate deploy deploy-config logs
+.PHONY: help install skill dev test typecheck format lint e2e check types db-migrate deploy deploy-config logs

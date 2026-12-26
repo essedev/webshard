@@ -46,7 +46,8 @@ Everything a person reads (the management page, the CLI output, the READMEs) cal
 ## Commands
 
 `make help` lists them. `make dev` (Worker on :4630), `make check` (format, prose language,
-typecheck, tests), `make deploy` (runs `check` first), `make logs`, `make skill` (links
+typecheck, tests), `make e2e` (the board in a real browser, on a Worker of its own at :4631),
+`make deploy` (runs `check`, `e2e` and the migrations first), `make logs`, `make skill` (links
 `skills/webshard` for the agents installed on the machine).
 
 ## Gotchas
