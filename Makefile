@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
 help: ## List the targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 install: ## Dependencies, and the `shard` command in ~/.local/bin
 	pnpm install
@@ -29,7 +29,7 @@ dev: ## Worker locally on :4630, simulated R2 and D1, token in .dev.vars
 test: ## Tests of the Worker (local R2) and the CLI
 	pnpm test
 
-typecheck: ## tsc on the Worker, the tests, the CLI and the overlay
+typecheck: ## tsc on the Worker, the tests, the CLI, the pages and the browser tests
 	pnpm typecheck
 
 format: ## Prettier on everything

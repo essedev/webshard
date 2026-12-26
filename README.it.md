@@ -186,8 +186,8 @@ modificati che mostra cosa dicevano prima (solo all'autore e al team). Nei comme
 risposte centrali si comprimono, un invio non riuscito resta sotto il campo con Riprova, e sul
 telefono il commento si apre come un pannello dal basso.
 
-Per ricevere altrove l'avviso dei commenti nuovi si imposta `WEBHOOK_URL` con
-`wrangler secret put`, più `WEBHOOK_SECRET` se si vuole il corpo firmato
+Per ricevere altrove l'avviso dei commenti nuovi e di ogni passaggio di una proposta si imposta
+`WEBHOOK_URL` con `wrangler secret put`, più `WEBHOOK_SECRET` se si vuole il corpo firmato
 (`X-Webshard-Signature: sha256=<hmac>`).
 
 ### Con un agent
@@ -272,25 +272,26 @@ shard board restore <board>
 
 `<board>` è un file di board già pubblicato, un link o un id. La board la compone una persona o
 un agent, e il server la dispone: le sezioni in righe, le note accanto al riquadro a cui si
-riferiscono, le frecce ricavate dai link fra le pagine. Dopo, il team cambia la disposizione con
-delle operazioni (spostare, ridimensionare, aggiungere una pagina, rinominare una sezione),
-ognuna una revisione che si può ripristinare, mentre chiunque abbia il link ci lascia note,
-disegni e commenti, che restano suoi. Con `--order` i riquadri diventano una sequenza. Nel
-browser ci si sposta e si fa zoom, si clicca un riquadro per usarlo (commentare, aprire una
-proposta, seguirne i link) e, se la board ha un ordine, la si riproduce dall'inizio; la barra in
-basso aggiunge note, tratti a penna, frecce e commenti in qualunque punto del piano, e a chi è
-nel team permette di spostare e ridimensionare i riquadri, aggiungere pagine e sezioni,
-scegliere l'ordine di lettura e guardare o ripristinare la cronologia. Ogni riquadro è la pagina
-di revisione dello shard, quindi commenti e proposte funzionano anche lì dentro, e mostra lo
-shard dal vivo: una versione nuova compare subito sulla board, a meno che il riquadro non ne
-fissi una. I riquadri con una proposta, con tutto quello che c'è sopra, non compaiono a chi non
-è nel team, per cui una board pensata per un cliente non deve contarci; tutte le altre note le
-legge chiunque abbia il link. A chi non è nel team la board apre solo le pagine che mostra,
-ognuna nella versione mostrata: non dà mai i link dei suoi shard, e l'accesso finisce con la
-board. Se qualcuno ha modificato la board dopo il tuo ultimo push o pull, ripubblicare il file
-viene rifiutato: `shard board pull` scarica la disposizione attuale (con `--force` la si
-sovrascrive comunque); le note di un file contano solo quando crea una board nuova. Il formato
-JSON e le operazioni sono descritti in [docs/features/BOARDS.md](docs/features/BOARDS.md).
+riferiscono, le frecce ricavate dai link fra le pagine. Con `--order` i riquadri diventano una
+sequenza, che il browser riproduce. Se qualcuno ha modificato la board dopo il tuo ultimo push o
+pull, ripubblicare il file viene rifiutato: `shard board pull` scarica la disposizione attuale
+(con `--force` la si sovrascrive comunque); le note di un file contano solo quando crea una
+board nuova. Il formato JSON e le operazioni sono descritti in
+[docs/features/BOARDS.md](docs/features/BOARDS.md).
+
+Nel browser ci si sposta, si fa zoom e si clicca un riquadro per usarlo: ognuno è la pagina di
+revisione dello shard, quindi lì dentro funzionano commenti, proposte e link, e segue lo shard a
+ogni versione nuova, a meno che non ne fissi una. Chiunque abbia il link lascia note, tratti a
+penna, frecce e commenti in qualunque punto del piano, e restano suoi. Il team può anche
+spostare e ridimensionare i riquadri, aggiungere pagine e sezioni e scegliere l'ordine di
+lettura; ogni modifica è una revisione, che si può riguardare e ripristinare.
+
+Un ospite riceve il link della board e niente di più. Da un riquadro raggiunge le pagine di
+quello shard, nella versione mostrata: tutte, non solo quella messa sulla board, perché i suoi
+link devono funzionare, quindi una pagina che un cliente non deve vedere non va messa in quello
+shard. Non riceve mai il link dello shard, le altre versioni o le proposte: un riquadro con una
+proposta, con tutto quello che c'è sopra, per lui non esiste. Le note che non sono segnate come
+solo team le legge anche lui. L'accesso finisce quando la board viene rimossa.
 
 ### Team
 
@@ -318,10 +319,10 @@ definitiva.
 della CLI, fatto dal browser.
 
 Elenca gli shard con i commenti e le proposte aperte (con ricerca, filtri e venti per pagina),
-mostra di ognuno versioni, proposte, link, impostazioni e ospiti, elenca le board, gestisce il
-team e mostra il registro delle attività. Trascinandoci sopra un file o una cartella si pubblica
-uno shard nuovo, oppure una versione o una proposta per lo shard aperto. Un browser entra con un
-invito monouso, e `shard team link` ne crea uno per un tuo dispositivo.
+mostra di ognuno versioni, proposte, link, impostazioni e ospiti, elenca le board con i loro
+ospiti, gestisce il team e mostra il registro delle attività. Trascinandoci sopra un file o una
+cartella si pubblica uno shard nuovo, oppure una versione o una proposta per lo shard aperto. Un
+browser entra con un invito monouso, e `shard team link` ne crea uno per un tuo dispositivo.
 
 ### MCP
 

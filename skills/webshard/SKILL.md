@@ -106,9 +106,11 @@ whatever hangs on them, are seen by the team only: a client opening the board do
 so a board for a client never relies on them. Notes are public: everyone with the link reads
 them, so never put in a note what a client must not read.
 
-A client who gets the board's link sees only the pages on it, not the shards' other versions or
-links: send that link alone. `shard invite <board> <name>` makes a personal one, so their name is
-verified on the board and in its pages; a personal link of a shard does not count on a board.
+A client who gets the board's link reaches the shards on it only at the version shown, without
+their own links, other versions or proposals: send that link alone. They can open every page of
+that version, not only the ones on the board, so never leave in a shard a page they must not
+see. `shard invite <board> <name>` makes a personal link, so their name is verified on the board
+and in its frames; a personal link of a shard does not count on a board.
 
 People change a board in the browser too: the team moves and adds pages, anyone with the link
 leaves notes, drawings and comments. Before changing a board, read it with

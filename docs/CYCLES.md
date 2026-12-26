@@ -9,8 +9,8 @@ Deployed the same day, with the board as a workspace from the cycle before. Goal
 go to a client without handing out its shards, and that loses nothing when the network or another
 person gets in the way.
 
-- **A guest gets the pages, not the shards**: outside the team each frame is served through the
-  board, on the version it shows, under the board's keys and personal links, and it ends with the
+- **A guest gets one version, not the shard**: outside the team each frame is served through the
+  board, with the pages of the version it shows and no other, under the board's keys and personal links, and it ends with the
   board. A frame that follows its shard moves on to a new version once nothing is being written in
   it. Boards have personal links of their own (`shard invite <board> <name>`).
 - **Safer writes**: writes go out one at a time and reads wait for them, a failed one is offered

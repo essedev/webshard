@@ -122,9 +122,10 @@ targets other than Cloudflare, and hosting anything that needs a server of its o
 ## 17. A board's link opens its pages, not their shards
 
 Active, 2026-12-26. Sending a client a board must not hand out the shards on it, with their other
-versions and their own links. Outside the team a frame is served through the board
-(`/<board>~<frame>/`), on the version it shows, under the board's identities, and it ends with the
-board, the frame or the shard. Handing out the shards' links was simpler and was what boards did at
-first; a token per frame was dropped because it would be one more secret to revoke. What follows:
-nothing a guest receives may name a shard's id, and a personal link holds for the board or for the
-shard it was made on, never for both ([features/BOARDS.md](features/BOARDS.md#what-a-guest-reaches)).
+versions and their own links. Outside the team a frame opens its shard only at the version it shows,
+under the board's identities, and it ends with the board, the frame or the shard. Handing out the
+shards' links was simpler and was what boards did at first; a token per frame was dropped because it
+would be one more secret to revoke. What follows: nothing a guest receives may name a shard's id,
+and a personal link holds for the board or for the shard it was made on, never for both. The other
+pages of that version stay reachable, so the links between them work
+([features/BOARDS.md](features/BOARDS.md#what-a-guest-reaches)).

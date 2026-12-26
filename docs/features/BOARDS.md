@@ -30,7 +30,7 @@ guest cannot move the pages they were shown, but can circle them and write next 
 			"title": "Varianti per il thread #3",
 			"frames": [
 				{ "id": "now", "shard": "<id or link>" },
-				{ "id": "p1", "shard": "<id or link>", "proposal": 1, "title": "Proposta di Alessandro" }
+				{ "id": "p1", "shard": "<id or link>", "proposal": 1, "title": "Proposta di Anna" }
 			]
 		},
 		{
@@ -65,12 +65,14 @@ guest cannot move the pages they were shown, but can circle them and write next 
 
 ## What a guest reaches
 
-Outside the team, a board opens the pages it shows and nothing else of their shards. A guest never
-receives a shard's id: each frame is at `/<board>~<frame>/<path>`, and the same segment stands for
-the id on the content host and under `/_c/` (`comments`, `live`). Through it there is only the
-version the frame shows: no other version, no proposal, no list of versions beyond that one. It
-stops answering when the board, the frame or the shard goes away. The team gets the shards' own
-links, since it can open them anyway.
+Outside the team, a frame opens its shard at the version it shows: every page of that version, not
+only the one on the board, since the links between pages must work. A page a guest must not see does
+not belong in that shard. Nothing else of the shard is reachable. A guest never receives a shard's
+id: each frame is at `/<board>~<frame>/<path>`, and the same segment stands for the id on the
+content host and under `/_c/` (`comments`, `live`). Through it there is only the version the frame
+shows: no other version, no proposal, no list of versions beyond that one. It stops answering when
+the board, the frame or the shard goes away. The team gets the shards' own links, since it can open
+them anyway.
 
 - **Identity** is the board's: the browser's key, or a personal link, made with
   `shard invite <board> <name>` or from the board's Ospiti tab in the management page, which gives

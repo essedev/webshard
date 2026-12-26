@@ -177,8 +177,9 @@ opens what it said before (for its author and the team only). A long thread fold
 replies, a send that fails stays under its field with a Retry, and on a phone the thread opens
 as a sheet from the bottom.
 
-To hear about new comments elsewhere, set `WEBHOOK_URL` (and `WEBHOOK_SECRET` to sign the body,
-`X-Webshard-Signature: sha256=<hmac>`) with `wrangler secret put`.
+To hear about new comments and every step of a proposal elsewhere, set `WEBHOOK_URL` (and
+`WEBHOOK_SECRET` to sign the body, `X-Webshard-Signature: sha256=<hmac>`) with
+`wrangler secret put`.
 
 ### With an agent
 
@@ -259,22 +260,24 @@ shard board restore <board>
 
 `<board>` is a board file pushed, a link or an id. A board is composed, by you or an agent, and the
 server places it: sections in rows, notes next to the frame they are about, arrows from the links
-between its pages. Afterwards the team changes the layout by operations (move, resize, add a page,
-rename a section), each one a revision that can be brought back, while anyone with the link leaves
-notes, drawings and comments on it, which stay theirs. `--order` makes the frames a sequence. In the
-browser you move around it and zoom, click a frame to use it (comment, open a proposal, follow its
-links), and play it in order when it has one; the toolbar at the bottom adds notes, pen strokes,
-arrows and comments anywhere on the plane, and for the team moves and resizes frames, adds pages and
-sections, sets the reading order and keeps a history to look at and restore. Each frame is the
-shard's review page, so comments and proposals work inside it, and it shows the shard live: a new
-version appears on the board unless the frame pins one. A frame holding a proposal, with whatever
-hangs on it, is left out for whoever is not on the team, so a board for a client does not rely on
-them; every other note is read by everyone with the link. Outside the team a board opens only the
-pages it shows, each at the version it shows: it never gives the links of its shards, and access
-ends with the board. A board file pushed again is refused when someone changed the board since it
-was pushed or pulled: `shard board pull` gets the current layout (`--force` replaces it anyway); the
-notes of a file count only when it makes a new board. The JSON layout and the operations are in
+between its pages. `--order` makes the frames a sequence, which the browser plays. A board file
+pushed again is refused when someone changed the board since it was pushed or pulled:
+`shard board pull` gets the current layout (`--force` replaces it anyway); the notes of a file count
+only when it makes a new board. The JSON layout and the operations are in
 [docs/features/BOARDS.md](docs/features/BOARDS.md).
+
+In the browser you move around it and zoom, and click a frame to use it: each one is the shard's
+review page, so comments, proposals and links work inside it, and it follows the shard to every new
+version unless it pins one. Anyone with the link leaves notes, pen strokes, arrows and comments
+anywhere on the plane, which stay theirs. The team also moves and resizes frames, adds pages and
+sections and sets the reading order; every change is a revision, to look at and restore.
+
+A guest gets the board's link and nothing more. Through a frame they reach the pages of that shard,
+at the version it shows: all of them, not only the one on the board, since its links must work, so a
+page a client must not see does not belong in that shard. They never get the shard's own link, its
+other versions or its proposals: a frame holding a proposal, with whatever hangs on it, is not there
+for them. Every note that is not marked team only is theirs to read. Access ends when the board is
+removed.
 
 ### Team
 
@@ -301,10 +304,10 @@ the owner, except for managing the team and purging.
 the CLI, in the browser.
 
 It lists the shards with their open threads and proposals (searchable, filtered, twenty to a
-page), shows each one with its versions, proposals, link, settings and guests, lists the boards,
-manages the team and reads the activity log. Dropping a file or a folder on it publishes a new
-shard, or a new version or a proposal for the shard on screen. A browser gets in through a
-one-time invite: `shard team link` makes one for a device of yours.
+page), shows each one with its versions, proposals, link, settings and guests, lists the boards
+with their guests, manages the team and reads the activity log. Dropping a file or a folder on
+it publishes a new shard, or a new version or a proposal for the shard on screen. A browser gets
+in through a one-time invite: `shard team link` makes one for a device of yours.
 
 ### MCP
 
