@@ -178,6 +178,7 @@ A comment on a page inside a frame is the shard's, written in the frame as on th
 | `GET`, `POST /_api/boards/<id>/comments`      | the threads; a new one or a reply (`parent`)                    |
 | `POST /_api/boards/<id>/comments/<n>/replies` | a reply to thread `n`                                           |
 | `PATCH /_api/boards/<id>/comments/<n or id>`  | `resolved`, `body`                                              |
+| `DELETE /_api/boards/<id>/comments/<id>`      | deletes a comment                                               |
 
 In the browser, `/_c/<id>/board` gives, for whoever has the link, the layout with the address of
 each frame (the review page with `?embed=1`, at the board's own address for a guest), its marks, its

@@ -3,9 +3,29 @@
 What each unit of work delivered, newest first. The decisions it left are in
 [DECISIONS.md](DECISIONS.md), what comes next in [ROADMAP.md](ROADMAP.md).
 
+## 2026-12-26: a board for clients, and safe to write on
+
+Deployed the same day, with the board as a workspace from the cycle before. Goal: a board that can
+go to a client without handing out its shards, and that loses nothing when the network or another
+person gets in the way.
+
+- **A guest gets the pages, not the shards**: outside the team each frame is served through the
+  board, on the version it shows, under the board's keys and personal links, and it ends with the
+  board. A frame that follows its shard moves on to a new version once nothing is being written in
+  it. Boards have personal links of their own (`shard invite <board> <name>`).
+- **Safer writes**: writes go out one at a time and reads wait for them, a failed one is offered
+  again only while nothing newer took its place, undo picks up where the network cut it, and
+  written text is never dropped.
+- **Sections and reading order** are made in the browser too, and a removed frame comes back as it
+  was, even when its shard is gone.
+- **Browser tests** (`make e2e`): the board in Chromium for members and guests and in WebKit as a
+  phone, on a Worker of its own, run before every deploy.
+
+Decision: #17 (a board's link opens its pages, not their shards).
+
 ## 2026-12-10: the board becomes a workspace
 
-Built on `main`, not deployed yet. Goal: a board people work on, not only one an agent composes
+Deployed on 2026-12-26. Goal: a board people work on, not only one an agent composes
 ([features/BOARDS.md](features/BOARDS.md)).
 
 - **Layout by operations**: move, resize, add a page, sections, order, restore, applied on the
@@ -24,7 +44,7 @@ Built on `main`, not deployed yet. Goal: a board people work on, not only one an
 
 ## 2026-12-09: proposals, boards, the MCP server, and a round with simulated users
 
-Built on `main`, not deployed yet.
+Deployed on 2026-12-10.
 
 - **Proposals** ([features/PROPOSALS.md](features/PROPOSALS.md)), asked for by a colleague: a team
   member offers a version on the same link, answering comments; the server merges it onto every

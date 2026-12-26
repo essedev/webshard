@@ -23,7 +23,9 @@ webshard does not ask which, and serves and comments them the same way.
     `entry`, `files`, `createdAt`, `message`, `dir`, `from`, `by`, `fromProposal`),
     `proposals` ([features/PROPOSALS.md](features/PROPOSALS.md)), `comments`, `createdAt`,
     `updatedAt`, `expiresAt`, `deletedAt`. `from` maps a file to the directory that already
-    holds its bytes, so an unchanged image is stored once.
+    holds its bytes, so an unchanged image is stored once;
+  - `_boards/<id>.json` and `_board-revs/<id>/<rev>.json`: the layout of a board and of its
+    revisions ([features/BOARDS.md](features/BOARDS.md)).
 - **Durable Objects**, class `MockRoom`, one per mock (SQLite-backed, the kind the free plan
   offers), and one per board: the pages open on it, as hibernating WebSockets, to tell when something
   changed.
@@ -42,7 +44,8 @@ webshard does not ask which, and serves and comments them the same way.
   local file is which id: pushing the same file again updates the same link. The `--with` paths
   of each file are kept in `with.json` next to it, and in `bases.json` the version each local
   copy came from, with the hashes of its files, so a push names its base and `shard pull` knows
-  whether the copy changed.
+  whether the copy changed. `boards.json` does the same for board files: the board each one made
+  and the revision last read.
 - **MCP server** (`src/mcp.ts`, `src/oauth.ts`) at `/mcp` on the app origin, Streamable HTTP, on
   the same functions as `/_api`: a bearer with the owner's token or a member key, or OAuth for
   claude.ai through Cloudflare's Workers OAuth Provider, which keeps clients and grants in the
@@ -103,9 +106,10 @@ webshard does not ask which, and serves and comments them the same way.
   path on both sides, and a mock host serves only the mock whose manifest names it. One level
   below the domain is the only depth Universal SSL covers for free. The review page holds the
   keys and talks to the API under a strict Content Security Policy, frames only its mock's
-  origin, spelled out since a CSP wildcard covers whole labels only, and cannot be framed; a mock may be
-  framed only by the review page, and its frame is sandboxed. Neither side can read the other:
-  they exchange `postMessage`, each checking the sender's window and origin.
+  origin, spelled out since a CSP wildcard covers whole labels only, and may be framed only by a
+  board of its own origin; a mock may be framed only by the review page, and its frame is
+  sandboxed. Neither side can read the other: they exchange `postMessage`, each checking the
+  sender's window and origin.
 - **The frame script**: `HTMLRewriter` appends `frame.js` to every HTML page served on a mock's
   origin (the file in R2 stays as uploaded). It reports the page, version and title on show, so
   the address bar and the title of the review page follow navigation inside the mock, and with
@@ -189,7 +193,8 @@ webshard does not ask which, and serves and comments them the same way.
   the version with its message and resolves those threads with it, so each one tells its
   reviewers how it was closed. `shard reply <n>` answers a thread left out. The export is the
   agent's input; the skill in `skills/webshard/` is the cycle for it to follow. A webhook
-  (`WEBHOOK_URL`, signed with `WEBHOOK_SECRET`) gets every new comment.
+  (`WEBHOOK_URL`, signed with `WEBHOOK_SECRET`) gets every new comment and every step of a
+  proposal.
 - **Writes from the public side**: with comments on, the link also lets people write. Writes are
   rate limited per mock and address (20 a minute, approximate by design), a mock holds at most
   2000 comments, bodies at most 4000 characters, anchors at most 2 KB.

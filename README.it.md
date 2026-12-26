@@ -103,7 +103,7 @@ pipe e non compare mai a schermo:
 ```bash
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
-make deploy                       # i controlli, le migrazioni di D1, poi il Worker
+make deploy                       # i controlli, i test nel browser, le migrazioni di D1, poi il Worker
 printf %s "$TOKEN" | shard login --url https://webshard.example --name "Il tuo nome"
 unset TOKEN
 ```
@@ -359,6 +359,7 @@ facoltativi `entry`, `label`, `ttl`, `message`, `resolves` (`1,3`) e, in un push
 ```bash
 make dev        # il Worker su :4630, gli shard su <label>.localhost:4630, R2 e D1 locali
 make check      # format, lingua della prosa, typecheck, test
+make e2e        # la board in un browser vero (installa Chromium e WebKit)
 make types      # rigenera worker-configuration.d.ts dopo una modifica a wrangler.jsonc
 make logs       # i log in tempo reale del Worker in produzione
 make help       # tutti i target
@@ -370,11 +371,9 @@ L'autore lo usa ogni giorno per condividere concept di design e documenti con cl
 su un solo account Cloudflare. È pensato per un piccolo team: un token del proprietario, una
 chiave per ogni dispositivo dei membri, nessun account.
 
-- **In produzione** (dal 9 dicembre 2026): versioni, commenti e link personali, origini isolate,
-  il team, la pagina di gestione, gli aggiornamenti dal vivo e il giro di revisione con un agent.
-- **Pronto su `main` ma non ancora in produzione**: le proposte (con i push che dichiarano la
-  versione di partenza e `shard pull`), le board e il server MCP. Questo README descrive `main`:
-  per usarli serve un Worker pubblicato da lì.
+Tutto quello che è descritto qui è in produzione dal 26 dicembre 2026: le versioni, i commenti, il
+team e la pagina di gestione, il giro di revisione con un agent, le proposte, le board e il server
+MCP.
 
 Cosa viene adesso è in [docs/ROADMAP.md](docs/ROADMAP.md), cosa potrebbe venire dopo in
 [docs/BACKLOG.md](docs/BACKLOG.md).

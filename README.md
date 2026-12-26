@@ -99,7 +99,7 @@ reaches the screen:
 ```bash
 TOKEN=$(openssl rand -hex 32)
 printf %s "$TOKEN" | pnpm exec wrangler secret put UPLOAD_TOKEN
-make deploy                       # the checks, the D1 migrations, then the Worker
+make deploy                       # the checks, the browser tests, the D1 migrations, then the Worker
 printf %s "$TOKEN" | shard login --url https://webshard.example --name "Your name"
 unset TOKEN
 ```
@@ -339,6 +339,7 @@ The CLI, the management page and the MCP server all use `/_api`, which scripts c
 ```bash
 make dev        # the Worker on :4630, shards on <label>.localhost:4630, local R2 and D1
 make check      # format, prose language, typecheck, tests
+make e2e        # the board in a real browser (installs Chromium and WebKit)
 make types      # regenerate worker-configuration.d.ts after a change to wrangler.jsonc
 make logs       # live logs of the deployed Worker
 make help       # every target
@@ -350,11 +351,8 @@ In daily use by its author to share design concepts and documents with clients a
 on a single Cloudflare account. Built for a small team: one owner token, a key per member
 device, no accounts.
 
-- **Deployed** (2026-12-09): versions, comments and personal links, isolated origins, the team,
-  the management page, live updates and the review loop with an agent.
-- **Built on `main`, not deployed yet**: proposals (with pushes that name their base and
-  `shard pull`), boards and the MCP server. This README describes `main`: they need a Worker
-  deployed from it.
+Everything described here is deployed as of 2026-12-26: versions, comments, the team and the
+management page, the loop with an agent, proposals, boards and the MCP server.
 
 What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md), and what may come after in
 [docs/BACKLOG.md](docs/BACKLOG.md).

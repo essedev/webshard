@@ -142,7 +142,8 @@ What happened to a thread's comments after they were written. Rows are only adde
 An event is written in the same batch as the change to the comment. Writing a comment is not an
 event: the comment row already records it.
 
-`rm --purge` deletes the rows of the mock in all three tables, like its files in R2.
+`rm --purge` deletes the mock's rows in `comments`, `comment_events`, `reviewers` (with the exception
+above) and `labels`, like its files in R2.
 
 ## board_marks
 
