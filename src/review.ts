@@ -5,20 +5,33 @@
 // link does not.
 
 import {
+	type CommentView,
 	type Identity,
 	createBoardComment,
 	createComment,
 	deleteComment,
 	identify,
 	listComments,
+	listVersionComments,
+	onVersion,
+	seesTeam,
 	threadHistory,
+	throughFrame,
 	updateComment,
 } from './comments';
 import { createMark, deleteMark, listMarks, markExists, migrateNotes, updateMark } from './marks';
-import { PUBLIC_HEADERS, json, methodNotAllowed, notFound, readJson, withErrors } from './http';
+import {
+	BadRequest,
+	PUBLIC_HEADERS,
+	json,
+	methodNotAllowed,
+	notFound,
+	readJson,
+	withErrors,
+} from './http';
 import { getManifest, isLive, isValidId, latest, openProposals } from './mocks';
 import { proposalView } from './proposals';
-import { type Board, getBoard, hiddenFrames, isBoardLive, publicView } from './boards';
+import { type Board, frameScope, getBoard, hiddenFrames, isBoardLive, publicView } from './boards';
 import { joinRoom, signal } from './live';
 import { origins } from './origins';
 import { notifyComment } from './webhook';
@@ -34,25 +47,30 @@ export async function handleReview(
 	url: URL,
 	ctx: ExecutionContext,
 ): Promise<Response> {
-	const [, , id = '', resource, commentId, ...extra] = url.pathname.split('/');
-	if (ASSETS.includes(id as Asset) && id !== 'frame.js' && resource === undefined) {
-		return serveAsset(request, env, id as Asset);
+	const [, , ref = '', resource, commentId, ...extra] = url.pathname.split('/');
+	if (ASSETS.includes(ref as Asset) && ref !== 'frame.js' && resource === undefined) {
+		return serveAsset(request, env, ref as Asset);
 	}
-	if (id === 'join' && resource === undefined) return joinTeam(request, env);
+	if (ref === 'join' && resource === undefined) return joinTeam(request, env);
 	if (
 		resource === 'board' ||
 		resource === 'marks' ||
-		((resource === 'live' || resource === 'comments') && !(await getManifest(env.MOCKS, id)))
+		((resource === 'live' || resource === 'comments') &&
+			isValidId(ref) &&
+			!(await getManifest(env.MOCKS, ref)))
 	) {
-		return boardRoute(request, env, ctx, id, resource, commentId, extra);
+		return boardRoute(request, env, ctx, ref, resource, commentId, extra);
 	}
 	if (resource !== 'comments' && resource !== 'live') return notFound();
 	// One sub-resource: `comments/<id>/history`, what happened to a thread.
 	const history = extra.length === 1 && extra[0] === 'history' && commentId !== undefined;
 	if ((extra.length > 0 && !history) || commentId === '') return notFound();
-	if (!isValidId(id)) return notFound();
-	const manifest = await getManifest(env.MOCKS, id);
+	// `<board>~<frame>` in place of the id: the shard as that frame shows it, for a guest who has
+	// only the board's link, known by the board's keys (boards.ts, frameScope).
+	const scope = isValidId(ref) ? null : await frameScope(env.MOCKS, ref);
+	const manifest = isValidId(ref) ? await getManifest(env.MOCKS, ref) : scope?.manifest;
 	if (!manifest || !isLive(manifest) || !manifest.comments) return notFound();
+	const id = manifest.id;
 	if (resource === 'live') {
 		if (commentId !== undefined || request.headers.get('Upgrade') !== 'websocket')
 			return notFound();
@@ -60,7 +78,11 @@ export async function handleReview(
 	}
 
 	return withErrors(async () => {
-		const identity = await identify(env.DB, id, request.headers.get(KEY_HEADER));
+		const identity = await identify(env.DB, scope?.board.id ?? id, request.headers.get(KEY_HEADER));
+		// A comment outside what the frame shows does not exist from here.
+		const reaches = async (comment: string, past = false) =>
+			!scope || onVersion(env.DB, id, comment, identity, scope.version.n, past);
+		const seen = (c: CommentView) => (scope ? throughFrame(c, identity, scope.version.n) : c);
 		if (request.method !== 'GET') {
 			const address = request.headers.get('CF-Connecting-IP') ?? 'local';
 			const { success } = await env.COMMENT_LIMITER.limit({ key: `${id}:${address}` });
@@ -90,8 +112,8 @@ export async function handleReview(
 						createdAt: v.createdAt,
 						message: v.message ?? null,
 						by: v.by ?? null,
-						fromProposal: v.fromProposal ?? null,
-						proposedBy: v.proposedBy ?? null,
+						fromProposal: scope ? null : (v.fromProposal ?? null),
+						proposedBy: scope ? null : (v.proposedBy ?? null),
 					})),
 					// Proposals exist only for the team: anyone else gets none, not even a count.
 					...(identity.kind === 'member'
@@ -101,11 +123,25 @@ export async function handleReview(
 								),
 							}
 						: {}),
-					comments: await listComments(env.DB, id, identity),
+					comments: scope
+						? await listVersionComments(env.DB, id, identity, scope.version.n)
+						: await listComments(env.DB, id, identity),
 				});
 			}
 			if (request.method === 'POST') {
-				const comment = await createComment(env.DB, manifest, identity, await readJson(request));
+				const body = await readJson(request);
+				if (
+					typeof body.parent === 'string' &&
+					!(await reaches(body.parent, scope !== null && scope.past.length > 0))
+				) {
+					throw new BadRequest('unknown parent');
+				}
+				const comment = await createComment(
+					env.DB,
+					scope ? { ...manifest, versions: [...scope.past, scope.version] } : manifest,
+					identity,
+					body,
+				);
 				signal(env, ctx, id);
 				notifyComment(
 					env,
@@ -113,21 +149,32 @@ export async function handleReview(
 					{ id, label: manifest.label, url: `${origins(env).app}/${id}/` },
 					comment,
 				);
-				return json(comment, 201);
+				return json(seen(comment), 201);
 			}
 			return methodNotAllowed('GET, POST');
 		}
 
+		if (!(await reaches(commentId))) return notFound();
 		if (history) {
 			if (request.method !== 'GET') return methodNotAllowed('GET');
 			const entries = await threadHistory(env.DB, id, commentId, identity);
-			return entries ? json({ history: entries }) : notFound();
+			if (!entries) return notFound();
+			// As in the list: which version closed it, and with what words, only if it is on show.
+			const kept =
+				scope && !seesTeam(identity)
+					? entries.map((e) =>
+							e.version != null && e.version !== scope.version.n
+								? { ...e, version: null, note: null }
+								: e,
+						)
+					: entries;
+			return json({ history: kept });
 		}
 		if (request.method === 'PATCH') {
 			const comment = await updateComment(env.DB, id, commentId, identity, await readJson(request));
 			if (!comment) return notFound();
 			signal(env, ctx, id);
-			return json(comment);
+			return json(seen(comment));
 		}
 		if (request.method === 'DELETE') {
 			if (!(await deleteComment(env.DB, id, commentId, identity))) return notFound();
@@ -185,7 +232,7 @@ async function boardRoute(
 						: null,
 				marks: await listMarks(env.DB, board, identity),
 				comments: await boardComments(env.DB, board, identity),
-				threads: await openThreads(env.DB, view.frames, team),
+				threads: await openThreads(env.DB, board, view.frames, team),
 			});
 		}
 
@@ -278,6 +325,7 @@ async function boardComments(db: D1Database, board: Board, identity: Identity) {
 // what the head of the frame counts. Team-only threads count for the team only.
 async function openThreads(
 	db: D1Database,
+	board: Board,
 	frames: {
 		id: string;
 		page: string | null;
@@ -289,8 +337,8 @@ async function openThreads(
 ): Promise<Record<string, number>> {
 	const shards = new Map<string, typeof frames>();
 	for (const f of frames) {
-		const shard = f.src ? /^https?:\/\/[^/]+\/([0-9A-Za-z]{22})\//.exec(f.src)?.[1] : undefined;
-		if (!shard || !f.page) continue;
+		const shard = board.frames.find((x) => x.id === f.id)?.shard;
+		if (!shard || !f.src || !f.page) continue;
 		shards.set(shard, [...(shards.get(shard) ?? []), f]);
 	}
 	const out: Record<string, number> = {};

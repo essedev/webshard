@@ -84,11 +84,12 @@
 	};
 
 	// Identity, strongest first: a member's key (valid on every mock, from a one-time invite that
-	// arrives as `#i=<code>`), a guest's personal link for this mock (`#r=<key>`), or a key the
+	// arrives as `#i=<code>`), a guest's personal link for this mock (`#r=<key>`; for a frame of a
+	// board, whose id here is `<board>~<frame>`, the board's personal link), or a key the
 	// browser makes. Keys move to storage and leave the address bar, so copying the URL does not
 	// share them.
 	const MEMBER_KEY = 'webshard:member';
-	const REVIEWER_KEY = `webshard:r:${mockId}`;
+	const REVIEWER_KEY = `webshard:r:${mockId.split('~')[0]}`;
 	const BROWSER_KEY = 'webshard:key';
 	const NAME_KEY = 'webshard:name';
 	// Set once the first-visit hint was dismissed or a first comment placed: it shows only once.
@@ -366,10 +367,21 @@
 	let shownRev = null;
 	let framePath = '';
 
+	/** The open thread this guest no longer gets from the server, since a newer version is out. */
+	let beyond = '';
 	async function refresh() {
 		await joined;
 		try {
+			const before = data;
 			data = await request('GET', '');
+			// Once a newer version is out, a guest of a board gets the threads of that one: the one open
+			// here stays until the page moves on, with the answer being written in it.
+			const open = ui.popover?.kind === 'thread' ? ui.popover.id : '';
+			const held =
+				follows && open && data.latest > version && !data.comments.some((c) => c.id === open);
+			if (held) {
+				data.comments.push(...before.comments.filter((c) => c.id === open || c.parentId === open));
+			}
 			// A key the server does not count on the team sees no proposal.
 			if (shown !== null && !onTeam()) return gate();
 			const p = proposalOnShow();
@@ -379,6 +391,7 @@
 				}
 				shownRev = p.rev;
 			}
+			beyond = held ? open : '';
 			await reloadHistory();
 			ui.error = null;
 			if (!greeted) {
@@ -389,6 +402,64 @@
 			ui.error = failure(/** @type {Error} */ (e).message, T.loadFailed);
 		}
 		render();
+	}
+
+	// A frame of a board that follows the shard shows its latest version: when one is pushed, the
+	// frame moves on to it, as soon as nothing is being written here, and the board reads what it
+	// says about the frame again. On its own the page only says that a newer version exists.
+	const follows = embedded && shown === null && !/^\/[^/]+\/@/.test(location.pathname);
+	let toldVersion = 0;
+	let leaving = false;
+	/** Whether something is being written or sent, in the box that is open. */
+	function busy() {
+		const p = ui.popover;
+		return (
+			ui.sending !== '' ||
+			p?.kind === 'draft' ||
+			(p?.kind === 'thread' && (!!p.editing || !!ui.fields[`reply:${p.id}`]?.trim()))
+		);
+	}
+	// What was written in a box closed since goes along to the newer version, by its address.
+	const FIELDS_KEY = 'webshard:fields:';
+	const carried = loadSession(FIELDS_KEY + location.pathname);
+	if (carried) {
+		saveSession(FIELDS_KEY + location.pathname, null);
+		try {
+			Object.assign(ui.fields, JSON.parse(carried));
+		} catch {
+			// Not what this page wrote: the fields start empty.
+		}
+	}
+	async function moveOn() {
+		if (!follows || data.latest <= version) return;
+		if (toldVersion !== data.latest) {
+			toldVersion = data.latest;
+			tellBoard('version', {});
+		}
+		if (leaving || busy()) return;
+		leaving = true;
+		try {
+			// A page the newer version no longer has gives way to the one the shard opens on.
+			const there = await fetch(location.href, { method: 'HEAD', cache: 'no-store' });
+			if (!busy()) {
+				const path = there.status === 404 ? `/${mockId}/` : location.pathname;
+				const kept = Object.entries(ui.fields).filter(
+					([k, x]) => (k === 'draft' || k.startsWith('reply:')) && x.trim(),
+				);
+				if (kept.length) {
+					saveSession(FIELDS_KEY + path, JSON.stringify(Object.fromEntries(kept)));
+				}
+				if (path === location.pathname) location.reload();
+				else location.replace(`${path}?embed=1`);
+				return;
+			}
+		} catch {
+			// The network failed: the version on show stays until the next try.
+		}
+		setTimeout(() => {
+			leaving = false;
+			moveOn();
+		}, 3000);
 	}
 
 	// What the first read of the page has to say once: the decision just taken in this tab, or
@@ -458,7 +529,7 @@
 	// The open history follows every change, the reviewer's own and those the room signals.
 	async function reloadHistory() {
 		const open = ui.history;
-		if (!open) return;
+		if (!open || open.id === beyond) return;
 		/** @type {{ history: HistoryEntry[] }} */
 		const res = await request('GET', `/${open.id}/history`);
 		if (ui.history === open) open.entries = res.history;
@@ -620,6 +691,7 @@
 
 	function render() {
 		if (gated || !commentsOn || !page) return;
+		moveOn();
 		const numbers = numbering();
 		const threads = visible()
 			.filter((c) => c.page === page)
@@ -2349,7 +2421,12 @@
 		const at = (n) =>
 			`/${mockId}/${n === data.latest ? '' : `@${n}/`}${pathHref(c.page)}#c=${c.id}`;
 		const tries = [c.resolution?.version ?? null, c.version].filter(
-			(n, i, all) => n !== null && n !== here && all.indexOf(n) === i,
+			(n, i, all) =>
+				n !== null &&
+				n !== here &&
+				all.indexOf(n) === i &&
+				// Through a board's frame the other versions are out of reach: the thread opens here.
+				data.versions.some((v) => v.n === n),
 		);
 		if (tries.length === 0) return null;
 		const [first, second] = /** @type {number[]} */ (tries);
@@ -2593,13 +2670,18 @@
 	});
 
 	// Live updates: the room of the mock says "changed" and the page reads again. A dropped
-	// connection retries with a growing pause; the tab coming back to the foreground reads anyway.
+	// connection retries with a growing pause; a connection made and the tab coming back to the
+	// foreground read anyway.
 	let backoff = 1000;
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let soon;
 	function listen() {
 		const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/_c/${mockId}/live`);
-		ws.addEventListener('open', () => (backoff = 1000));
+		ws.addEventListener('open', () => {
+			backoff = 1000;
+			// What changed before the room was listening, or while the connection was down.
+			refresh();
+		});
 		ws.addEventListener('message', () => {
 			clearTimeout(soon);
 			soon = setTimeout(refresh, 150);

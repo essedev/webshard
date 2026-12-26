@@ -296,8 +296,8 @@ async function route(
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
 				ownerOnly(actor);
-				await purge(bucket, current.id);
 				await purgeComments(env.DB, current.id);
+				await purge(bucket, current.id);
 				await log(env.DB, actor, 'mock.purge', current.id, { label: current.label });
 				return new Response(null, { status: 204 });
 			}
@@ -473,9 +473,10 @@ async function routeBoards(
 		case 'DELETE': {
 			if (url.searchParams.get('purge') === '1') {
 				ownerOnly(actor);
-				await purgeBoard(bucket, id);
+				// The board's own file goes last: a purge that fails halfway can be sent again.
 				await purgeMarks(env.DB, id);
 				await purgeComments(env.DB, id);
+				await purgeBoard(bucket, id);
 				await log(env.DB, actor, 'board.purge', id, { title: current.title });
 				return new Response(null, { status: 204 });
 			}
@@ -579,9 +580,9 @@ export function signalBoard(
 	signal(env, ctx, id, JSON.stringify(message));
 }
 
-// The parts of a board: its operations, its history and restoring a revision, its marks and its
-// comments, as the team reaches them through the API (the browser of a member, the CLI, the MCP
-// server). Guests reach marks and comments under `/_c/`.
+// The parts of a board: its operations, its history and restoring a revision, its marks, its
+// comments and its guests, as the team reaches them through the API (the browser of a member, the
+// CLI, the MCP server). Guests reach marks and comments under `/_c/`.
 async function routeBoardParts(
 	request: Request,
 	env: Env,
@@ -639,6 +640,9 @@ async function routeBoardParts(
 		const mark = await createMark(env.DB, board, identity, await readJson(request));
 		signalBoard(env, ctx, id, { kind: 'marks' });
 		return json(mark, 201);
+	}
+	if (part === 'reviewers' && sub === undefined) {
+		return routeReviewers(request, env, actor, id, board.deletedAt !== null, item);
 	}
 	if (part === 'comments') {
 		const identity = await memberIdentity(env.DB, actor, null);
@@ -942,24 +946,38 @@ async function routeReview(
 		return new Response(null, { status: 204 });
 	}
 	if (resource === 'reviewers') {
-		if (item === undefined) {
-			if (request.method === 'GET') return json({ reviewers: await listReviewers(env.DB, m.id) });
-			if (request.method !== 'POST') return methodNotAllowed('GET, POST');
-			if (m.deletedAt) return json({ error: 'deleted' }, 410);
-			const { reviewer, key } = await createReviewer(env.DB, m.id, await readJson(request));
-			if (!m.comments) {
-				await mutate(env.MOCKS, m.id, (x) => ({ next: { ...x, comments: true }, result: null }));
-			}
-			await log(env.DB, actor, 'guest.invite', m.id, { name: reviewer.name });
-			return json({ ...reviewer, url: `${origins(env).app}/${m.id}/#r=${key}` }, 201);
+		const res = await routeReviewers(request, env, actor, m.id, m.deletedAt !== null, item);
+		if (res.status === 201 && !m.comments) {
+			await mutate(env.MOCKS, m.id, (x) => ({ next: { ...x, comments: true }, result: null }));
 		}
-		if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-		const reviewer = await revokeReviewer(env.DB, m.id, item);
-		if (!reviewer) return json({ error: 'not found' }, 404);
-		await log(env.DB, actor, 'guest.revoke', m.id, { name: reviewer.name });
-		return json(reviewer);
+		return res;
 	}
 	return json({ error: 'not found' }, 404);
+}
+
+// The guests of a shard or a board: each gets a personal link that carries a key, and revoking
+// it stops the key. A board's guest is known by name on the board and in every frame of it.
+async function routeReviewers(
+	request: Request,
+	env: Env,
+	actor: Actor,
+	id: string,
+	removed: boolean,
+	item: string | undefined,
+): Promise<Response> {
+	if (item === undefined) {
+		if (request.method === 'GET') return json({ reviewers: await listReviewers(env.DB, id) });
+		if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+		if (removed) return json({ error: 'deleted' }, 410);
+		const { reviewer, key } = await createReviewer(env.DB, id, await readJson(request));
+		await log(env.DB, actor, 'guest.invite', id, { name: reviewer.name });
+		return json({ ...reviewer, url: `${origins(env).app}/${id}/#r=${key}` }, 201);
+	}
+	if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+	const reviewer = await revokeReviewer(env.DB, id, item);
+	if (!reviewer) return json({ error: 'not found' }, 404);
+	await log(env.DB, actor, 'guest.revoke', id, { name: reviewer.name });
+	return json(reviewer);
 }
 
 // The CLI answers a thread by its number, as the person behind the token or the key: the agent

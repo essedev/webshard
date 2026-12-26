@@ -139,7 +139,9 @@ webshard does not ask which, and serves and comments them the same way.
   them. Each frame is the shard's review page, embedded (`?embed=1`), so comments and proposals
   work inside it unchanged: that is why the review page may be framed by its own origin
   (`frame-ancestors 'self'`) and by nothing else. A frame holding a proposal, and whatever hangs
-  on it, is not there for whoever is not on the team.
+  on it, is not there for whoever is not on the team, and a guest gets each frame at an address
+  of the board (`/<board>~<frame>/`), without the shard's id, on the version it shows only
+  ([DECISIONS #17](DECISIONS.md#17-a-boards-link-opens-its-pages-not-their-shards)).
 - **Proposals** ([features/PROPOSALS.md](features/PROPOSALS.md)): versions offered to the team on
   the same link, served at their own secret path until accepted. The three-way merge
   (`src/merge.ts`) runs on the server for proposals and in the CLI for local copies, one
@@ -179,8 +181,8 @@ webshard does not ask which, and serves and comments them the same way.
   response, through `waitUntil`) and the open review pages read the comments again through the
   API with their own keys. The room checks no permission and so can leak nothing but the fact
   that something moved, team-only threads included. Hibernation keeps the sockets open without
-  keeping the object awake; a page whose socket drops retries, and reads again when its tab comes
-  back to the foreground.
+  keeping the object awake; a page whose socket drops retries, and reads again whenever a socket
+  opens and when its tab comes back to the foreground.
 - **The loop with the agent**: threads have numbers from the database, the same for everyone
   and never reused, so "#3" means one thing in the review page, the export and the CLI.
   `shard push --resolves 1,3 -m "..."` checks every number before writing anything, then writes

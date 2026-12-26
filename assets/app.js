@@ -921,9 +921,6 @@
 		const label = /** @type {HTMLInputElement} */ (
 			h('input', { value: m.label, maxLength: 200, 'aria-label': T.name })
 		);
-		const guest = /** @type {HTMLInputElement} */ (
-			h('input', { placeholder: T.guestName, maxLength: 60, 'aria-label': T.guestName })
-		);
 		const ttl = menuButton(
 			m.expiresAt ? T.expiresOn(ago(m.expiresAt)) : T.noExpiry,
 			T.expires,
@@ -939,7 +936,6 @@
 					state.notice = T.saved;
 				}),
 		);
-		const guests = reviewers.filter((r) => r.role === 'reviewer');
 		return h(
 			'section',
 			{},
@@ -1133,68 +1129,75 @@
 									T.removeHelp,
 								),
 					),
-					h(
-						'div',
-						{ class: 'card' },
-						h('h2', {}, T.guests),
-						h('p', { class: 'muted' }, T.guestsHelp),
-						h(
-							'div',
-							{ class: 'row' },
-							guest,
-							h(
-								'button',
-								{
-									class: 'secondary',
-									type: 'button',
-									onclick: () =>
-										run(async () => {
-											const r = await api('POST', `/mocks/${id}/reviewers`, { name: guest.value });
-											state.made = { label: T.guestLink(r.name), url: r.url };
-										}),
-								},
-								T.invite,
-							),
-						),
-						guests.length > 0
-							? h(
-									'ul',
-									{ class: 'rows' },
-									...guests.map((r) =>
-										h(
-											'li',
-											{ class: r.revoked_at ? 'off' : '' },
-											h(
-												'span',
-												{ class: 'av', 'aria-hidden': 'true' },
-												r.name.slice(0, 1).toUpperCase(),
-											),
-											h(
-												'div',
-												{ class: 'grow' },
-												h('b', {}, r.name),
-												h(
-													'p',
-													{ class: 'muted' },
-													`${ago(r.created_at)}${r.revoked_at ? ` · ${T.revoked}` : ''}`,
-												),
-											),
-											r.revoked_at ? null : guestActions(id, r),
-										),
-									),
-								)
-							: null,
-					),
+					guestsCard('mocks', id, reviewers),
 					h('div', { class: 'card' }, h('h2', {}, T.newVersion), uploadControls(id)),
 				),
 			),
 		);
 	}
 
+	// The guests of a shard or a board: inviting one gives their personal link.
+	/** @param {'mocks' | 'boards'} kind @param {string} id @param {Person[]} reviewers */
+	function guestsCard(kind, id, reviewers) {
+		const path = `/${kind}/${id}/reviewers`;
+		const guests = reviewers.filter((r) => r.role === 'reviewer');
+		const guest = /** @type {HTMLInputElement} */ (
+			h('input', { placeholder: T.guestName, maxLength: 60, 'aria-label': T.guestName })
+		);
+		return h(
+			'div',
+			{ class: 'card' },
+			h('h2', {}, T.guests),
+			h('p', { class: 'muted' }, kind === 'boards' ? T.boardGuestsHelp : T.guestsHelp),
+			h(
+				'div',
+				{ class: 'row' },
+				guest,
+				h(
+					'button',
+					{
+						class: 'secondary',
+						type: 'button',
+						onclick: () =>
+							run(async () => {
+								const r = await api('POST', path, { name: guest.value });
+								state.made = { label: T.guestLink(r.name), url: r.url };
+							}),
+					},
+					T.invite,
+				),
+			),
+			guests.length > 0
+				? h(
+						'ul',
+						{ class: 'rows' },
+						...guests.map((r) =>
+							h(
+								'li',
+								{ class: r.revoked_at ? 'off' : '' },
+								h('span', { class: 'av', 'aria-hidden': 'true' }, r.name.slice(0, 1).toUpperCase()),
+								h(
+									'div',
+									{ class: 'grow' },
+									h('b', {}, r.name),
+									h(
+										'p',
+										{ class: 'muted' },
+										`${ago(r.created_at)}${r.revoked_at ? ` · ${T.revoked}` : ''}`,
+									),
+								),
+								r.revoked_at ? null : guestActions(path, r),
+							),
+						),
+					)
+				: null,
+		);
+	}
+
 	// Revoking a guest's personal link cannot be undone: it asks in the row, as removing a member
 	// does, with Cancel focused so Enter does not revoke.
-	/** @param {string} id @param {Person} r */
-	function guestActions(id, r) {
+	/** @param {string} path @param {Person} r */
+	function guestActions(path, r) {
 		const actions = h('span', { class: 'actions' });
 		const button = () => {
 			const b = h('button', { class: 'secondary', type: 'button', onclick: ask }, T.revoke);
@@ -1223,7 +1226,7 @@
 						type: 'button',
 						onclick: () =>
 							run(async () => {
-								await api('DELETE', `/mocks/${id}/reviewers/${r.id}`);
+								await api('DELETE', `${path}/${r.id}`);
 								state.notice = T.revokedLink(r.name);
 							}),
 					},
@@ -1606,13 +1609,14 @@
 	// it shows.
 	/** @param {string} id */
 	async function boardView(id) {
-		const [b, { mocks }, { activity }, { marks }] = await Promise.all([
+		const [b, { mocks }, { activity }, { marks }, { reviewers }] = await Promise.all([
 			/** @type {Promise<Board>} */ (api('GET', `/boards/${id}`)),
 			/** @type {Promise<{ mocks: Mock[] }>} */ (api('GET', '/mocks?all=1')),
 			/** @type {Promise<{ activity: Activity[] }>} */ (
 				api('GET', `/activity?mock=${id}&limit=20`)
 			),
 			/** @type {Promise<{ marks: BoardNote[] }>} */ (api('GET', `/boards/${id}/marks`)),
+			/** @type {Promise<{ reviewers: Person[] }>} */ (api('GET', `/boards/${id}/reviewers`)),
 		]);
 		const notes = marks.filter((m) => m.kind === 'note');
 		const shards = new Map(mocks.map((m) => [m.id, m]));
@@ -1836,6 +1840,7 @@
 								),
 						owner ? purgeSetting(b) : null,
 					),
+					b.deletedAt ? null : guestsCard('boards', id, reviewers),
 				),
 			),
 		);
@@ -2628,6 +2633,8 @@
 			removedHelp: 'Il link risponde come se non esistesse; i file e i commenti restano.',
 			removeHelp: 'Il link smette di funzionare; si può ripristinare.',
 			guestsHelp: 'Un link personale commenta con il nome che scegli tu, verificato.',
+			boardGuestsHelp:
+				'Un link personale fa commentare la board e le sue pagine con il nome che scegli tu, verificato.',
 			newVersion: 'Nuova versione',
 			teamSub: 'Chi commenta col nome verificato su ogni shard e usa questa pagina.',
 			since: (/** @type {string} */ d) => `dal ${d}`,
@@ -2945,6 +2952,8 @@
 			removedHelp: 'The link answers as if it never existed; files and comments are kept.',
 			removeHelp: 'The link stops working; it can be restored.',
 			guestsHelp: 'A personal link comments under the name you choose, verified.',
+			boardGuestsHelp:
+				'A personal link comments on the board and its pages under the name you choose, verified.',
 			newVersion: 'New version',
 			teamSub: 'Who comments with a verified name on every shard and uses this page.',
 			since: (/** @type {string} */ d) => `since ${d}`,

@@ -95,6 +95,8 @@ export interface CommentView {
 	updatedAt: string;
 }
 
+// A personal link's key is looked up wherever it was made: revoked, it is refused on every shard and
+// board, since what it wrote stays under its hash and a board opens the comments of its shards.
 /** The identity behind a key: an invited reviewer of this mock, a browser, or nobody. */
 export async function identify(
 	db: D1Database,
@@ -109,12 +111,12 @@ export async function identify(
 	if (member) return { kind: 'member', keyHash, member };
 	const reviewer = await db
 		.prepare(
-			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE mock_id = ? AND key_hash = ?',
+			'SELECT id, mock_id, name, role, created_at, revoked_at FROM reviewers WHERE key_hash = ?',
 		)
-		.bind(mockId, keyHash)
+		.bind(keyHash)
 		.first<Reviewer>();
-	if (!reviewer) return { kind: 'browser', keyHash };
-	if (reviewer.revoked_at) return { kind: 'revoked' };
+	if (reviewer?.revoked_at) return { kind: 'revoked' };
+	if (!reviewer || reviewer.mock_id !== mockId) return { kind: 'browser', keyHash };
 	return { kind: 'reviewer', keyHash, reviewer };
 }
 
@@ -171,6 +173,14 @@ export async function listComments(
 	mockId: string,
 	identity: Identity,
 ): Promise<CommentView[]> {
+	return (await visibleRows(db, mockId, identity)).map((row) => toView(row, identity));
+}
+
+async function visibleRows(
+	db: D1Database,
+	mockId: string,
+	identity: Identity,
+): Promise<CommentRow[]> {
 	const { results } = await db
 		.prepare(
 			`${SELECT} WHERE c.mock_id = ? AND ${VISIBLE} AND (c.team_only = 0 OR ?)
@@ -178,7 +188,63 @@ export async function listComments(
 		)
 		.bind(mockId, seesTeam(identity) ? 1 : 0)
 		.all<CommentRow>();
-	return results.map((row) => toView(row, identity));
+	return results;
+}
+
+// Through a frame of a board a reader sees the discussion of the version on show, not the shard's
+// whole past, plus the threads they opened themselves on earlier versions: a new version must not
+// make a guest's own question, and the answer to it, disappear.
+/** The comments of one version as `identity` sees them, with the threads they opened on others. */
+export async function listVersionComments(
+	db: D1Database,
+	mockId: string,
+	identity: Identity,
+	version: number,
+): Promise<CommentView[]> {
+	const all = await visibleRows(db, mockId, identity);
+	const roots = new Set(
+		all
+			.filter((c) => c.parent_id === null && c.proposal === null)
+			.filter((c) => c.version === version || owns(c, identity))
+			.map((c) => c.id),
+	);
+	return all
+		.filter((c) => roots.has(c.parent_id ?? c.id))
+		.map((c) => throughFrame(toView(c, identity), identity, version));
+}
+
+/**
+ * A comment as a frame of a board gives it: to whoever is not on the team, the version that
+ * resolved it and its note only when that is the version on show.
+ */
+export function throughFrame(c: CommentView, identity: Identity, version: number): CommentView {
+	if (seesTeam(identity) || !c.resolution || c.resolution.version === version) return c;
+	return { ...c, resolution: { by: c.resolution.by, version: null, note: null } };
+}
+
+// `past` also takes the threads of earlier versions: a frame that follows the shard may be on screen
+// with the previous version when a new one is pushed, and an answer being written there must arrive.
+/** Whether a comment, deleted or not, is one of those `listVersionComments` is about. */
+export async function onVersion(
+	db: D1Database,
+	mockId: string,
+	commentId: string,
+	identity: Identity,
+	version: number,
+	past = false,
+): Promise<boolean> {
+	const root = await db
+		.prepare(
+			`SELECT root.* FROM comments c JOIN comments root ON root.id = COALESCE(c.parent_id, c.id)
+			 WHERE c.mock_id = ? AND c.id = ?`,
+		)
+		.bind(mockId, commentId)
+		.first<CommentRow>();
+	return (
+		root !== null &&
+		root.proposal === null &&
+		(root.version === version || (past && root.version < version) || owns(root, identity))
+	);
 }
 
 // A reply takes version, page and anchor from the comment it answers, so every message of a
@@ -691,12 +757,22 @@ export async function revokeReviewer(
 		.first<Reviewer>();
 }
 
+// A guest of a board also writes on the shards in its frames: their comments there stay, so the
+// row they are verified by stays too, revoked, and only the others are deleted.
 /** Deletes every comment and reviewer of a mock: the database side of a purge. */
 export async function purgeComments(db: D1Database, mockId: string): Promise<void> {
 	await db.batch([
 		db.prepare('DELETE FROM comments WHERE mock_id = ?').bind(mockId),
 		db.prepare('DELETE FROM comment_events WHERE mock_id = ?').bind(mockId),
-		db.prepare('DELETE FROM reviewers WHERE mock_id = ?').bind(mockId),
+		db
+			.prepare(
+				`DELETE FROM reviewers WHERE mock_id = ?
+				 AND id NOT IN (SELECT reviewer_id FROM comments WHERE reviewer_id IS NOT NULL)`,
+			)
+			.bind(mockId),
+		db
+			.prepare('UPDATE reviewers SET revoked_at = COALESCE(revoked_at, ?) WHERE mock_id = ?')
+			.bind(new Date().toISOString(), mockId),
 		db.prepare('DELETE FROM labels WHERE mock_id = ?').bind(mockId),
 	]);
 }

@@ -200,9 +200,9 @@ describe('boards', () => {
 		};
 		expect(guest.me).toBeNull();
 		expect(guest.frames[0]).toMatchObject({
-			src: `${BASE}/${id}/index.html?embed=1`,
+			src: `${BASE}/${created.id}~now/index.html?embed=1`,
 			state: 'ok',
-			link: `${BASE}/${id}/`,
+			link: `${BASE}/${created.id}~now/index.html`,
 		});
 		// The proposal's frame is not there at all for a guest, nor its arrow.
 		expect(guest.frames.map((f) => f.id)).toEqual(['now']);

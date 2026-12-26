@@ -24,6 +24,7 @@ Everything a person reads (the management page, the CLI output, the READMEs) cal
   team's, changed by operations, each one a revision; `src/marks.ts`: notes, strokes and arrows
   anyone with the link leaves on it, in D1; a board's threads are comments with its id.
   `assets/board.js` draws it, each frame the shard's review page embedded with `?embed=1`;
+  a guest reaches a frame at `/<board>~<frame>/` (`frameScope`), never by the shard's id;
   `docs/features/BOARDS.md`.
 - `src/mcp.ts` and `src/oauth.ts`: the MCP server at `/mcp` on the same functions as `/_api`, with
   a member key as bearer or OAuth for claude.ai (consent page `assets/authorize.js`).

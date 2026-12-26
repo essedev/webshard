@@ -19,13 +19,15 @@ import {
 	openProposals,
 } from './mocks';
 import { type Origins, origins } from './origins';
-import { getBoard, isBoardLive } from './boards';
+import { frameScope, getBoard, isBoardLive } from './boards';
 
 type Resolved =
 	| { kind: 'redirect'; status: 301 | 302; location: string }
 	| {
 			kind: 'file';
 			id: string;
+			// The first segment of the address: the id, or the frame of a board a guest came through.
+			ref: string;
 			subdomain: string;
 			version: Version | Proposal;
 			// Set when the files are a proposal's, served at its secret path.
@@ -37,31 +39,35 @@ type Resolved =
 // `/<id>/<path>` is the last version, `/<id>/@<n>/<path>` version n, `/<id>/~<token>/<path>` an
 // open proposal, whose token only the team gets. `@` and `~` are outside the characters a file
 // path may use, so these segments never shadow a file of the mock.
+// `/<board>~<frame>/<path>` is what that frame of the board shows, for whoever has only the
+// board's link: its version and nothing else, so neither of the two segments above.
 // On a mock's subdomain, `label` must be that mock's: another mock's id under it is not found.
 async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | null> {
-	const [, id = '', ...rest] = url.pathname.split('/');
-	if (!isValidId(id)) return null;
-	const manifest = await getManifest(env.MOCKS, id);
+	const [, ref = '', ...rest] = url.pathname.split('/');
+	const manifest = isValidId(ref)
+		? await getManifest(env.MOCKS, ref)
+		: (await frameScope(env.MOCKS, ref))?.manifest;
 	if (!manifest || !isLive(manifest)) return null;
 	if (label !== undefined && manifest.subdomain !== label) return null;
 
 	let version: Version | Proposal = latest(manifest);
 	let proposal: number | null = null;
-	let base = `/${id}/`;
-	const pinned = /^@([1-9]\d{0,8})$/.exec(rest[0] ?? '');
-	const offered = /^~([0-9A-Za-z]{22})$/.exec(rest[0] ?? '');
+	let base = `/${ref}/`;
+	const whole = ref === manifest.id;
+	const pinned = whole && /^@([1-9]\d{0,8})$/.exec(rest[0] ?? '');
+	const offered = whole && /^~([0-9A-Za-z]{22})$/.exec(rest[0] ?? '');
 	if (pinned) {
 		const found = findVersion(manifest, Number(pinned[1]));
 		if (!found) return null;
 		version = found;
-		base = `/${id}/@${found.n}/`;
+		base = `/${ref}/@${found.n}/`;
 		rest.shift();
 	} else if (offered) {
 		const found = openProposals(manifest).find((p) => p.token === offered[1]);
 		if (!found) return null;
 		version = found;
 		proposal = found.n;
-		base = `/${id}/~${found.token}/`;
+		base = `/${ref}/~${found.token}/`;
 		rest.shift();
 	}
 
@@ -81,7 +87,8 @@ async function resolve(env: Env, url: URL, label?: string): Promise<Resolved | n
 	if (!version.files.includes(path)) return null;
 	return {
 		kind: 'file',
-		id,
+		id: manifest.id,
+		ref,
 		subdomain: manifest.subdomain,
 		version,
 		proposal,
@@ -114,7 +121,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 <iframe id="webshard-frame" title="shard" src="${escapeAttr(target)}"
  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-top-navigation-by-user-activation"
  allow="fullscreen; clipboard-write"
- data-id="${r.id}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(frameOrigin)}"></iframe>
+ data-id="${r.ref}" data-comments="${r.comments ? '1' : ''}" data-origin="${escapeAttr(frameOrigin)}"></iframe>
 </body>
 </html>`;
 	return new Response(html, {
@@ -238,7 +245,7 @@ export async function serveMockFile(
 		return new Response(null, { status: request.method === 'HEAD' ? 200 : 304, headers });
 	}
 	const script =
-		`<script src="/_webshard/frame.js" defer data-webshard-id="${r.id}" ` +
+		`<script src="/_webshard/frame.js" defer data-webshard-id="${r.ref}" ` +
 		`data-webshard-version="${r.proposal === null ? r.version.n : (r.version as Proposal).base}" ` +
 		`data-webshard-proposal="${r.proposal ?? ''}" data-webshard-page="${escapeAttr(r.path)}" ` +
 		`data-webshard-comments="${r.comments ? '1' : ''}" data-webshard-app="${escapeAttr(o.app)}"></script>`;

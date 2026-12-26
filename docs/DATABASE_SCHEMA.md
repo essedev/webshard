@@ -69,12 +69,13 @@ One key per device of a member, handed out by an invite.
 
 ## reviewers
 
-A person invited to comment with a personal link (`/<id>/#r=<key>`).
+A person invited to comment with a personal link (`/<id>/#r=<key>`), on a mock or on a board and
+the pages it shows.
 
 | Column       | Type | Notes                                                            |
 | ------------ | ---- | ---------------------------------------------------------------- |
 | `id`         | TEXT | primary key, base62 like mock ids                                |
-| `mock_id`    | TEXT | the mock the link opens                                          |
+| `mock_id`    | TEXT | the mock or the board the link opens                             |
 | `name`       | TEXT | given by the owner; shown as verified on the comments            |
 | `role`       | TEXT | `owner` (the CLI's own link, `shard open`) or `reviewer`         |
 | `key_hash`   | TEXT | unique, SHA-256 of the key; the key is returned once and dropped |
@@ -83,7 +84,8 @@ A person invited to comment with a personal link (`/<id>/#r=<key>`).
 
 Two active reviewers of a mock cannot share a name (case-insensitive), so their comments can be
 told apart; owners are exempt. The check is in the code, not an index, because revoked rows keep
-their name.
+their name. Purging a mock or a board deletes its reviewers, except those who signed a comment
+elsewhere (a board's guest, on a shard it shows): those stay, revoked, for the comment's name.
 
 ## comments
 

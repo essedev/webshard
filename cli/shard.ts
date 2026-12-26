@@ -117,7 +117,8 @@ const HELP = `shard - self-hosted artifacts for any HTML, on webshard
       threads written on that proposal). A board's link or id gives the board's threads
   shard comments <id|path> on|off  Turns the comments overlay on or off
   shard reply <id|path> <n> -m "..."  Answers thread n of a shard or a board, as you
-  shard invite <id|path> <name>    A guest's personal link: comments under that name, verified
+  shard invite <id|path> <name>    A guest's personal link: comments under that name, verified.
+                                   On a board, it holds on the board and in all its pages
   shard reviewers <id|path>        Who has a personal link, revoked ones included
   shard revoke <id|path> <name>    Stops the personal link of that name from writing
   shard open <id|path>             Opens the shard in the browser as you, a team member
@@ -1287,26 +1288,37 @@ async function comments(
 	);
 }
 
-async function reviewers(id: string): Promise<Reviewer[]> {
-	return ((await (await api('GET', `/mocks/${id}/reviewers`)).json()) as { reviewers: Reviewer[] })
-		.reviewers;
+/** The guests of a shard or a board: where the API keeps them, and the list. */
+async function guests(target: string): Promise<{ path: string; list: Reviewer[] }> {
+	const file = existsSync(target) && !(await registered(target));
+	const id = file ? await resolveBoard(target) : await resolveId(target);
+	const read = async (path: string) => ({
+		path,
+		list: ((await (await api('GET', path)).json()) as { reviewers: Reviewer[] }).reviewers,
+	});
+	if (file) return read(`/boards/${id}/reviewers`);
+	return read(`/mocks/${id}/reviewers`).catch((e: unknown) => {
+		// A board's id has a shard's shape: what is not a shard is looked for among the boards.
+		if (!(e instanceof ApiError) || e.status !== 404) throw e;
+		return read(`/boards/${id}/reviewers`);
+	});
 }
 
 async function invite(target: string, name: string, values: Record<string, unknown>) {
-	const id = await resolveId(target);
-	const res = await api('POST', `/mocks/${id}/reviewers`, { name });
+	const { path } = await guests(target);
+	const res = await api('POST', path, { name });
 	const { url } = (await res.json()) as { url: string };
 	console.log(`${url}\n  personal link of "${name}": whoever opens it comments as ${name}`);
 	offerCopy(url, values);
 }
 
 async function revoke(target: string, name: string) {
-	const id = await resolveId(target);
-	const match = (await reviewers(id)).filter(
+	const { path, list } = await guests(target);
+	const match = list.filter(
 		(r) => r.role === 'reviewer' && !r.revoked_at && r.name.toLowerCase() === name.toLowerCase(),
 	);
 	if (match.length === 0) throw new Error(`no active personal link named "${name}"`);
-	for (const r of match) await api('DELETE', `/mocks/${id}/reviewers/${r.id}`);
+	for (const r of match) await api('DELETE', `${path}/${r.id}`);
 	console.log(`the link of "${name}" can no longer write; its comments stay`);
 }
 
@@ -1980,7 +1992,7 @@ async function main() {
 			return invite(args[0], args[1], values);
 		case 'reviewers': {
 			need(1);
-			const list = await reviewers(await resolveId(args[0]));
+			const { list } = await guests(args[0]);
 			if (list.length === 0) return console.log('no personal links');
 			return console.log(
 				list

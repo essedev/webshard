@@ -221,6 +221,53 @@ export function hiddenFrames(b: Pick<Board, 'frames'>, team: boolean): Set<strin
 	return new Set(team ? [] : b.frames.filter((f) => f.proposal !== null).map((f) => f.id));
 }
 
+// A guest never gets a shard's id from a board: each frame is served at `/<board>~<frame>/`, an
+// address that holds only what the frame shows and stops answering with the board, the frame or the
+// shard. `~` is outside the characters of an id, so the two parts cannot be confused.
+/** The address segment a guest reaches a frame at, in place of its shard's id. */
+export function frameRef(boardId: string, frameId: string): string {
+	return `${boardId}~${frameId}`;
+}
+
+/** What a guest reaches through a frame of a board. */
+export interface FrameScope {
+	ref: string;
+	board: Board;
+	frame: BoardFrame;
+	version: Version;
+	// The shard as this frame shows it: that one version, no other and no proposal.
+	manifest: Manifest;
+	// The versions this frame showed before, when it follows the shard: a page opened a moment before
+	// a push is still on one of them, and what is being written there is accepted.
+	past: Version[];
+}
+
+/**
+ * The frame behind a `<board>~<frame>` segment: null when the segment is not one, or when the
+ * board, the frame, its shard or its version is no longer there, or the frame holds a proposal,
+ * which only the team sees and opens on the shard itself.
+ */
+export async function frameScope(bucket: R2Bucket, ref: string): Promise<FrameScope | null> {
+	const [boardId, frameId, ...rest] = ref.split('~');
+	if (frameId === undefined || rest.length > 0 || !ITEM_ID.test(frameId)) return null;
+	const board = await getBoard(bucket, boardId);
+	if (!board || !isBoardLive(board)) return null;
+	const frame = board.frames.find((f) => f.id === frameId);
+	if (!frame || frame.proposal !== null) return null;
+	const m = await getManifest(bucket, frame.shard);
+	if (!m || !isLive(m)) return null;
+	const version = frame.version === null ? latest(m) : findVersion(m, frame.version);
+	if (!version) return null;
+	return {
+		ref,
+		board,
+		frame,
+		version,
+		manifest: { ...m, versions: [version], proposals: [] },
+		past: frame.version === null ? m.versions.filter((v) => v.n < version.n) : [],
+	};
+}
+
 // What a composer sends: sections of frames in reading order, notes, and whether the board is a
 // sequence. Positions are optional: the server places what has none.
 interface FrameInput {
@@ -660,6 +707,7 @@ const OPS = [
 	'add_frame',
 	'set_frame',
 	'remove_frame',
+	'bring_back_frame',
 	'add_section',
 	'move_section',
 	'rename_section',
@@ -707,7 +755,6 @@ export async function applyOps(
 	}
 	const manifests = new Map<string, Manifest>();
 	let superseded: number | null = null;
-	'bring_back_frame',
 	let dropped: number[] = [];
 	const done = await mutateBoard(bucket, id, async (current) => {
 		if (current.deletedAt) throw new Conflict('the board was removed');
@@ -1004,6 +1051,12 @@ async function applyOne(
 		case 'set_frame': {
 			known(op, ['op', 'id', 'version', 'proposal', 'page', 'title'], 'set_frame');
 			const f = frameOf(op.id);
+			// A name alone leaves the source as it is, also when it could not be added today: a shard
+			// removed since, a proposal already decided.
+			if (!('version' in op || 'proposal' in op || 'page' in op)) {
+				f.title = text(op.title, 'frame title', LIMITS.title);
+				return false;
+			}
 			const next = await resolveFrame(
 				bucket,
 				manifests,
@@ -1029,6 +1082,7 @@ async function applyOne(
 		case 'remove_frame': {
 			known(op, ['op', 'id'], 'remove_frame');
 			const f = frameOf(op.id);
+			removed.push({ id: f.id, by, at: now, frame: { ...f }, step: b.order.indexOf(f.id) });
 			b.frames = b.frames.filter((x) => x !== f);
 			b.order = b.order.filter((x) => x !== f.id);
 			if (f.section) touched.add(f.section);
@@ -1069,12 +1123,6 @@ async function applyOne(
 			});
 			return false;
 		}
-			// A name alone leaves the source as it is, also when it could not be added today: a shard
-			// removed since, a proposal already decided.
-			if (!('version' in op || 'proposal' in op || 'page' in op)) {
-				f.title = text(op.title, 'frame title', LIMITS.title);
-				return false;
-			}
 		case 'move_section': {
 			known(op, ['op', 'id', 'x', 'y'], 'move_section');
 			const s = sectionOf(op.id);
@@ -1100,7 +1148,6 @@ async function applyOne(
 			// Its frames stay on the plane, outside any section: removing them too is a remove_frame each.
 			known(op, ['op', 'id'], 'remove_section');
 			const s = sectionOf(op.id);
-			removed.push({ id: f.id, by, at: now, frame: { ...f }, step: b.order.indexOf(f.id) });
 			b.sections = b.sections.filter((x) => x !== s);
 			for (const f of b.frames) {
 				if (f.section !== s.id) continue;
@@ -1184,6 +1231,8 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 	const manifests = new Map<string, Manifest | null>();
 	const hidden = hiddenFrames(b, team);
 	const frames = [];
+	// The first frame of each version shown, by shard: what `same` names.
+	const firsts = new Map<string, string>();
 	for (const f of b.frames) {
 		if (hidden.has(f.id)) continue;
 		if (!manifests.has(f.shard)) manifests.set(f.shard, await getManifest(bucket, f.shard));
@@ -1194,9 +1243,15 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 		let state: 'ok' | 'gone' | 'accepted' | 'discarded' = 'ok';
 		let proposal: { n: number; by: string; message: string | null; conflict: boolean } | null =
 			null;
+		// The shard's own link for the team, the frame's address for anyone else.
+		let link: string | null = null;
 		const show = (v: Version, pinned: boolean) => {
 			page = f.page ?? v.entry;
-			src = `${app}/${m!.id}/${pinned ? `@${v.n}/` : ''}${encodePath(page)}?embed=1`;
+			const base = team
+				? `${app}/${m!.id}/${pinned ? `@${v.n}/` : ''}`
+				: `${app}/${frameRef(b.id, f.id)}/`;
+			src = `${base}${encodePath(page)}?embed=1`;
+			link = team ? `${app}/${m!.id}/` : `${base}${encodePath(page)}`;
 			version = v.n;
 		};
 		if (!m || !isLive(m)) state = 'gone';
@@ -1221,6 +1276,8 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 			else show(v, f.version !== null);
 		}
 		const name = m ? shardName(m) : null;
+		const shows = `${f.shard}@${version}`;
+		if (!firsts.has(shows)) firsts.set(shows, f.id);
 		frames.push({
 			id: f.id,
 			// The composer's title, or the shard's name with the page when it is not the entry.
@@ -1235,13 +1292,17 @@ export async function publicView(bucket: R2Bucket, b: Board, app: string, team: 
 			h: f.h,
 			proposal,
 			version,
-			// The version the link serves: a proposal in conflict is in conflict with this one.
-			latest: m && isLive(m) ? latest(m).n : null,
+			// The version the shard's link serves: a proposal in conflict is in conflict with this one.
+			// Newer versions than the one shown are not a guest's to know.
+			latest: team ? (m && isLive(m) ? latest(m).n : null) : version,
 			pinned: f.version !== null,
 			src,
 			state,
-			// The shard's own link, to open it outside the board: only for a frame showing a version.
-			link: src && f.proposal === null ? `${app}/${f.shard}/` : null,
+			// To open the page outside the board: only for a frame showing a version.
+			link: f.proposal === null ? link : null,
+			// The first frame showing the same version of the same shard: a guest's addresses differ
+			// frame by frame, and a link followed in one is looked for in the others by this.
+			same: firsts.get(shows)!,
 		});
 	}
 	if (hidden.size > 0) closeGaps(b, frames);

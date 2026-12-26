@@ -3,7 +3,8 @@
 A board lays several pages of shards out on one plane, to look at side by side: the screens of a
 flow, the variants a proposal offers, one page on a phone and on a desktop. It has a link of its
 own, `/<id>/`, as secret as a shard's. Each frame on it is the shard's review page, embedded, so
-comments, pins, threads and proposals work inside a frame exactly as on the shard's link.
+comments, pins, threads and proposals work inside a frame exactly as on the shard's link. For
+anyone outside the team that link is all they get: [what a guest reaches](#what-a-guest-reaches).
 
 A board holds two kinds of things, written by different people:
 
@@ -61,6 +62,30 @@ guest cannot move the pages they were shown, but can circle them and write next 
   the same page beside it. A link to a page shown in another section draws nothing: the arrow
   would cross the board. They are drawn again whenever frames come, go or change page.
 - **Limits**: 24 frames, 12 sections, 40 notes at creation.
+
+## What a guest reaches
+
+Outside the team, a board opens the pages it shows and nothing else of their shards. A guest never
+receives a shard's id: each frame is at `/<board>~<frame>/<path>`, and the same segment stands for
+the id on the content host and under `/_c/` (`comments`, `live`). Through it there is only the
+version the frame shows: no other version, no proposal, no list of versions beyond that one. It
+stops answering when the board, the frame or the shard goes away. The team gets the shards' own
+links, since it can open them anyway.
+
+- **Identity** is the board's: the browser's key, or a personal link, made with
+  `shard invite <board> <name>` or from the board's Ospiti tab in the management page, which gives
+  the same verified name on the plane and in every frame. A revoked link is refused everywhere,
+  boards and shards. A personal link of a shard gives no name on a board that shows it.
+- **Threads**: the ones written on the version on show, and the guest's own from earlier ones. In
+  them, the version and the note that closed a thread are told only when that version is the one on
+  show, and the proposal a version came from never.
+- **A new version while someone writes**: a frame that follows its shard moves on to the new
+  version by itself once nothing is being written in it, on the shard's entry page when the page
+  on show is gone. Until then a comment or an answer on the version before is still taken. A
+  pinned frame takes comments on its version only.
+- **Accepted limits**: the JavaScript of a shard can read the board's id in its own address, and
+  whoever publishes a shard is on the team; a live connection already open on a frame goes on
+  hearing "changed", with nothing else in it, after the frame is removed.
 
 ## Changing the layout
 
@@ -147,20 +172,22 @@ A comment on a page inside a frame is the shard's, written in the frame as on th
 | `GET /_api/boards/<id>/revs`                  | the revisions, newest first, and what marks went through        |
 | `GET /_api/boards/<id>/revs/<rev>`            | the layout of a revision, with its `view` as a browser draws it |
 | `POST /_api/boards/<id>/restore`              | `rev`: a new revision with that layout                          |
+| `GET`, `POST /_api/boards/<id>/reviewers`     | the personal links; a new one (`name`), its key returned once   |
+| `DELETE /_api/boards/<id>/reviewers/<rid>`    | revokes one                                                     |
 | `GET`, `POST /_api/boards/<id>/marks`         | the marks; a new one, as the caller                             |
 | `GET`, `POST /_api/boards/<id>/comments`      | the threads; a new one or a reply (`parent`)                    |
 | `POST /_api/boards/<id>/comments/<n>/replies` | a reply to thread `n`                                           |
 | `PATCH /_api/boards/<id>/comments/<n or id>`  | `resolved`, `body`                                              |
 
 In the browser, `/_c/<id>/board` gives, for whoever has the link, the layout with the address of
-each frame (the review page with `?embed=1`), its marks, its threads, and how many threads are
-open on the page each frame shows (`threads`). Each frame has a title: the composer's, or the
-shard's name (the last part of its label without the extension, or the folder above an index
-page, never a local path) with the page when it is not the entry. For anyone not on the team the
-frames holding a proposal are not there at all, nor their arrows, steps, marks and threads, and
-the row closes the gap, its section narrowed to the frames it still holds; for the team such a
-frame says whose proposal it is, whether it conflicts with the latest version, and once accepted
-shows the version it became. `lastBy` names who made the latest change of layout.
+each frame (the review page with `?embed=1`, at the board's own address for a guest), its marks, its
+threads, and how many threads are open on the page each frame shows (`threads`). Each frame has a
+title: the composer's, or the shard's name (the last part of its label without the extension, or the
+folder above an index page, never a local path) with the page when it is not the entry. For anyone
+not on the team the frames holding a proposal are not there at all, nor their arrows, steps, marks
+and threads, and the row closes the gap, its section narrowed to the frames it still holds; for the
+team such a frame says whose proposal it is, whether it conflicts with the latest version, and once
+accepted shows the version it became. `lastBy` names who made the latest change of layout.
 
 `/_c/<id>/marks` (`GET`, `POST`, and `PATCH`, `DELETE` on `/<mark>`) and `/_c/<id>/comments`
 (as a shard's, with `/<comment>/history`) take the same keys as a shard's comments; writes outside
