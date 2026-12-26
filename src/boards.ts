@@ -103,6 +103,16 @@ export interface BoardArrow {
 	kind: 'link' | 'fork';
 }
 
+/** What left a board lately; a frame comes with what `bring_back_frame` needs to undo it. */
+interface Removed {
+	id: string;
+	by: string;
+	at: string;
+	frame?: BoardFrame;
+	// Its place in the reading order, -1 when it had none.
+	step?: number;
+}
+
 export interface Board {
 	id: string;
 	title: string;
@@ -116,7 +126,7 @@ export interface Board {
 	// The recent revisions, oldest first, at most LIMITS.revisions.
 	history?: BoardRevision[];
 	// Who removed a frame or a section lately, so an operation on it can say so.
-	removed?: { id: string; by: string; at: string }[];
+	removed?: Removed[];
 	// The answers to the latest operation requests, so a request sent again is not applied twice.
 	requests?: { id: string; by: string; rev: number; results: OpResult[] }[];
 	// Notes from before notes were marks: moved to marks the first time the board is read.
@@ -697,6 +707,7 @@ export async function applyOps(
 	}
 	const manifests = new Map<string, Manifest>();
 	let superseded: number | null = null;
+	'bring_back_frame',
 	let dropped: number[] = [];
 	const done = await mutateBoard(bucket, id, async (current) => {
 		if (current.deletedAt) throw new Conflict('the board was removed');
@@ -852,7 +863,7 @@ async function applyOne(
 	op: Record<string, unknown> & { op: OpName },
 	by: string,
 	now: string,
-	removed: { id: string; by: string; at: string }[],
+	removed: Removed[],
 	touched: Set<string>,
 	snapshots: Map<number, RevisionSnapshot>,
 ): Promise<boolean> {
@@ -1020,7 +1031,25 @@ async function applyOne(
 			const f = frameOf(op.id);
 			b.frames = b.frames.filter((x) => x !== f);
 			b.order = b.order.filter((x) => x !== f.id);
-			removed.push({ id: f.id, by, at: now });
+			if (f.section) touched.add(f.section);
+			return true;
+		}
+		case 'bring_back_frame': {
+			// The way back from remove_frame: the frame as it was, whatever became of its shard, in its
+			// section if that is still there and at its place in the reading order.
+			known(op, ['op', 'id'], 'bring_back_frame');
+			const was = removed.findLast((r) => r.id === op.id && r.frame);
+			if (!was?.frame) throw new OpError(`no removed frame ${String(op.id)} to bring back`, 'gone');
+			if (b.frames.length >= LIMITS.frames) {
+				throw new OpError(`a board holds at most ${LIMITS.frames} frames`, 'limit');
+			}
+			const f: BoardFrame = { ...was.frame, id: takenId(op.id, 'f') };
+			if (f.section !== null && !b.sections.some((s) => s.id === f.section)) {
+				f.section = null;
+				f.placed = true;
+			}
+			b.frames.push(f);
+			if (was.step !== undefined && was.step >= 0) b.order.splice(was.step, 0, f.id);
 			if (f.section) touched.add(f.section);
 			return true;
 		}
@@ -1040,6 +1069,12 @@ async function applyOne(
 			});
 			return false;
 		}
+			// A name alone leaves the source as it is, also when it could not be added today: a shard
+			// removed since, a proposal already decided.
+			if (!('version' in op || 'proposal' in op || 'page' in op)) {
+				f.title = text(op.title, 'frame title', LIMITS.title);
+				return false;
+			}
 		case 'move_section': {
 			known(op, ['op', 'id', 'x', 'y'], 'move_section');
 			const s = sectionOf(op.id);
@@ -1065,6 +1100,7 @@ async function applyOne(
 			// Its frames stay on the plane, outside any section: removing them too is a remove_frame each.
 			known(op, ['op', 'id'], 'remove_section');
 			const s = sectionOf(op.id);
+			removed.push({ id: f.id, by, at: now, frame: { ...f }, step: b.order.indexOf(f.id) });
 			b.sections = b.sections.filter((x) => x !== s);
 			for (const f of b.frames) {
 				if (f.section !== s.id) continue;
@@ -1077,7 +1113,13 @@ async function applyOne(
 		}
 		case 'set_order': {
 			known(op, ['op', 'order'], 'set_order');
-			b.order = parseOrder(op.order, b.frames, b.sections);
+			// A frame someone removed meanwhile is no longer part of an order made with it.
+			const left = Array.isArray(op.order)
+				? op.order.filter(
+						(x) => b.frames.some((f) => f.id === x) || !removed.some((r) => r.id === x),
+					)
+				: op.order;
+			b.order = parseOrder(left, b.frames, b.sections);
 			return false;
 		}
 		case 'set_title': {

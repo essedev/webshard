@@ -1040,7 +1040,7 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 		{
 			title: 'Update a board',
 			description:
-				"Changes a board's layout by operations, applied in order on its latest revision: each one that names a frame or section someone removed meanwhile fails alone and says who removed it, the others apply. Operations: move_frame {id, x, y, section?}, resize_frame {id, w, h}, add_frame {shard, page?, version?, proposal?, title?, width?, height?, section?, x?, y?}, set_frame {id, page?, version?, proposal?, title?}, remove_frame {id}, add_section {title, note?, x?, y?}, move_section {id, x, y}, rename_section {id, title?, note?}, remove_section {id} (its frames stay, outside any section), set_order {order}, set_title {title}, replace_layout {layout} (a whole layout as create_board takes it, without notes). Notes, drawings and comments stay. Send rev to be refused instead when the board changed since you read it.",
+				"Changes a board's layout by operations, applied in order on its latest revision: each one that names a frame or section someone removed meanwhile fails alone and says who removed it, the others apply. Operations: move_frame {id, x, y, section?}, resize_frame {id, w, h}, add_frame {shard, page?, version?, proposal?, title?, width?, height?, section?, x?, y?}, set_frame {id, page?, version?, proposal?, title?}, remove_frame {id}, bring_back_frame {id} (a frame removed lately, as it was), add_section {title, note?, x?, y?}, move_section {id, x, y}, rename_section {id, title?, note?}, remove_section {id} (its frames stay, outside any section), set_order {order}, set_title {title}, replace_layout {layout} (a whole layout as create_board takes it, without notes). Notes, drawings and comments stay. Send rev to be refused instead when the board changed since you read it.",
 			inputSchema: z.object({
 				board: boardArg,
 				ops: z
@@ -1053,6 +1053,7 @@ function server(env: Env, ctx: ExecutionContext, actor: Actor): McpServer {
 									'add_frame',
 									'set_frame',
 									'remove_frame',
+									'bring_back_frame',
 									'add_section',
 									'move_section',
 									'rename_section',

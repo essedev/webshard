@@ -207,6 +207,44 @@ describe('board operations', () => {
 		expect(full.body.results.at(-1)).toMatchObject({ ok: false, code: 'limit' });
 	});
 
+	it('bring back a removed frame as it was, even when its shard is gone', async () => {
+		const [one, two] = [await shard(), await shard()];
+		const b = await board([
+			{
+				title: 'S',
+				frames: [
+					{ id: 'a', shard: one },
+					{ id: 'b', shard: two },
+					{ id: 'c', shard: one },
+				],
+			},
+		]);
+		await ops(b.id, [{ op: 'set_order', order: ['a', 'b', 'c'] }]);
+		const before = await read(b.id);
+		await ops(b.id, [{ op: 'remove_frame', id: 'b' }]);
+		await api('DELETE', `/mocks/${two}`);
+		// Meanwhile someone else changes the order, with the removed page still in it.
+		const order = await ops(b.id, [{ op: 'set_order', order: ['c', 'b', 'a'] }]);
+		expect(order.status).toBe(200);
+		expect((await read(b.id)).order).toEqual(['c', 'a']);
+
+		expect((await ops(b.id, [{ op: 'bring_back_frame', id: 'b' }])).body.results).toEqual([
+			{ ok: true },
+		]);
+		const after = await read(b.id);
+		expect(after.frames.find((f) => f.id === 'b')).toMatchObject(
+			before.frames.find((f) => f.id === 'b')!,
+		);
+		expect(after.order).toEqual(['c', 'b', 'a']);
+		// A frame whose shard is gone still takes a name.
+		const named = await ops(b.id, [{ op: 'set_frame', id: 'b', title: 'Vecchia' }]);
+		expect(named.body.results).toEqual([{ ok: true }]);
+		for (const id of ['b', 'mai']) {
+			const again = await ops(b.id, [{ op: 'bring_back_frame', id }]);
+			expect(again.body.results[0]).toMatchObject({ ok: false });
+		}
+	});
+
 	it('refuse a malformed batch whole, and a stale rev', async () => {
 		const id = await shard();
 		const b = await board([{ frames: [{ id: 'a', shard: id }] }]);
@@ -387,6 +425,75 @@ describe('board marks', () => {
 			'delete',
 			'create',
 		]);
+	});
+
+	it('come back on the plane when the frame or the note they were on is gone', async () => {
+		const id = await shard();
+		const b = await board([{ frames: [{ id: 'a', shard: id }] }]);
+		const m = await member();
+		const add = async (body: object) =>
+			(await (await pub('POST', `/${b.id}/marks`, m.key, body)).json()) as Mark;
+		const at = (on: string, x: number, y: number) => ({
+			kind: 'note',
+			x,
+			y,
+			on,
+			data: { text: 'Prezzi' },
+		});
+		const frame = (await read(b.id)).frames[0];
+		const note = await add(at('a', 100, 50));
+		const over = await add(at(note.id, 5, 6));
+		const arrow = await add({
+			kind: 'arrow',
+			data: { from: { x: 1, y: 2, on: 'a' }, to: { x: 3, y: 4, on: note.id } },
+		});
+		for (const x of [arrow, over, note]) {
+			expect((await pub('DELETE', `/${b.id}/marks/${x.id}`, m.key)).status).toBe(204);
+		}
+		await ops(b.id, [{ op: 'remove_frame', id: 'a' }]);
+
+		for (const x of [over, arrow, note]) {
+			const back = await pub('PATCH', `/${b.id}/marks/${x.id}`, m.key, { deleted: false });
+			expect(back.status).toBe(200);
+		}
+		const { marks } = await view(b.id, m.key);
+		const seen = (x: Mark) => marks.find((k) => k.id === x.id);
+		expect(seen(note)).toMatchObject({ on: null, x: frame.x + 100, y: frame.y + 50 });
+		expect(seen(over)).toMatchObject({ on: null, x: frame.x + 105, y: frame.y + 56 });
+		expect(seen(arrow)).toMatchObject({
+			data: {
+				from: { on: null, x: frame.x + 1, y: frame.y + 2 },
+				to: { on: null, x: frame.x + 103, y: frame.y + 54 },
+			},
+		});
+	});
+
+	it('hide what hangs on a team-only note from anyone outside the team', async () => {
+		const b = await board([{ title: 'S', frames: [{ id: 'a', shard: await shard() }] }]);
+		const m = await member();
+		const made = async (body: object) =>
+			(await (await pub('POST', `/${b.id}/marks`, m.key, body)).json()) as Mark;
+		const note = await made({
+			kind: 'note',
+			data: { text: 'solo noi', color: 1, w: 220 },
+			x: 900,
+			y: 900,
+			on: null,
+			teamOnly: true,
+		});
+		const arrow = await made({
+			kind: 'arrow',
+			data: {
+				from: { on: note.id, x: 5, y: 5 },
+				to: { on: 'a', x: 5, y: 5 },
+				color: 1,
+			},
+			x: 0,
+			y: 0,
+			on: null,
+		});
+		expect((await view(b.id, m.key)).marks.map((x) => x.id)).toContain(arrow.id);
+		expect((await view(b.id)).marks).toEqual([]);
 	});
 
 	it('hide what hangs on a proposal from anyone outside the team', async () => {

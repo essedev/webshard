@@ -134,14 +134,17 @@ export async function listMarks(
 		.bind(board.id, seesTeam(identity) ? 1 : 0)
 		.all<MarkRow>();
 	const hidden = hiddenFrames(board, seesTeam(identity));
+	const frames = new Set(board.frames.map((f) => f.id));
 	const rows = new Map(results.map((r) => [r.id, r]));
 	const shown = (r: MarkRow, depth = 0): boolean => {
 		const ons = r.kind === 'arrow' ? arrowEnds(r).map((e) => e.on) : [r.on];
 		return ons.every((on) => {
 			if (on === null) return true;
 			if (hidden.has(on)) return false;
+			if (frames.has(on)) return true;
+			// Attached to a note this reader does not get, it would be drawn away from it.
 			const parent = rows.get(on);
-			return !parent || depth > 2 || shown(parent, depth + 1);
+			return parent !== undefined && (depth > 2 || shown(parent, depth + 1));
 		});
 	};
 	return results.filter((r) => shown(r)).map((r) => toView(r, identity));
@@ -313,6 +316,7 @@ export async function updateMark(
 	if (restoring) {
 		if (!row.deleted_at) throw new BadRequest('the mark is not deleted');
 		row.deleted_at = null;
+		await letGo(db, board, row);
 		events.push(eventOf(row, now, 'restore', by));
 	} else if (row.deleted_at) throw new BadRequest('the mark was deleted');
 	const attach = await attachable(db, board, author, row.id);
@@ -339,6 +343,31 @@ export async function updateMark(
 		...events.map((e) => insertEvent(db, e)),
 	]);
 	return toView(row, author);
+}
+
+/**
+ * Detaches a mark coming back from what left the board while it was deleted, a frame or a note, at
+ * the place that had: attached to nothing alive, no reader would get it.
+ */
+async function letGo(db: D1Database, board: Board, row: MarkRow): Promise<void> {
+	const { results: all } = await db
+		.prepare('SELECT * FROM board_marks WHERE board_id = ?')
+		.bind(board.id)
+		.all<MarkRow>();
+	const gone = (on: string | null) =>
+		on !== null &&
+		!board.frames.some((f) => f.id === on) &&
+		!all.some((m) => m.id === on && m.deleted_at === null);
+	// The latest removal first: the same page may have come and gone more than once.
+	const removed = (board.removed ?? []).flatMap((r) => (r.frame ? [r.frame] : [])).reverse();
+	const before = { ...board, frames: [...board.frames, ...removed] };
+	if (row.kind === 'arrow') {
+		const d = JSON.parse(row.data) as { from: ArrowEnd; to: ArrowEnd };
+		for (const end of [d.from, d.to]) {
+			if (gone(end.on)) Object.assign(end, originOf(end, before, all), { on: null });
+		}
+		row.data = JSON.stringify(d);
+	} else if (gone(row.on)) Object.assign(row, originOf(row, before, all), { on: null });
 }
 
 /**

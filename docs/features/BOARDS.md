@@ -66,27 +66,30 @@ guest cannot move the pages they were shown, but can circle them and write next 
 
 A change is a list of operations, applied in order on the latest revision:
 
-| Operation        | Fields                                                                    |
-| ---------------- | ------------------------------------------------------------------------- |
-| `move_frame`     | `id`, `x`, `y`, `section` (to move it into another section, or `null`)    |
-| `resize_frame`   | `id`, `w`, `h`                                                            |
-| `add_frame`      | a frame as above, plus `section`; at the end of that row without `x`, `y` |
-| `set_frame`      | `id`, and any of `page`, `version`, `proposal`, `title`                   |
-| `remove_frame`   | `id`                                                                      |
-| `add_section`    | `title`, `note`, `x`, `y`                                                 |
-| `move_section`   | `id`, `x`, `y`: its frames move with it                                   |
-| `rename_section` | `id`, `title`, `note`                                                     |
-| `remove_section` | `id`: its frames stay, outside any section                                |
-| `set_order`      | `order`                                                                   |
-| `set_title`      | `title`                                                                   |
-| `replace_layout` | `layout`: a whole layout as above, without notes                          |
-| `restore`        | `rev`: the layout of that revision, as a new one                          |
+| Operation          | Fields                                                                    |
+| ------------------ | ------------------------------------------------------------------------- |
+| `move_frame`       | `id`, `x`, `y`, `section` (to move it into another section, or `null`)    |
+| `resize_frame`     | `id`, `w`, `h`                                                            |
+| `add_frame`        | a frame as above, plus `section`; at the end of that row without `x`, `y` |
+| `set_frame`        | `id`, and any of `page`, `version`, `proposal`, `title`                   |
+| `remove_frame`     | `id`                                                                      |
+| `bring_back_frame` | `id`: a frame removed lately, as it was and in its place in the order     |
+| `add_section`      | `title`, `note`, `x`, `y`                                                 |
+| `move_section`     | `id`, `x`, `y`: its frames move with it                                   |
+| `rename_section`   | `id`, `title`, `note`                                                     |
+| `remove_section`   | `id`: its frames stay, outside any section                                |
+| `set_order`        | `order`                                                                   |
+| `set_title`        | `title`                                                                   |
+| `replace_layout`   | `layout`: a whole layout as above, without notes                          |
+| `restore`          | `rev`: the layout of that revision, as a new one                          |
 
 An operation that names a frame or section someone removed meanwhile fails alone, with `code:
 "gone"` and who removed it; one past a limit fails with `code: "limit"`; the others apply. Two
-people moving the same frame: the last one wins. A malformed batch is refused whole (400), and so
-is one that names a `rev` the board has moved past (409). A `requestId` makes the batch safe to
-send again: the same answer comes back and nothing is applied twice.
+people moving the same frame: the last one wins. A `set_order` leaves out the frames removed
+meanwhile. A frame can be renamed or brought back even when its shard is gone. The board remembers
+the latest 100 removals. A malformed batch is refused whole (400), and so is one that names a `rev`
+the board has moved past (409). A `requestId` makes the batch safe to send again: the same answer
+comes back and nothing is applied twice.
 
 A frame moved or resized by hand fixes every frame of its section where it stands: the server no
 longer lays that row out, so nothing moves under the hands of whoever arranges it. A section's
@@ -115,7 +118,8 @@ frame names it), which is what an agent reads instead of the drawing. Colors are
   with its key and the name it typed. A member may mark a note or a drawing team-only.
 - Moved, changed or deleted by its author or by the team. Deleting is soft and the history
   brings it back. Marks on a deleted note are detached where they were; threads on a deleted mark
-  keep it as their anchor, with the point their pin stood at, so they come back with it.
+  keep it as their anchor, with the point their pin stood at, so they come back with it. A mark
+  that comes back after the frame or the note it was on has gone lands on the plane, where it was.
 - For anyone outside the team, nothing attached to a frame holding a proposal exists, directly or
   through a note, and nothing team-only.
 - Limits: 600 per board, 150 per author outside the team, 2,000 points per stroke, 4,000
