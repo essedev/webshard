@@ -18,7 +18,8 @@
 	 *   section: string | null, x: number, y: number, w: number, h: number,
 	 *   proposal: { n: number, by: string, message: string | null, conflict: boolean } | null,
 	 *   version: number | null, latest: number | null, pinned: boolean, src: string | null,
-	 *   state: 'ok' | 'gone' | 'accepted' | 'discarded', link: string | null }} Frame
+	 *   state: 'ok' | 'gone' | 'accepted' | 'discarded', link: string | null,
+	 *   same?: string }} Frame `same` is the first frame showing the same version.
 	 */
 	/** @typedef {{ from: string, to: string, kind: 'link' | 'fork' }} Arrow */
 	/**
@@ -60,7 +61,7 @@
 	 *   src: string | null }} FrameView
 	 */
 	/** Something selected on the plane. @typedef {{ t: 'frame' | 'section' | 'mark', id: string }} Sel */
-	/** One step of the undo history: both directions, each false when it was skipped. @typedef {{ label: string, undo: () => Promise<boolean>, redo: () => Promise<boolean> }} Step */
+	/** One step of the undo history: both directions, each false when it was skipped and null when it could not be sent. @typedef {{ label: string, undo: () => Promise<boolean | null>, redo: () => Promise<boolean | null> }} Step */
 
 	const main = document.getElementById('board');
 	if (!main) return;
@@ -98,6 +99,8 @@
 	const PAD = 80;
 	const HEAD = 110;
 	const GAP = 120;
+	const SECTION_GAP = 220;
+	const NUDGE_MS = 300;
 	const NOTE_W = 440;
 	// Moves and sizes snap to a grid of 8, and to the edges and middles of the other frames within
 	// 6 screen pixels; Alt turns snapping off.
@@ -171,6 +174,33 @@
 		return b;
 	};
 	const newRequestId = () => randomId(12);
+
+	// A guest's personal link (`#r=<key>`) and a member's one-time invite (`#i=<code>`) arrive in the
+	// fragment, as on a shard: the key moves to storage and leaves the address bar, so copying the
+	// address does not hand it on. The board is read once an invite has become a key.
+	/** @type {Promise<void>} */
+	let joined = Promise.resolve();
+	const hash = /^#(r|i)=([A-Za-z0-9_-]{1,64})$/.exec(location.hash);
+	if (hash) {
+		if (hash[1] === 'r') store(REVIEWER_KEY, hash[2]);
+		else joined = joinTeam(hash[2]);
+		history.replaceState(history.state, '', location.pathname + location.search);
+	}
+	/** @param {string} code */
+	async function joinTeam(code) {
+		try {
+			const res = await fetch('/_c/join', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code, device: 'browser', replace: memberKey() ?? undefined }),
+			});
+			const body = await res.json();
+			if (!res.ok) throw new Error(body.error ?? String(res.status));
+			store(MEMBER_KEY, body.key);
+		} catch {
+			toast(T.inviteFailed);
+		}
+	}
 
 	/**
 	 * @param {string} tag
@@ -255,6 +285,11 @@
 			'<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>',
 		use: '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
 		check: '<path d="M20 6 9 17l-5-5"/>',
+		section: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/>',
+		order:
+			'<path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/>',
+		up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+		down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
 		users:
 			'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>',
 		eyeOff:
@@ -590,6 +625,7 @@
 			if (k) headers['X-Webshard-Key'] = k;
 		}
 		if (body !== undefined) headers['Content-Type'] = 'application/json';
+		const sent = body === undefined ? undefined : JSON.stringify(body);
 		/** @type {Response} */
 		let res;
 		try {
@@ -597,7 +633,11 @@
 				method,
 				headers,
 				cache: 'no-store',
-				body: body === undefined ? undefined : JSON.stringify(body),
+				body: sent,
+				// A small write outlives the page that sent it, closed or reloaded meanwhile.
+				keepalive: method !== 'GET' && (sent?.length ?? 0) < 16000,
+				// The writes wait for each other: one that hangs must not hold the rest for good.
+				signal: AbortSignal.timeout(30000),
 			});
 		} catch {
 			goOffline();
@@ -619,50 +659,92 @@
 	}
 
 	// Offline: the bar says so and the tools that write switch off, with the reason; reading what
-	// is on screen and using the frames already loaded go on.
+	// is on screen and using the frames already loaded go on. The browser says "online" only when it
+	// had said "offline": after a request that failed on its own, the page tries again by itself.
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let probe;
+	let probeIn = 3000;
 	function goOffline() {
 		if (ui.offline) return;
 		ui.offline = true;
 		say(T.youAreOffline);
 		renderChrome();
+		probeSoon();
+	}
+	function probeSoon() {
+		clearTimeout(probe);
+		probe = setTimeout(async () => {
+			if (!ui.offline) return;
+			const res = await call('GET', `/_c/${boardId}/marks`);
+			if (res.status !== 0) return void load();
+			probeIn = Math.min(probeIn * 2, 30000);
+			probeSoon();
+		}, probeIn);
 	}
 	/** @param {boolean} reload */
 	function goOnline(reload) {
 		if (!ui.offline) return;
+		clearTimeout(probe);
+		probeIn = 3000;
 		ui.offline = false;
 		renderChrome();
 		if (reload && (status === 'ready' || status === 'gone')) load();
+		else setTimeout(readQueued);
 	}
 	addEventListener('offline', goOffline);
 	addEventListener('online', () => goOnline(true));
 
-	// Writes in flight: a read of the board waits for them, so the answer to an older read never
-	// takes back a change this page has just made.
+	// Writes go out one at a time, in the order they were made, so the last one is the one that
+	// stays. A read of the board waits for them, and one that a write overtook is made again, so
+	// the answer to an older read never takes back a change this page has just made.
 	let pending = 0;
 	let reloadQueued = false;
+	let closing = false;
+	// Counts the writes begun and ended, for a read to know that one went by meanwhile.
+	let writes = 0;
+	/** @type {Promise<unknown>} */
+	let line = Promise.resolve();
 	/** @template T @param {() => Promise<T>} fn @returns {Promise<T>} */
-	async function writing(fn) {
+	function writing(fn) {
 		pending++;
-		try {
-			return await fn();
-		} finally {
+		writes++;
+		// A page on its way out has no time to wait for its turn.
+		const run = closing ? fn() : line.then(fn);
+		line = run.catch(() => {});
+		return run.finally(() => {
 			pending--;
-			if (pending === 0 && reloadQueued) {
-				reloadQueued = false;
-				load();
-			}
-		}
+			writes++;
+			readQueued();
+		});
+	}
+	function readQueued() {
+		if (pending > 0 || !reloadQueued || ui.offline || closing) return;
+		reloadQueued = false;
+		load(true);
+	}
+	// After a write that failed, what the screen went back to may be older than what the server has:
+	// a change made after it may have passed.
+	function reread() {
+		reloadQueued = true;
+		readQueued();
 	}
 
 	// Reading the board. A member's key shows the proposals it holds; anyone else gets none. A
 	// board that changes is read again whole; the view stays where it was.
-	async function load() {
+	/** @param {boolean} [quiet] Whether a failure is left unsaid: the next read makes up for it. */
+	async function load(quiet = false) {
+		/** @param {string} why @param {string} raw */
+		const miss = (why, raw) => {
+			if (quiet && board) reloadQueued = true;
+			else failed(why, raw);
+		};
 		if (pending > 0) {
 			reloadQueued = true;
 			return;
 		}
+		const at = writes;
 		const res = await call('GET', `/_c/${boardId}/board`);
-		if (res.status === 0) return failed(T.offlineBody, '');
+		if (res.status === 0) return miss(T.offlineBody, '');
 		if (res.status === 404) {
 			// A board removed while open keeps its room: restoring it says "changed" there, and the
 			// page comes back without a reload.
@@ -673,12 +755,14 @@
 		}
 		if (!res.ok || !res.body) {
 			const raw = res.ok ? 'empty answer' : res.error;
-			return failed(explain(raw), raw);
+			return miss(explain(raw), raw);
 		}
 		if (pending > 0) {
 			reloadQueued = true;
 			return;
 		}
+		if (at !== writes) return load(quiet);
+		reloadQueued = false;
 		const next = res.body;
 		const fresh = board === null;
 		const before = board;
@@ -718,12 +802,30 @@
 		const travelling = marks.filter((m) => m.pending);
 		marks = [...list, ...travelling];
 		for (const m of marks) kinds.set(m.id, m.kind);
+		for (const m of list) stamp(m, false);
+	}
+
+	// Who changed a mark last, for Annulla: a mark whose stamp moved without a write of this page
+	// was changed by someone else, and each such change is counted.
+	/** @type {Map<string, string>} */
+	const stamps = new Map();
+	/** @type {Map<string, number>} */
+	const foreign = new Map();
+	/** @param {Mark} m @param {boolean} own */
+	function stamp(m, own) {
+		const was = stamps.get(m.id);
+		if (!own && was !== undefined && was !== m.updatedAt)
+			foreign.set(m.id, (foreign.get(m.id) ?? 0) + 1);
+		stamps.set(m.id, m.updatedAt);
 	}
 
 	async function loadMarks() {
 		if (pending > 0) return void (reloadQueued = true);
+		const at = writes;
 		const res = await call('GET', `/_c/${boardId}/marks`);
-		if (!res.ok || pending > 0) return;
+		if (!res.ok) return;
+		if (pending > 0) return void (reloadQueued = true);
+		if (at !== writes) return loadMarks();
 		setMarks(res.body?.marks ?? []);
 		keepGesture();
 		pruneSelection();
@@ -784,8 +886,8 @@
 	// Live updates: the board's room says what changed (the layout, the marks, the comments, or the
 	// board as a whole), and the page reads that part again with its own key, also after the board
 	// was removed, so a restore shows it again. Its own changes come back as an echo and are
-	// skipped. A dropped connection retries with a growing pause; the tab coming back to the
-	// foreground reads anyway.
+	// skipped. A dropped connection retries with a growing pause, and reads the board once it is
+	// back; the tab coming back to the foreground reads anyway.
 	let backoff = 1000;
 	/** @type {WebSocket | null} */
 	let socket = null;
@@ -800,7 +902,11 @@
 		if (socket || (status !== 'ready' && status !== 'gone')) return;
 		const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/_c/${boardId}/live`);
 		socket = ws;
-		ws.addEventListener('open', () => (backoff = 1000));
+		ws.addEventListener('open', () => {
+			backoff = 1000;
+			// What changed before the room was listening, or while the connection was down.
+			load(true);
+		});
 		ws.addEventListener('message', (e) => {
 			let kind = 'board';
 			try {
@@ -881,11 +987,12 @@
 
 	/**
 	 * A note at the bottom of the screen: a failure with what to do about it, or what just
-	 * happened with a way back. It goes by itself, later when it has a button.
-	 * @param {string} text @param {string} [label] @param {() => void} [action]
+	 * happened with a way back. It goes by itself, later when it has a button; with `stays`, when
+	 * something written would go with it, only by hand.
+	 * @param {string} text @param {string} [label] @param {() => void} [action] @param {boolean} [stays]
 	 */
-	function toast(text, label, action) {
-		const el = h('div', { class: 'btoast' }, h('span', {}, text));
+	function toast(text, label, action, stays = false) {
+		const el = h('div', { class: `btoast${stays ? ' stays' : ''}` }, h('span', {}, text));
 		if (label && action) {
 			el.append(
 				h(
@@ -902,9 +1009,24 @@
 				),
 			);
 		}
+		if (stays) {
+			el.append(
+				h(
+					'button',
+					{
+						type: 'button',
+						class: 'btn quiet icon',
+						'aria-label': T.close,
+						onclick: () => el.remove(),
+					},
+					icon(I.x),
+				),
+			);
+		}
 		toasts.append(el);
-		while (toasts.children.length > 3) toasts.firstElementChild?.remove();
-		setTimeout(() => el.remove(), label ? 8000 : 4500);
+		while (toasts.children.length > 3)
+			(toasts.querySelector('.btoast:not(.stays)') ?? toasts.firstElementChild)?.remove();
+		if (!stays) setTimeout(() => el.remove(), label ? 8000 : 4500);
 	}
 
 	// Geometry. World coordinates are the server's pixels. A mark sits on the plane or on a frame
@@ -1211,7 +1333,32 @@
 		renderPins();
 	}
 
+	// The bars and panels are built again when something changes: while a control of theirs is held
+	// down that waits for its release, or a change arriving from someone else in between would take
+	// the control away and lose the click.
+	let pressed = false;
+	let drawAfter = false;
+	document.addEventListener(
+		'pointerdown',
+		(e) => {
+			pressed = e.target instanceof Element && e.target.closest('.chrome button') !== null;
+		},
+		true,
+	);
+	function released() {
+		pressed = false;
+		if (!drawAfter) return;
+		drawAfter = false;
+		renderChrome();
+	}
+	for (const type of ['pointerup', 'pointercancel']) {
+		// The click comes right after the release, and finds the control still there.
+		document.addEventListener(type, () => setTimeout(released), true);
+	}
+	document.addEventListener('click', () => (pressed = false), true);
+
 	function renderChrome() {
+		if (pressed) return void (drawAfter = true);
 		renderBar();
 		renderBanner();
 		renderTools();
@@ -2026,7 +2173,7 @@
 		['comment', 'comment', 'C'],
 	];
 	/** Why nothing can be written now, or null. */
-	const writeBlocked = () => (ui.offline ? T.backOnline : null);
+	const writeBlocked = () => (ui.offline ? T.backOnline : me?.revoked ? T.linkRevoked : null);
 	/** Why no note or drawing can be added now, or null. */
 	function markBlocked() {
 		const w = writeBlocked();
@@ -2137,23 +2284,25 @@
 						),
 			);
 		}
-		tools.replaceChildren(...items.filter((x) => x !== null));
+		keepFocus(tools, () => tools.replaceChildren(...items.filter((x) => x !== null)));
 		const kind = ui.tool === 'pen' || ui.tool === 'arrow' ? ui.tool : null;
 		if (kind && !ui.using) {
 			swatches.hidden = false;
 			swatches.setAttribute('aria-label', T.color);
-			swatches.replaceChildren(
-				...[1, 2, 3, 4].map((c) =>
-					h('button', {
-						type: 'button',
-						class: `sw c${c}`,
-						'aria-label': T.inkColors[c - 1],
-						'aria-pressed': String(ui.color[kind] === c),
-						onclick: () => {
-							ui.color[kind] = c;
-							renderTools();
-						},
-					}),
+			keepFocus(swatches, () =>
+				swatches.replaceChildren(
+					...[1, 2, 3, 4].map((c) =>
+						h('button', {
+							type: 'button',
+							class: `sw c${c}`,
+							'aria-label': T.inkColors[c - 1],
+							'aria-pressed': String(ui.color[kind] === c),
+							onclick: () => {
+								ui.color[kind] = c;
+								renderTools();
+							},
+						}),
+					),
 				),
 			);
 		}
@@ -2314,7 +2463,7 @@
 		}
 		const kept = items.filter((x) => x !== null);
 		if (kept.length === 0) return void (ctx.hidden = true);
-		ctx.replaceChildren(...kept);
+		keepFocus(ctx, () => ctx.replaceChildren(...kept));
 		ctx.hidden = false;
 	}
 
@@ -3037,7 +3186,8 @@
 		}
 		pan(() => {
 			if (ui.sel.length) select([]);
-			if (ui.thread) closeThread();
+			stashReply();
+			closeThread();
 		});
 	});
 
@@ -3343,6 +3493,7 @@
 	/** @param {Gesture} g */
 	function startMove(g) {
 		if (!g.t || !g.id) return;
+		flushNudge();
 		if (!isSel(g.t, g.id)) ui.sel = [{ t: g.t, id: g.id }];
 		const l = board;
 		/** @type {Moving[]} */
@@ -3381,6 +3532,7 @@
 		}
 		const rects = new Map((l?.sections ?? []).map((s) => [s.id, sectionRect(s)]));
 		Object.assign(g, { type: 'move', items, moved: true, rects });
+		stashReply();
 		closeThread();
 		renderPlane();
 	}
@@ -3485,10 +3637,11 @@
 		// inside its own section never leaves it.
 		ui.drop = '';
 		const loose = frames.filter((i) => !i.keep);
-		const first = loose[0] ? l.frames.find((x) => x.id === loose[0].id) : null;
-		if (first && loose[0]) {
-			const target = landing(first, loose[0].section, g);
-			ui.drop = target && target !== loose[0].section ? target : '';
+		const held = loose.find((i) => i.id === g.id) ?? loose[0];
+		const first = held ? l.frames.find((x) => x.id === held.id) : null;
+		if (first && held) {
+			const target = landing(first, held.section, g);
+			ui.drop = target && target !== held.section ? target : '';
 		}
 		if (!again) g.guides = guides;
 		renderPlane();
@@ -3522,7 +3675,8 @@
 	}
 
 	/**
-	 * A frame's section after a drop: the one its middle lands in, its own while near it, or
+	 * A frame's section after a drop: the one its middle lands in, else the one under the pointer
+	 * (a tall page held by its head has its middle far below the hand), its own while near it, or
 	 * none, against the boxes the sections had when the drag began.
 	 * @param {Frame} f @param {string | null} was @param {Gesture} g
 	 */
@@ -3535,6 +3689,12 @@
 		const own = was ? rects.get(was) : undefined;
 		if (own && within(own, 0)) return was;
 		for (const [sid, r] of rects) if (within(r, 0)) return sid;
+		const p = f.id === g.id ? g.last : undefined;
+		if (p) {
+			for (const [sid, r] of rects) {
+				if (p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1) return sid;
+			}
+		}
 		return own && within(own, 200) ? was : null;
 	}
 
@@ -3797,18 +3957,25 @@
 	}
 
 	/**
-	 * Rebuilds a container and gives the focus back to the control that had it, found again by its
-	 * `data-focus` key: the lists are drawn again on every change, the keyboard stays where it was.
+	 * Rebuilds a container and gives the focus back to the control that had it: the same element
+	 * when it was only moved, else the one with its `data-focus` key, or with its name. The lists
+	 * and the bars are drawn again on every change, the keyboard stays where it was.
 	 * @param {HTMLElement} el @param {() => void} build
 	 */
 	function keepFocus(el, build) {
 		const a = document.activeElement;
-		const key = a instanceof HTMLElement && el.contains(a) ? a.dataset.focus : undefined;
+		if (!(a instanceof HTMLElement) || a === el || !el.contains(a)) return build();
+		/** @param {HTMLElement} x */
+		const nameOf = (x) => x.dataset.focus ?? x.getAttribute('aria-label') ?? x.textContent;
+		const name = nameOf(a);
 		build();
-		if (key)
-			/** @type {HTMLElement | null} */ (
-				el.querySelector(`[data-focus="${CSS.escape(key)}"]`)
-			)?.focus();
+		if (document.activeElement === a) return;
+		const same = el.contains(a)
+			? a
+			: /** @type {HTMLElement[]} */ ([...el.querySelectorAll('button, a, input, textarea')]).find(
+					(x) => nameOf(x) === name,
+				);
+		same?.focus({ preventScroll: true });
 	}
 	/** @param {HTMLElement} el @param {string} key */
 	const focusKey = (el, key) => ((el.dataset.focus = key), el);
@@ -3835,6 +4002,7 @@
 	}
 
 	function renderSide() {
+		if (pressed) return void (drawAfter = true);
 		const show =
 			status === 'ready' && ui.side !== '' && (ui.side === 'comments' || team()) && !ui.playing;
 		side.hidden = !show;
@@ -3991,8 +4159,10 @@
 		}
 		/** @type {{ at: string, el: HTMLElement }[]} */
 		const items = [];
+		// The list may know of a change the board on screen is still about to read, or the reverse.
+		const latest = Math.max(revs.rev, board?.rev ?? 0);
 		for (const r of revs.revisions) {
-			const now = r.rev === board?.rev;
+			const now = r.rev === latest;
 			const shown = preview ? preview.rev === r.rev : now;
 			items.push({
 				at: r.at,
@@ -4066,11 +4236,13 @@
 		const v = res.body.view ?? {};
 		stopPlay();
 		leave();
+		stashReply();
 		ui.sel = [];
 		ui.thread = '';
 		ui.draft = null;
 		ui.invite = '';
 		if (ui.editing) endEdit();
+		replyField.value = '';
 		preview = {
 			rev,
 			at: res.body.at,
@@ -4165,6 +4337,7 @@
 			!(e.target instanceof HTMLTextAreaElement)
 		) {
 			e.preventDefault();
+			stashReply();
 			closeThread();
 		}
 	});
@@ -4173,11 +4346,23 @@
 	/** @type {HTMLTextAreaElement | null} */
 	let editField = null;
 
+	// What was being written in a thread when it closed on its own (a click beside it, a drag,
+	// another thread opened): it is there again when the thread opens; 'draft' is a new comment's.
+	/** @type {Map<string, string>} */
+	const unsent = new Map();
+	function stashReply() {
+		if (!ui.thread) return;
+		if (replyField.value.trim()) unsent.set(ui.thread, replyField.value);
+		else unsent.delete(ui.thread);
+	}
+
 	/** @param {string} id */
 	function openThread(id) {
 		if (id !== 'draft') ui.draft = null;
 		if (ui.thread !== id) {
-			replyField.value = '';
+			stashReply();
+			replyField.value = unsent.get(id) ?? '';
+			unsent.delete(id);
 			editingMsg = '';
 		}
 		ui.thread = id;
@@ -4248,7 +4433,10 @@
 							type: 'button',
 							class: 'btn quiet icon',
 							'aria-label': T.close,
-							onclick: () => closeThread(),
+							onclick: () => {
+								stashReply();
+								closeThread();
+							},
 						},
 						icon(I.x),
 					),
@@ -4567,8 +4755,21 @@
 		}
 		if (team() && board) {
 			const b = board;
+			const full = b.sections.length >= LIMITS.sections;
 			items.push(
 				'-',
+				{
+					label: full ? T.limitSections : T.newSection,
+					icon: I.section,
+					disabled: !!writeBlocked() || readOnly() || full,
+					fn: () => rename(T.sectionTitle, '', addSection, T.add),
+				},
+				{
+					label: T.readingOrder,
+					icon: I.order,
+					disabled: !!writeBlocked() || readOnly() || b.frames.length === 0,
+					fn: () => orderDialog(),
+				},
 				{
 					label: T.renameBoard,
 					icon: I.pencil,
@@ -4776,12 +4977,12 @@
 	const guestName = () =>
 		team() || stored(REVIEWER_KEY) ? undefined : stored(NAME_KEY)?.trim() || undefined;
 
-	/** @param {string} title @param {string} value @param {(v: string) => void} save */
-	function rename(title, value, save) {
+	/** @param {string} title @param {string} value @param {(v: string) => void} save @param {string} [ok] */
+	function rename(title, value, save, ok = T.save) {
 		const input = /** @type {HTMLInputElement} */ (
 			h('input', { type: 'text', class: 'field', maxLength: 200, value })
 		);
-		openDialog(title, [labelled(T.titleLabel, input)], T.save, () => {
+		openDialog(title, [labelled(T.titleLabel, input)], ok, () => {
 			const v = input.value.trim();
 			if (!v) {
 				input.classList.add('invalid');
@@ -4865,16 +5066,22 @@
 			})
 		);
 		/** @param {string} q */
+		const isLink = (q) => /^\s*https?:/i.test(q);
+		/** @param {string} q */
 		function fromLink(q) {
+			if (!isLink(q)) return;
 			const m = q.match(/\/([0-9A-Za-z]{22})(?:\/|$)/);
 			const s = m ? shards?.find((x) => x.id === m[1]) : null;
+			st.shard = '';
 			if (!s) return;
-			st.shard = s.id;
 			const rest = q
 				.slice(q.indexOf(m?.[1] ?? '') + 22)
 				.replace(/^\//, '')
 				.split(/[?#]/)[0];
-			const v = rest.match(/^v(\d+)\/(.*)$/);
+			// A proposal's link is not one of the shard's versions: nothing to add from it here.
+			if (rest.startsWith('~')) return;
+			st.shard = s.id;
+			const v = rest.match(/^@(\d+)(?:\/(.*))?$/);
 			st.version = v ? Number(v[1]) : null;
 			const file = decodeURIComponent((v ? v[2] : rest) || '');
 			const pages = pagesOf(s, st.version);
@@ -4898,8 +5105,14 @@
 				}
 				const q = st.q.trim().toLowerCase();
 				const list = shards.filter(
-					(s) => !q || /^https?:/.test(q) || `${s.name} ${s.label}`.toLowerCase().includes(q),
+					(s) => !q || isLink(q) || `${s.name} ${s.label}`.toLowerCase().includes(q),
 				);
+				// What the action adds is always in sight: the first match, unless one is chosen.
+				if (!isLink(q) && !list.some((x) => x.id === st.shard)) {
+					st.shard = list[0]?.id ?? '';
+					st.version = null;
+					st.page = list[0] ? (entryOf(list[0], null) ?? '') : '';
+				}
 				const s = shards.find((x) => x.id === st.shard) ?? null;
 				const pages = s ? pagesOf(s, st.version) : [];
 				fill(
@@ -5052,10 +5265,11 @@
 		);
 		draw();
 		search.focus();
-		if (shards === null) {
+		// Read at every opening, over the list of the last one: a shard pushed since is there.
+		{
 			const res = await call('GET', '/_api/mocks');
 			st.loading = false;
-			if (!res.ok) st.failed = true;
+			if (!res.ok) st.failed = shards === null;
 			else {
 				shards = (res.body?.mocks ?? [])
 					.filter((/** @type {any} */ m) => Array.isArray(m.versions) && m.versions.length > 0)
@@ -5071,15 +5285,8 @@
 						})),
 					}));
 			}
-			if (!st.shard && shards?.[0]) {
-				st.shard = shards[0].id;
-				st.page = entryOf(shards[0], null) ?? '';
-			}
-			if (dialog.open) draw();
-		} else if (!st.shard && shards[0]) {
-			st.shard = shards[0].id;
-			st.page = entryOf(shards[0], null) ?? '';
-			draw();
+			if (isLink(st.q) && !st.shard) fromLink(st.q);
+			if (area.isConnected) draw();
 		}
 	}
 	/** A shard's name for people, as the server makes it: the last part of its label. @param {string} label */
@@ -5185,6 +5392,9 @@
 	// The title a frame being added shows until the server names it.
 	/** @type {Map<string, string>} */
 	const localTitles = new Map();
+	// The frames this page removed, as they were, to show them at once when they come back.
+	/** @type {Map<string, { frame: Frame, step: number }>} */
+	const removedHere = new Map();
 
 	/** Applies one layout operation to the board on screen, the server's way. @param {any} op */
 	function applyLocal(op) {
@@ -5235,9 +5445,19 @@
 				}
 				break;
 			case 'remove_frame':
+				if (f) removedHere.set(f.id, { frame: { ...f }, step: l.order.indexOf(f.id) });
 				l.frames = l.frames.filter((x) => x.id !== op.id);
 				l.order = l.order.filter((x) => x !== op.id);
 				break;
+			case 'bring_back_frame': {
+				const was = removedHere.get(op.id);
+				if (f || !was) break;
+				const back = { ...was.frame };
+				if (!l.sections.some((x) => x.id === back.section)) back.section = null;
+				l.frames.push(back);
+				if (was.step >= 0) l.order.splice(was.step, 0, back.id);
+				break;
+			}
 			case 'add_section':
 				if (s) break;
 				l.sections.push({
@@ -5246,8 +5466,9 @@
 					note: op.note ?? null,
 					x: op.x ?? 0,
 					y: op.y ?? 0,
-					w: 0,
-					h: 0,
+					// As the server makes an empty one; frames moved into it give it their own box.
+					w: 1200,
+					h: 600,
 				});
 				break;
 			case 'move_section': {
@@ -5275,6 +5496,9 @@
 			case 'set_title':
 				l.title = op.title;
 				break;
+			case 'set_order':
+				l.order = op.order.filter((/** @type {string} */ x) => l.frames.some((g) => g.id === x));
+				break;
 		}
 		const g = op.id ? l.frames.find((x) => x.id === op.id) : undefined;
 		if (g?.section) touched.add(g.section);
@@ -5288,14 +5512,29 @@
 	}
 
 	/**
-	 * Sends layout operations; 'ok', 'refused' (said, and the board read again) or 'network'.
-	 * @param {any[]} ops @returns {Promise<'ok' | 'refused' | 'network'>}
+	 * Whether a failed write may pass if sent again: the network, too many at once, the server.
+	 * @param {Answer} res
 	 */
-	async function sendOps(ops) {
+	const passing = (res) => res.status === 0 || res.status === 429 || res.status >= 500;
+	/** What a failed write says: what was not saved, and why when it was not the network. @param {string} what @param {Answer | null} res */
+	const lost = (what, res) =>
+		res && !res.ok && res.status !== 0 ? `${what}. ${explain(res.error)}` : what;
+	/** The answer to the last write that may be sent again. @type {Answer | null} */
+	let lastMiss = null;
+
+	/**
+	 * Sends layout operations; 'ok', 'refused' (said, and the board read again) or 'later', when
+	 * the same request may pass if sent again.
+	 * @param {any[]} ops @param {string} requestId @returns {Promise<'ok' | 'refused' | 'later'>}
+	 */
+	async function sendOps(ops, requestId) {
 		const res = await writing(() =>
-			call('POST', `/_api/boards/${boardId}/ops`, { ops, requestId: newRequestId() }),
+			call('POST', `/_api/boards/${boardId}/ops`, { ops, requestId }),
 		);
-		if (res.status === 0) return 'network';
+		if (passing(res)) {
+			lastMiss = res;
+			return 'later';
+		}
 		if (!res.ok) {
 			toast(res.status === 409 ? T.changedMeanwhile : explain(res.error));
 			load();
@@ -5323,13 +5562,26 @@
 		}
 		// What the server derives (the page's address, the shard's name, the marks a removed
 		// page leaves on the plane) comes with a read.
-		if (ops.some((o) => /^(add_frame|set_frame|remove_frame|remove_section)$/.test(o.op))) load();
+		if (
+			ops.some((o) =>
+				/^(add_frame|bring_back_frame|set_frame|remove_frame|remove_section)$/.test(o.op),
+			)
+		)
+			load();
 		return 'ok';
 	}
+
+	// Changes to a mark on screen that the server has not answered yet: until the last of them, an
+	// answer is older than what is shown, and only its stamp is taken.
+	/** @type {Map<string, number>} */
+	const ahead = new Map();
+	/** @param {string} id @param {number} by */
+	const hold = (id, by) => ahead.set(id, (ahead.get(id) ?? 0) + by);
 
 	/** @param {string} id @param {Record<string, any>} body */
 	async function patchMark(id, body) {
 		const name = guestName();
+		hold(id, 1);
 		const res = await writing(() =>
 			call(
 				'PATCH',
@@ -5337,11 +5589,15 @@
 				name ? { ...body, name } : body,
 			),
 		);
+		hold(id, -1);
 		if (res.ok && res.body) {
+			stamp(res.body, true);
 			const i = marks.findIndex((m) => m.id === id);
-			if (i >= 0) marks[i] = res.body;
-			else marks.push(res.body);
+			if (i < 0) marks.push(res.body);
+			else if ((ahead.get(id) ?? 0) > 0) marks[i].updatedAt = res.body.updatedAt;
+			else marks[i] = res.body;
 			kinds.set(id, res.body.kind);
+			keepGesture();
 		}
 		return res;
 	}
@@ -5355,23 +5611,44 @@
 	}
 
 	/**
-	 * Sends a change already on screen.
-	 * @param {any[]} ops @param {{ id: string, body: Record<string, any> }[]} patches
-	 * @returns {Promise<'ok' | 'refused' | 'network'>}
+	 * What is left to send of a change: a try cut short leaves in it what did not pass, for the next
+	 * one to go on from there.
+	 * @typedef {{ ops: any[], patches: { id: string, body: Record<string, any> }[], requestId: string }} Job
 	 */
-	async function commit(ops, patches) {
-		if (ops.length) {
-			const r = await sendOps(ops);
-			if (r !== 'ok') return r;
+	/** @param {any[]} ops @param {Job['patches']} [patches] @param {string} [requestId] @returns {Job} */
+	const jobOf = (ops, patches = [], requestId = newRequestId()) => ({
+		ops,
+		patches: [...patches],
+		requestId,
+	});
+	/**
+	 * Sends a change already on screen.
+	 * @param {Job} job @returns {Promise<'ok' | 'refused' | 'later'>}
+	 */
+	async function commit(job) {
+		if (closing) {
+			if (job.ops.length) sendOps(job.ops, job.requestId);
+			for (const p of job.patches) patchMark(p.id, p.body);
+			return 'ok';
 		}
-		for (const p of patches) {
+		if (job.ops.length) {
+			const r = await sendOps(job.ops, job.requestId);
+			if (r !== 'ok') return r;
+			job.ops = [];
+		}
+		while (job.patches.length) {
+			const p = job.patches[0];
 			const res = await patchMark(p.id, p.body);
-			if (res.status === 0) return 'network';
+			if (passing(res)) {
+				lastMiss = res;
+				return 'later';
+			}
 			if (!res.ok) {
 				toast(res.status === 404 ? T.markGone : explain(res.error));
 				loadMarks();
 				return 'refused';
 			}
+			job.patches.shift();
 		}
 		return 'ok';
 	}
@@ -5384,38 +5661,86 @@
 
 	/**
 	 * A change by this page, with its way back for Annulla. `apply` puts it on screen first; a
-	 * gesture has done that already.
+	 * gesture has done that already. `again` is what is left of it, sent once more.
 	 * @param {string} label @param {any[]} ops @param {any[]} back @param {Patch[]} patches
-	 * @param {boolean} [apply]
+	 * @param {boolean} [apply] @param {Job} [again]
 	 */
-	async function change(label, ops, back, patches, apply = false) {
-		if (writeBlocked()) {
+	function change(label, ops, back, patches, apply = false, again) {
+		flushNudge();
+		return act(makeChange(label, ops, back, patches, apply, again));
+	}
+	/**
+	 * @param {string} label @param {any[]} ops @param {any[]} back @param {Patch[]} patches
+	 * @param {boolean} apply @param {Job} [again]
+	 */
+	async function makeChange(label, ops, back, patches, apply, again) {
+		const blocked = again ? (me?.revoked ? T.linkRevoked : null) : writeBlocked();
+		if (blocked) {
 			// Offline the tools are off; a drag that ended meanwhile goes back where it was.
 			for (const op of back) applyLocal(op);
 			for (const p of patches) applyPatch(p.id, p.before);
 			redraw();
-			toast(T.notNow(writeBlocked() ?? ''));
+			toast(T.notNow(blocked));
 			return false;
 		}
+		const job =
+			again ??
+			jobOf(
+				ops,
+				patches.map((p) => ({ id: p.id, body: p.after })),
+			);
+		/** @param {Patch} p */
+		const unsaved = (p) => job.patches.some((x) => x.id === p.id);
+		// Words someone wrote stay at hand until they are saved or let go.
+		const written = patches.find((p) => p.after.data?.text !== p.before.data?.text);
+		if (again) {
+			const rest = patches.filter(unsaved);
+			const free =
+				(!job.ops.length || still(back) || still(ops)) &&
+				(rest.every((p) => holds(p.id, p.before)) || rest.every((p) => holds(p.id, p.after)));
+			if (!free) {
+				const m = written && markById(written.id);
+				if (m)
+					toast(T.overtaken(label), T.edit, () => startEdit(m.id, written.after.data.text), true);
+				else toast(T.overtaken(label));
+				return false;
+			}
+		}
 		if (apply) {
-			for (const op of ops) applyLocal(op);
-			for (const p of patches) applyPatch(p.id, p.after);
+			if (job.ops.length) for (const op of ops) applyLocal(op);
+			for (const p of patches.filter(unsaved)) applyPatch(p.id, p.after);
 		}
 		redraw();
-		const r = await commit(
-			ops,
-			patches.map((p) => ({ id: p.id, body: p.after })),
-		);
-		if (r === 'network') {
-			for (const op of back) applyLocal(op);
-			for (const p of patches) applyPatch(p.id, p.before);
+		const r = await commit(job);
+		if (r === 'later') {
+			if (job.ops.length) for (const op of back) applyLocal(op);
+			for (const p of patches.filter(unsaved)) applyPatch(p.id, p.before);
 			redraw();
-			toast(T.notSaved(label), T.retry, () => change(label, ops, back, patches, true));
+			reread();
+			toast(
+				lost(T.notSaved(label), lastMiss),
+				T.retry,
+				() => change(label, ops, back, patches, true, job),
+				!!written,
+			);
 			return false;
 		}
 		if (r === 'ok') pushStep(layoutStep(label, ops, back, patches));
 		redraw();
 		return r === 'ok';
+	}
+
+	/** Whether two values say the same, whatever the order of their fields. @param {any} a @param {any} b @returns {boolean} */
+	function same(a, b) {
+		if (a === b) return true;
+		if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+		const keys = Object.keys(a);
+		return keys.length === Object.keys(b).length && keys.every((k) => same(a[k], b[k]));
+	}
+	/** Whether a mark is there with these fields. @param {string} id @param {Record<string, any>} fields */
+	function holds(id, fields) {
+		const m = /** @type {Record<string, any> | null} */ (markById(id));
+		return !!m && Object.entries(fields).every(([k, v]) => same(m[k], v));
 	}
 
 	/** Whether the board still is as `ops` leave it. @param {any[]} ops */
@@ -5431,6 +5756,7 @@
 				case 'resize_frame':
 					return !!f && f.w === op.w && f.h === op.h;
 				case 'add_frame':
+				case 'bring_back_frame':
 					return !!f;
 				case 'remove_frame':
 					return !f;
@@ -5450,6 +5776,8 @@
 					return !!s && (!('title' in op) || s.title === op.title);
 				case 'set_title':
 					return l.title === op.title;
+				case 'set_order':
+					return l.order.join() === op.order.join();
 				default:
 					return true;
 			}
@@ -5458,7 +5786,28 @@
 
 	// Annulla and Ripeti: this person's changes in this session, the layout's and the marks'. A
 	// step whose object someone changed since is skipped, with a word, rather than undoing their
-	// change too.
+	// change too. A step begins when what was done before it has arrived, so it undoes the last thing
+	// done, not the last one answered.
+	/** What this page is changing now. @type {Set<Promise<unknown>>} */
+	const acts = new Set();
+	/** @template T @param {Promise<T>} p @returns {Promise<T>} */
+	function act(p) {
+		acts.add(p);
+		const done = () => void acts.delete(p);
+		p.then(done, done);
+		return p;
+	}
+	/** @type {Promise<unknown>} */
+	let steps = Promise.resolve();
+	/** @param {() => Promise<void>} fn */
+	function inTurn(fn) {
+		flushNudge();
+		steps = steps.then(async () => {
+			while (acts.size) await Promise.allSettled([...acts]);
+			await fn();
+		});
+		return steps;
+	}
 	/** @param {Step} step */
 	function pushStep(step) {
 		undoStack.push(step);
@@ -5466,38 +5815,52 @@
 		redoStack.length = 0;
 		renderTools();
 	}
-	/** @param {Patch[]} patches */
-	const stampsOf = (patches) =>
-		new Map(patches.map((p) => [p.id, markById(p.id)?.updatedAt ?? '']));
+	/** How many times others changed these marks so far. @param {string[]} ids */
+	const othersOn = (ids) => new Map(ids.map((id) => [id, foreign.get(id) ?? 0]));
+	/** Whether these marks are there and nobody else changed them since. @param {Map<string, number>} since */
+	const untouched = (since) =>
+		[...since].every(([id, n]) => markById(id) !== null && (foreign.get(id) ?? 0) === n);
 
 	/** @param {string} label @param {any[]} ops @param {any[]} back @param {Patch[]} patches @returns {Step} */
 	function layoutStep(label, ops, back, patches) {
-		let stamps = stampsOf(patches);
+		const since = othersOn(patches.map((p) => p.id));
+		/** What a try cut short still has to send. @type {Job | null} */
+		let left = null;
 		/** @param {boolean} forward */
 		const run = async (forward) => {
 			const expect = forward ? back : ops;
 			const next = forward ? ops : back;
 			const was = forward ? 'before' : 'after';
 			const now = forward ? 'after' : 'before';
-			if (!still(expect) || patches.some((p) => markById(p.id)?.updatedAt !== stamps.get(p.id))) {
+			const job =
+				left ??
+				jobOf(
+					next,
+					patches.map((p) => ({ id: p.id, body: p[now] })),
+				);
+			const rest = patches.filter((p) => job.patches.some((x) => x.id === p.id));
+			const free = !job.ops.length || still(expect) || (left !== null && still(next));
+			left = null;
+			if (
+				!free ||
+				!untouched(new Map([...since].filter(([id]) => rest.some((p) => p.id === id))))
+			) {
 				toast(T.skipped(label));
 				return false;
 			}
-			for (const op of next) applyLocal(op);
-			for (const p of patches) applyPatch(p.id, p[now]);
+			if (job.ops.length) for (const op of next) applyLocal(op);
+			for (const p of rest) applyPatch(p.id, p[now]);
 			redraw();
-			const r = await commit(
-				next,
-				patches.map((p) => ({ id: p.id, body: p[now] })),
-			);
-			if (r === 'network') {
-				for (const op of expect) applyLocal(op);
-				for (const p of patches) applyPatch(p.id, p[was]);
+			const r = await commit(job);
+			if (r === 'later') {
+				left = job;
+				if (job.ops.length) for (const op of expect) applyLocal(op);
+				for (const p of rest) if (job.patches.some((x) => x.id === p.id)) applyPatch(p.id, p[was]);
 				redraw();
-				toast(T.notSaved(label));
-				return false;
+				reread();
+				toast(lost(T.notSaved(label), lastMiss));
+				return null;
 			}
-			stamps = stampsOf(patches);
 			redraw();
 			return r === 'ok';
 		};
@@ -5509,20 +5872,27 @@
 	 * @param {string} label @param {string[]} ids @param {boolean} created @returns {Step}
 	 */
 	function markStep(label, ids, created) {
-		let stamps = new Map(ids.map((id) => [id, markById(id)?.updatedAt ?? '']));
+		const since = othersOn(ids);
+		// A try cut short goes on from the first mark it did not get to.
+		let left = ids;
 		const remove = async () => {
-			if (ids.some((id) => markById(id)?.updatedAt !== stamps.get(id))) {
+			if (!untouched(new Map([...since].filter(([id]) => left.includes(id))))) {
+				left = ids;
 				toast(T.skipped(label));
 				return false;
 			}
-			for (const id of ids) {
-				const res = await deleteMark(id);
+			while (left.length) {
+				const res = await deleteMark(left[0]);
 				if (!res.ok && res.status !== 404) {
-					toast(res.status === 0 ? T.notSaved(label) : explain(res.error));
+					toast(lost(T.notSaved(label), res));
 					redraw();
+					if (passing(res)) return null;
+					left = ids;
 					return false;
 				}
+				left = left.slice(1);
 			}
+			left = ids;
 			if (ui.invite && ids.includes(ui.invite)) hideInvite();
 			pruneSelection();
 			redraw();
@@ -5530,19 +5900,26 @@
 			return true;
 		};
 		const bring = async () => {
-			if (ids.some((id) => markById(id))) {
+			if (left.some((id) => markById(id))) {
+				left = ids;
 				toast(T.skipped(label));
 				return false;
 			}
-			for (const id of ids) {
-				const res = await patchMark(id, { deleted: false });
-				if (!res.ok) {
-					toast(res.status === 0 ? T.notSaved(label) : explain(res.error));
+			while (left.length) {
+				const res = await patchMark(left[0], { deleted: false });
+				// Back already: the answer to an earlier try was lost.
+				if (!res.ok && /is not deleted/.test(res.error)) reloadQueued = true;
+				else if (!res.ok) {
+					toast(lost(T.notSaved(label), res));
 					redraw();
+					if (passing(res)) return null;
+					left = ids;
 					return false;
 				}
+				left = left.slice(1);
 			}
-			stamps = new Map(ids.map((id) => [id, markById(id)?.updatedAt ?? '']));
+			left = ids;
+			readQueued();
 			redraw();
 			loadComments();
 			return true;
@@ -5550,29 +5927,56 @@
 		return { label, undo: created ? remove : bring, redo: created ? bring : remove };
 	}
 
-	async function undo() {
-		if (writeBlocked() || readOnly()) return;
-		const s = undoStack.pop();
-		if (!s) return;
-		renderTools();
-		if (await s.undo()) {
-			redoStack.push(s);
-			say(T.undone(s.label));
-			toast(T.undone(s.label));
-		}
-		renderTools();
+	/**
+	 * Two steps made by one action, undone and done again together: when the second is cut short, the
+	 * next try does not repeat the first.
+	 * @param {string} label @param {Step} a @param {Step} b @returns {Step}
+	 */
+	function bothSteps(label, a, b) {
+		let half = false;
+		/** @param {'undo' | 'redo'} way */
+		const run = async (way) => {
+			if (!half) {
+				const r = await a[way]();
+				if (!r) return r;
+			}
+			const r = await b[way]();
+			half = r === null;
+			return r;
+		};
+		return { label, undo: () => run('undo'), redo: () => run('redo') };
 	}
-	async function redo() {
-		if (writeBlocked() || readOnly()) return;
-		const s = redoStack.pop();
-		if (!s) return;
-		renderTools();
-		if (await s.redo()) {
-			undoStack.push(s);
-			say(T.redone(s.label));
-		}
-		renderTools();
-	}
+
+	// A step the network stopped goes back on its pile, to be tried again.
+	const undo = () =>
+		inTurn(async () => {
+			if (writeBlocked() || readOnly()) return;
+			const s = undoStack.pop();
+			if (!s) return;
+			renderTools();
+			const done = await s.undo();
+			if (done === null) undoStack.push(s);
+			else if (done) {
+				redoStack.push(s);
+				say(T.undone(s.label));
+				toast(T.undone(s.label));
+			}
+			renderTools();
+		});
+	const redo = () =>
+		inTurn(async () => {
+			if (writeBlocked() || readOnly()) return;
+			const s = redoStack.pop();
+			if (!s) return;
+			renderTools();
+			const done = await s.redo();
+			if (done === null) redoStack.push(s);
+			else if (done) {
+				undoStack.push(s);
+				say(T.redone(s.label));
+			}
+			renderTools();
+		});
 
 	// Marks.
 	/**
@@ -5581,7 +5985,12 @@
 	 * @param {'note' | 'ink' | 'arrow'} kind @param {MarkData} data @param {End} at
 	 * @param {Promise<unknown> | null} over @param {{ teamOnly?: boolean, requestId?: string }} [opts]
 	 */
-	async function createMark(kind, data, at, over, opts = {}) {
+	const createMark = (kind, data, at, over, opts = {}) => act(makeMark(kind, data, at, over, opts));
+	/**
+	 * @param {'note' | 'ink' | 'arrow'} kind @param {MarkData} data @param {End} at
+	 * @param {Promise<unknown> | null} over @param {{ teamOnly?: boolean, requestId?: string }} opts
+	 */
+	async function makeMark(kind, data, at, over, opts) {
 		const requestId = opts.requestId ?? newRequestId();
 		const now = new Date().toISOString();
 		/** @type {Mark} */
@@ -5601,6 +6010,7 @@
 			pending: true,
 		};
 		marks.push(temp);
+		const spot = absOf(temp);
 		redraw();
 		const element = over ? await over : null;
 		const sent = element ? { ...data, over: element } : data;
@@ -5619,15 +6029,21 @@
 		);
 		marks = marks.filter((m) => m !== temp);
 		if (!res.ok) {
-			if (res.status === 0) {
-				toast(T.markNotSaved(kind), T.retry, () =>
-					createMark(kind, sent, at, null, { ...opts, requestId }),
+			// Nothing written is lost with a refusal: a note stays at hand, to send again or to
+			// change where it was.
+			const why = lost(T.markNotSaved(kind), res);
+			if (/at most/.test(res.error)) ui.markLimit = explain(res.error);
+			if (passing(res)) {
+				toast(
+					why,
+					T.retry,
+					() => createMark(kind, sent, at, null, { ...opts, requestId }),
+					kind === 'note',
 				);
-			} else {
-				const why = explain(res.error);
-				if (/at most/.test(res.error)) ui.markLimit = why;
-				toast(why);
-			}
+			} else if (kind === 'note') {
+				toast(why, T.edit, () => writeNote(spot.x, spot.y, data, !!opts.teamOnly), true);
+				load();
+			} else toast(why);
 			redraw();
 			return null;
 		}
@@ -5635,6 +6051,9 @@
 		const m = res.body;
 		if (!marks.some((x) => x.id === m.id)) marks.push(m);
 		kinds.set(m.id, m.kind);
+		stamp(m, true);
+		// Selected while it was on its way, it stays selected under the id the server gave it.
+		ui.sel = ui.sel.map((s) => (s.t === 'mark' && s.id === temp.id ? { t: 'mark', id: m.id } : s));
 		pushStep(markStep(T.didMark(kind), [m.id], true));
 		say(T.markAdded(kind));
 		redraw();
@@ -5647,12 +6066,17 @@
 		if (needsName()) return askName(() => addNote(wx, wy));
 		const blocked = markBlocked();
 		if (blocked) return void toast(blocked);
+		writeNote(wx, wy, { text: '', color: 1, w: NOTE_W }, false);
+	}
+	/** Opens a new note to write at a point. @param {number} wx @param {number} wy @param {MarkData} data @param {boolean} teamOnly */
+	function writeNote(wx, wy, data, teamOnly) {
+		if (ui.editing) endEdit();
 		const at = attach(wx, wy);
 		const now = new Date().toISOString();
 		ui.newNote = {
 			id: `new-${randomId(6)}`,
 			kind: 'note',
-			data: { text: '', color: 1, w: NOTE_W },
+			data,
 			x: at.x,
 			y: at.y,
 			on: at.on,
@@ -5664,21 +6088,26 @@
 			updatedAt: now,
 			pending: true,
 		};
-		ui.newNoteTeam = false;
+		ui.newNoteTeam = teamOnly;
 		ui.tool = 'select';
 		ui.sel = [];
 		ui.editing = ui.newNote.id;
 		noteField = null;
 		redraw();
 	}
-	/** @param {string} id */
-	function startEdit(id) {
+	/** Opens a note to change it, with `text` in place of its own when given. @param {string} id @param {string} [text] */
+	function startEdit(id, text) {
 		const m = markById(id);
 		if (!m || !m.canEdit || m.kind !== 'note' || readOnly() || writeBlocked()) return;
 		ui.editing = id;
 		ui.sel = [{ t: 'mark', id }];
 		noteField = null;
 		redraw();
+		const field = /** @type {HTMLTextAreaElement | null} */ (noteField);
+		if (text !== undefined && field) {
+			field.value = text;
+			field.dispatchEvent(new Event('input'));
+		}
 	}
 	/** Ends the writing of a note: a new one is sent when it has text, a changed one patched. */
 	function endEdit() {
@@ -5750,6 +6179,165 @@
 			true,
 		);
 	}
+	/** An empty section under everything else, brought into view: pages are dragged into it. @param {string} title */
+	function addSection(title) {
+		const l = board;
+		if (!l) return;
+		const boxes = [...l.sections, ...l.frames];
+		const x = boxes.length ? Math.min(...boxes.map((b) => b.x)) : 0;
+		const y = boxes.length ? Math.max(...boxes.map((b) => b.y + b.h)) + SECTION_GAP : 0;
+		const id = newItemId('s', l);
+		ui.sel = [{ t: 'section', id }];
+		change(
+			T.didAddSection(title),
+			[{ op: 'add_section', id, title, x, y }],
+			[{ op: 'remove_section', id }],
+			[],
+			true,
+		);
+		const s = sectionById(id);
+		if (s) fitRect({ x0: s.x, y0: s.y, x1: s.x + s.w, y1: s.y + s.h }, BOARD_PADS, true);
+	}
+
+	// The reading order: the pages Riproduci walks, one after the other. Pages left out stay on the
+	// board without a number.
+	/** The frames as the eye reads them: section by section, then row by row. @param {Layout} l */
+	function readingOrder(l) {
+		/** @template {{ x: number, y: number, h: number }} B @param {B[]} boxes @returns {B[]} */
+		const read = (boxes) => {
+			/** @type {B[][]} */
+			const rows = [];
+			for (const b of [...boxes].sort((p, q) => p.y - q.y)) {
+				const row = rows.at(-1);
+				if (row && b.y < row[0].y + row[0].h / 2) row.push(b);
+				else rows.push([b]);
+			}
+			return rows.flatMap((r) => r.sort((p, q) => p.x - q.x));
+		};
+		return [
+			...read(l.sections).flatMap((s) => read(l.frames.filter((f) => f.section === s.id))),
+			...read(l.frames.filter((f) => f.section === null)),
+		].map((f) => f.id);
+	}
+	function orderDialog() {
+		const l = board;
+		if (!l) return;
+		const before = [...l.order];
+		let order = [...l.order];
+		const list = h('div', { class: 'orderlist' });
+		/** @param {string} id @param {string} [focus] the action to leave the focus on */
+		const draw = (id = '', focus = '') => {
+			const out = readingOrder(l).filter((x) => !order.includes(x));
+			/** @param {string} label @param {string} paths @param {string} act @param {boolean} off @param {() => void} fn */
+			const button = (label, paths, act, off, fn) =>
+				h(
+					'button',
+					{
+						type: 'button',
+						class: 'btn quiet icon',
+						'aria-label': label,
+						title: label,
+						disabled: off,
+						'data-act': act,
+						onclick: fn,
+					},
+					icon(paths),
+				);
+			/** @param {string} x @param {number} i */
+			const row = (x, i) => {
+				const f = frameById(x);
+				const title = f ? frameTitle(f) : x;
+				const section = f?.section ? sectionById(f.section)?.title : '';
+				/** @param {number} by */
+				const move = (by) => {
+					order.splice(i, 1);
+					order.splice(i + by, 0, x);
+					say(T.orderMoved(title, i + by + 1));
+					draw(x, by < 0 ? 'up' : 'down');
+				};
+				return h(
+					'div',
+					{ class: `orow${i < 0 ? ' out' : ''}`, 'data-frame-row': x },
+					h('span', { class: 'n' }, i < 0 ? '' : String(i + 1)),
+					h('span', { class: 'what' }, h('b', {}, title), section ? h('span', {}, section) : null),
+					i < 0
+						? button(T.orderAdd(title), I.plus, 'add', false, () => {
+								order.push(x);
+								draw(x, 'remove');
+							})
+						: null,
+					...(i < 0
+						? []
+						: [
+								button(T.orderUp(title), I.up, 'up', i === 0, () => move(-1)),
+								button(T.orderDown(title), I.down, 'down', i === order.length - 1, () => move(1)),
+								button(T.orderRemove(title), I.x, 'remove', false, () => {
+									order.splice(i, 1);
+									draw(x, 'add');
+								}),
+							]),
+				);
+			};
+			fill(list, ...order.map(row), ...out.map((x) => row(x, -1)));
+			// The row was built again: the focus goes back to the same action, or to one that works.
+			const again = id ? list.querySelector(`[data-frame-row="${id}"]`) : null;
+			/** @type {HTMLElement | null | undefined} */ (
+				again?.querySelector(`[data-act="${focus}"]:not(:disabled)`) ??
+					again?.querySelector('button:not(:disabled)')
+			)?.focus();
+		};
+		draw();
+		openDialog(
+			T.readingOrder,
+			[
+				h('p', { class: 'help' }, T.orderHelp),
+				h(
+					'div',
+					{ class: 'orderquick' },
+					h(
+						'button',
+						{
+							type: 'button',
+							class: 'btn',
+							onclick: () => {
+								order = readingOrder(l);
+								draw();
+							},
+						},
+						T.orderAsLaidOut,
+					),
+					h(
+						'button',
+						{
+							type: 'button',
+							class: 'btn',
+							onclick: () => {
+								order = [];
+								draw();
+							},
+						},
+						T.orderNone,
+					),
+				),
+				list,
+			],
+			T.save,
+			() => {
+				// A page someone removed while the dialog was open is no longer part of it.
+				const next = order.filter((x) => frameById(x));
+				if (next.join() === before.join()) return;
+				change(
+					T.didOrder,
+					[{ op: 'set_order', order: next }],
+					[{ op: 'set_order', order: before }],
+					[],
+					true,
+				);
+			},
+			{ wide: true },
+		);
+	}
+
 	/** @param {Section} s */
 	function renameSection(s) {
 		rename(T.sectionTitle, s.title, (title) =>
@@ -5762,12 +6350,18 @@
 			),
 		);
 	}
-	/** The shard a frame shows, read from its address. @param {Frame} f */
-	const shardOf = (f) => (f.link ?? f.src ?? '').match(/\/([0-9A-Za-z]{22})(?:\/|$)/)?.[1] ?? null;
-
-	/** Deletes what is selected and may be deleted: frames and sections for the team, own marks. */
-	async function deleteSelection() {
-		if (writeBlocked() || readOnly()) return;
+	/**
+	 * Deletes what is selected and may be deleted: frames and sections for the team, own marks.
+	 * `again` is the same request sent once more, by its id.
+	 * @param {string} [again]
+	 */
+	function deleteSelection(again) {
+		flushNudge();
+		return act(removeSelection(again));
+	}
+	/** @param {string} [again] */
+	async function removeSelection(again) {
+		if ((writeBlocked() && !again) || readOnly()) return;
 		const l = board;
 		if (!l) return;
 		const items = ui.sel.filter(mayDelete);
@@ -5790,25 +6384,9 @@
 		}
 		for (const f of frames) {
 			ops.push({ op: 'remove_frame', id: f.id });
-			const shard = shardOf(f);
-			if (!shard) continue;
-			/** @type {any} */
-			const add = {
-				op: 'add_frame',
-				id: f.id,
-				shard,
-				width: f.w,
-				height: f.h,
-				x: f.x,
-				y: f.y,
-				section: f.section,
-			};
-			if (f.title !== null) add.title = f.title;
-			if (f.page) add.page = f.page;
-			if (f.proposal) add.proposal = f.proposal.n;
-			else if (f.pinned && f.version !== null) add.version = f.version;
-			back.push(add);
 		}
+		// The last one removed comes back first, so each finds its place in the reading order.
+		for (const f of [...frames].reverse()) back.push({ op: 'bring_back_frame', id: f.id });
 		for (const s of sections) {
 			ops.push({ op: 'remove_section', id: s.id });
 			for (const f of l.frames.filter((x) => x.section === s.id && !frames.includes(x))) {
@@ -5829,13 +6407,15 @@
 		if (ops.length) {
 			for (const op of ops) applyLocal(op);
 			redraw();
-			const r = await commit(ops, []);
-			if (r === 'network') {
+			const requestId = again ?? newRequestId();
+			const r = await commit(jobOf(ops, [], requestId));
+			if (r === 'later') {
 				for (const op of back) applyLocal(op);
 				redraw();
-				toast(T.notSaved(what), T.retry, () => {
+				reread();
+				toast(lost(T.notSaved(what), lastMiss), T.retry, () => {
 					ui.sel = items;
-					deleteSelection();
+					deleteSelection(requestId);
 				});
 				return;
 			}
@@ -5846,19 +6426,12 @@
 		for (const id of ids) {
 			const res = await deleteMark(id);
 			if (res.ok || res.status === 404) gone.push(id);
-			else toast(res.status === 0 ? T.notSaved(what) : explain(res.error));
+			else toast(lost(T.notSaved(what), res));
 		}
 		if (ui.invite && gone.includes(ui.invite)) hideInvite();
 		const markPart = gone.length ? markStep(what, gone, false) : null;
-		if (layout || markPart) {
-			const a = layout;
-			const b = markPart;
-			pushStep({
-				label: what,
-				undo: async () => (a ? await a.undo() : true) && (b ? await b.undo() : true),
-				redo: async () => (a ? await a.redo() : true) && (b ? await b.redo() : true),
-			});
-		}
+		if (layout && markPart) pushStep(bothSteps(what, layout, markPart));
+		else if (layout ?? markPart) pushStep(/** @type {Step} */ (layout ?? markPart));
 		say(what);
 		if (gone.length) loadComments();
 		redraw();
@@ -5914,10 +6487,11 @@
 	// The request id of a message on its way: sending the same text again after a lost answer
 	// is the same message.
 	let sending = { text: '', thread: '', id: '' };
-	async function sendReply() {
+	/** @param {boolean} [again] after a failure: tried also while the page counts itself offline */
+	async function sendReply(again = false) {
 		const text = replyField.value.trim();
 		if (!text) return void replyField.focus();
-		if (writeBlocked()) return void toast(writeBlocked() ?? '');
+		if (writeBlocked() && !(again && !me?.revoked)) return void toast(writeBlocked() ?? '');
 		if (needsName()) return askName(() => sendReply());
 		const draft = ui.thread === 'draft' ? ui.draft : null;
 		const c = draft ? null : comments.find((x) => x.id === ui.thread);
@@ -5925,6 +6499,10 @@
 		if (sending.text !== text || sending.thread !== ui.thread)
 			sending = { text, thread: ui.thread, id: newRequestId() };
 		const name = guestName();
+		const thread = ui.thread;
+		const requestId = sending.id;
+		/** Whether the box still holds what is being sent. */
+		const here = () => ui.thread === thread && (!draft || ui.draft === draft);
 		/** @type {Record<string, unknown>} */
 		let body;
 		if (draft) {
@@ -5932,29 +6510,36 @@
 			const anchor = { board: { x: draft.x, y: draft.y, on: draft.on } };
 			const over = await draft.element;
 			if (over) anchor.element = over;
-			body = { body: text, anchor, requestId: sending.id };
+			body = { body: text, anchor, requestId };
 			if (replyTeam.checked && team()) body.teamOnly = true;
-		} else body = { parent: /** @type {Comment} */ (c).id, body: text, requestId: sending.id };
+		} else body = { parent: /** @type {Comment} */ (c).id, body: text, requestId };
 		if (name) body.name = name;
 		replySend.toggleAttribute('disabled', true);
 		const res = await call('POST', `/_c/${boardId}/comments`, body);
 		replySend.toggleAttribute('disabled', false);
 		if (!res.ok) {
-			if (res.status === 0) toast(T.commentNotSent, T.retry, () => sendReply());
-			else toast(explain(res.error));
+			if (!here()) unsent.set(thread, text);
+			toast(lost(T.commentNotSent, res), T.retry, () => {
+				if (!here() && !draft) openThread(thread);
+				if (here()) sendReply(true);
+			});
 			return;
 		}
 		/** @type {Comment} */
 		const made = res.body;
 		if (!comments.some((x) => x.id === made.id)) comments.push(made);
-		sending = { text: '', thread: '', id: '' };
-		replyField.value = '';
-		replyTeam.checked = false;
-		if (draft) {
-			ui.draft = null;
-			ui.thread = made.id;
-			say(T.commentSent(made.number));
-		} else say(T.replySent);
+		if (sending.id === requestId) sending = { text: '', thread: '', id: '' };
+		// Meanwhile the reader may have opened another thread, and be writing there.
+		if (unsent.get(thread)?.trim() === text) unsent.delete(thread);
+		if (here()) {
+			if (replyField.value.trim() === text) replyField.value = '';
+			replyTeam.checked = false;
+			if (draft) {
+				ui.draft = null;
+				ui.thread = made.id;
+			}
+		}
+		say(draft ? T.commentSent(made.number) : T.replySent);
 		renderPins();
 		renderInk();
 		renderMarkButtons();
@@ -6045,7 +6630,10 @@
 			if (ui.playing) return stopPlay();
 			if (ui.sheet) return closeSheet();
 			if (ui.using) return leave();
-			if (ui.thread) return closeThread();
+			if (ui.thread) {
+				stashReply();
+				return closeThread();
+			}
 			if (preview) return closePreview();
 			if (ui.invite) return hideInvite();
 			if (ui.tool !== 'select') return setTool('select');
@@ -6113,9 +6701,35 @@
 		}
 	});
 
+	// A key held down is one move: what it does shows at once, and goes to the server when the keys
+	// rest, as one change and one step of Annulla. Reads of the board wait for it.
+	/** @type {{ key: string, ops: any[], back: any[], patches: Patch[], timer: ReturnType<typeof setTimeout> } | null} */
+	let nudged = null;
+	function flushNudge() {
+		const n = nudged;
+		if (!n) return;
+		nudged = null;
+		clearTimeout(n.timer);
+		pending--;
+		for (const p of n.patches) hold(p.id, -1);
+		change(n.ops.length ? T.didMoveN(n.ops.length) : T.didMoveMark, n.ops, n.back, n.patches);
+		readQueued();
+	}
+	addEventListener('pagehide', () => {
+		closing = true;
+		flushNudge();
+	});
+	addEventListener('pageshow', (e) => {
+		if (!closing) return;
+		closing = false;
+		if (e.persisted) load();
+	});
+
 	/** Moves the selection by the keyboard. @param {number} dx @param {number} dy */
 	function nudge(dx, dy) {
 		if (writeBlocked()) return;
+		const key = JSON.stringify(ui.sel);
+		if (nudged && nudged.key !== key) flushNudge();
 		/** @type {any[]} */
 		const ops = [];
 		/** @type {any[]} */
@@ -6157,8 +6771,24 @@
 					});
 			}
 		}
-		if (ops.length || patches.length)
-			change(ops.length ? T.didMoveN(ops.length) : T.didMoveMark, ops, back, patches, true);
+		if (!ops.length && !patches.length) return;
+		for (const op of ops) applyLocal(op);
+		for (const p of patches) applyPatch(p.id, p.after);
+		if (nudged) {
+			const began = nudged.patches;
+			clearTimeout(nudged.timer);
+			nudged.ops = ops;
+			nudged.patches = patches.map((p) => ({
+				...p,
+				before: began.find((x) => x.id === p.id)?.before ?? p.before,
+			}));
+			nudged.timer = setTimeout(flushNudge, NUDGE_MS);
+		} else {
+			pending++;
+			for (const p of patches) hold(p.id, 1);
+			nudged = { key, ops, back, patches, timer: setTimeout(flushNudge, NUDGE_MS) };
+		}
+		redraw();
 	}
 
 	// The embedded review pages talk to the board: what element is under a point, how many
@@ -6190,22 +6820,35 @@
 			if (ui.side === 'comments') renderSide();
 			return;
 		}
+		if (m.type === 'version') {
+			news.add('board');
+			clearTimeout(soon);
+			soon = setTimeout(catchUp, 150);
+			return;
+		}
 		if (id !== ui.using) return;
 		if (m.type === 'leave') leave();
 		else if (m.type === 'page' && typeof m.path === 'string') follow(id, m.path);
 	});
 
-	/** @param {string | null} src */
-	const pathOf = (src) => (src ? new URL(src, location.href).pathname : '');
+	// What an address opened in frame `f` shows. The team's addresses are the shard's, the same in
+	// every frame; a guest's begin with the frame (`/<board>~<frame>/`), so there the first frame
+	// showing the same version stands for all of them.
+	/** @param {Frame} f @param {string | null} src */
+	const pathOf = (f, src) => {
+		if (!src) return '';
+		const path = new URL(src, location.href).pathname.replace(/\/$/, '/index.html');
+		return path.replace(/^\/[^/~]+~[^/]+\//, `${f.same ?? f.id}:/`);
+	};
 
 	/** The full screen view followed a link: it now shows the frame of that page, if any. @param {string} path */
 	function retitleSheet(path) {
 		const from = frameById(ui.sheet);
 		const l = cur();
 		if (!l || !from) return;
-		const now = pathOf(path);
-		if (pathOf(from.src) === now) return;
-		const showing = l.frames.filter((f) => f.src && pathOf(f.src) === now);
+		const now = pathOf(from, path);
+		if (pathOf(from, from.src) === now) return;
+		const showing = l.frames.filter((f) => f.src && pathOf(f, f.src) === now);
 		const to = showing.find((f) => f.w === from.w) ?? showing[0];
 		if (!to) return;
 		ui.sheet = to.id;
@@ -6217,10 +6860,11 @@
 	function follow(from, path) {
 		const l = cur();
 		if (!l) return;
-		const now = pathOf(path);
 		const source = frameById(from);
-		if (!source || pathOf(source.src) === now) return;
-		const showing = l.frames.filter((f) => f.id !== from && f.src && pathOf(f.src) === now);
+		if (!source) return;
+		const now = pathOf(source, path);
+		if (pathOf(source, source.src) === now) return;
+		const showing = l.frames.filter((f) => f.id !== from && f.src && pathOf(f, f.src) === now);
 		if (showing.length === 0) return;
 		// The arrow the composer laid out decides between two frames of the same page.
 		const linked = l.arrows.filter((a) => a.from === from).map((a) => a.to);
@@ -6242,7 +6886,7 @@
 	phone.addEventListener('change', () => renderTools());
 
 	renderAll();
-	load();
+	joined.then(() => load());
 
 	// The words of the page, in Italian and in English. Names and texts that come from the API are
 	// passed in, never written into markup.
@@ -6265,6 +6909,7 @@
 			add_frame: (n) => plural(n, 'Ha aggiunto una pagina', `Ha aggiunto ${n} pagine`),
 			set_frame: (n) => plural(n, 'Ha cambiato una pagina', `Ha cambiato ${n} pagine`),
 			remove_frame: (n) => plural(n, 'Ha tolto una pagina', `Ha tolto ${n} pagine`),
+			bring_back_frame: (n) => plural(n, 'Ha rimesso una pagina', `Ha rimesso ${n} pagine`),
 			add_section: (n) => plural(n, 'Ha aggiunto una sezione', `Ha aggiunto ${n} sezioni`),
 			move_section: (n) => plural(n, 'Ha spostato una sezione', `Ha spostato ${n} sezioni`),
 			rename_section: (n) => plural(n, 'Ha rinominato una sezione', `Ha rinominato ${n} sezioni`),
@@ -6367,6 +7012,8 @@
 			errGeneric: 'Non è andato a buon fine: riprova.',
 			limitFrames: 'La board ha già 24 pagine',
 			limitSections: 'La board ha già 12 sezioni',
+			linkRevoked: 'Il tuo link personale non è più attivo: puoi guardare la board, non scriverci',
+			inviteFailed: 'Questo invito è già stato usato o è scaduto: chiedine un altro',
 			limitMarks: 'La board ha già 600 note e disegni',
 			limitGuest: 'Hai già lasciato 150 note e disegni su questa board',
 			/** @param {string} why */
@@ -6382,6 +7029,8 @@
 			/** @param {'note' | 'ink' | 'arrow'} k */
 			markNotSaved: (k) => `Non ho salvato ${aKind[k]}`,
 			commentNotSent: 'Non ho inviato il commento',
+			/** @param {string} what */
+			overtaken: (what) => `Non salvato, nel frattempo è cambiato: ${what}`,
 			/** @param {string} what */
 			skipped: (what) => `Non annullato, nel frattempo qualcuno ci ha messo mano: ${what}`,
 			/** @param {string} what */
@@ -6441,6 +7090,9 @@
 			didResize: (t, w, hh) => `«${t}» a ${w} per ${hh}`,
 			/** @param {string} t */
 			didAdd: (t) => `Aggiunta «${t}»`,
+			/** @param {string} t */
+			didAddSection: (t) => `Aggiunta la sezione «${t}»`,
+			didOrder: 'Cambiato l’ordine di lettura',
 			/** @param {string} t */
 			didRemove: (t) => `Tolta «${t}»`,
 			/** @param {string} t */
@@ -6582,6 +7234,21 @@
 			// Menus and dialogs.
 			shortcuts: 'Scorciatoie',
 			renameBoard: 'Rinomina la board',
+			newSection: 'Nuova sezione',
+			readingOrder: 'Ordine di lettura',
+			orderHelp: 'Riproduci mostra le pagine una dopo l’altra, in questo ordine.',
+			orderAsLaidOut: 'Come sono disposte',
+			orderNone: 'Nessun ordine',
+			/** @param {string} t */
+			orderUp: (t) => `Sposta prima «${t}»`,
+			/** @param {string} t */
+			orderDown: (t) => `Sposta dopo «${t}»`,
+			/** @param {string} t */
+			orderRemove: (t) => `Togli «${t}» dall’ordine`,
+			/** @param {string} t */
+			orderAdd: (t) => `Aggiungi «${t}» all’ordine`,
+			/** @param {string} t @param {number} n */
+			orderMoved: (t, n) => `«${t}» è ora la numero ${n}`,
 			boardTitle: 'Titolo della board',
 			pageTitle: 'Titolo della pagina',
 			sectionTitle: 'Nome della sezione',
@@ -6643,6 +7310,7 @@
 			add_frame: (n) => plural(n, 'Added a page', `Added ${n} pages`),
 			set_frame: (n) => plural(n, 'Changed a page', `Changed ${n} pages`),
 			remove_frame: (n) => plural(n, 'Removed a page', `Removed ${n} pages`),
+			bring_back_frame: (n) => plural(n, 'Put back a page', `Put back ${n} pages`),
 			add_section: (n) => plural(n, 'Added a section', `Added ${n} sections`),
 			move_section: (n) => plural(n, 'Moved a section', `Moved ${n} sections`),
 			rename_section: (n) => plural(n, 'Renamed a section', `Renamed ${n} sections`),
@@ -6729,6 +7397,8 @@
 			errGeneric: 'That did not work: try again.',
 			limitFrames: 'The board already has 24 pages',
 			limitSections: 'The board already has 12 sections',
+			linkRevoked: 'Your personal link no longer works: you can look at the board, not write on it',
+			inviteFailed: 'This invite was already used or has expired: ask for another one',
 			limitMarks: 'The board already has 600 notes and drawings',
 			limitGuest: 'You already left 150 notes and drawings on this board',
 			refreshFailed: (why) => `The board could not be updated. ${why}`,
@@ -6740,6 +7410,7 @@
 			notRestored: 'The version was not restored',
 			markNotSaved: (k) => `${aKind[k].charAt(0).toUpperCase()}${aKind[k].slice(1)} was not saved`,
 			commentNotSent: 'The comment was not sent',
+			overtaken: (what) => `Not saved, it changed meanwhile: ${what}`,
 			skipped: (what) => `Not undone, someone changed it meanwhile: ${what}`,
 			undone: (what) => `Undone: ${what}`,
 			redone: (what) => `Redone: ${what}`,
@@ -6777,6 +7448,9 @@
 			didMoveMark: 'Moved an annotation',
 			didResize: (t, w, hh) => `“${t}” at ${w} by ${hh}`,
 			didAdd: (t) => `Added “${t}”`,
+			/** @param {string} t */
+			didAddSection: (t) => `Added the section “${t}”`,
+			didOrder: 'Changed the reading order',
 			didRemove: (t) => `Removed “${t}”`,
 			didRemoveSection: (t) => `Removed the section “${t}”`,
 			didDelete: (k) => `Deleted ${aKind[k]}`,
@@ -6878,6 +7552,21 @@
 			},
 			shortcuts: 'Shortcuts',
 			renameBoard: 'Rename the board',
+			newSection: 'New section',
+			readingOrder: 'Reading order',
+			orderHelp: 'Play shows the pages one after the other, in this order.',
+			orderAsLaidOut: 'As they are laid out',
+			orderNone: 'No order',
+			/** @param {string} t */
+			orderUp: (t) => `Move “${t}” earlier`,
+			/** @param {string} t */
+			orderDown: (t) => `Move “${t}” later`,
+			/** @param {string} t */
+			orderRemove: (t) => `Take “${t}” out of the order`,
+			/** @param {string} t */
+			orderAdd: (t) => `Add “${t}” to the order`,
+			/** @param {string} t @param {number} n */
+			orderMoved: (t, n) => `“${t}” is now number ${n}`,
 			boardTitle: 'Board title',
 			pageTitle: 'Page title',
 			sectionTitle: 'Section name',

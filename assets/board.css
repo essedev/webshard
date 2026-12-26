@@ -1502,6 +1502,52 @@ html.touch .sw {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* The reading order: a row per page, its number, its name and what moves it. */
+.bdlg .orderquick {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.bdlg .orderlist {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 2px;
+	max-height: min(420px, 46dvh);
+	overflow: auto;
+}
+.bdlg .orow {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 4px 4px 10px;
+	border-radius: var(--ctl-r);
+	background: var(--sunk);
+}
+.bdlg .orow .n {
+	flex: none;
+	width: 24px;
+	font-weight: 600;
+}
+.bdlg .orow .what {
+	flex: 1;
+	min-width: 0;
+	display: grid;
+}
+.bdlg .orow .what > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.bdlg .orow .what span {
+	color: var(--muted);
+}
+.bdlg .orow.out {
+	background: none;
+}
+.bdlg .orow.out b {
+	color: var(--muted);
+	font-weight: 500;
+}
 .bdlg .keys {
 	display: grid;
 	grid-template-columns: auto 1fr;

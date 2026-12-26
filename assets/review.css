@@ -74,9 +74,9 @@ body {
 		height: calc((100% - var(--top)) / 2 - 32px);
 	}
 }
-/* The type and colors are set once here and inherited, so a strong or a button keeps its own
-   weight: a font shorthand on every element would reset it. The tokens are the brand's. */
-.chrome {
+/* The tokens are the brand's. On the root and not on the chrome, because a board's plane, with
+   its pins and drawings, sits beside the chrome and takes its colors from here too. */
+:root {
 	--ink: #0e1726;
 	--muted: #5a6577;
 	--line: #dfe4ec;
@@ -97,6 +97,10 @@ body {
 	--pad: 12px;
 	--box-r: calc(var(--ctl-r) + var(--pad));
 	--shadow: 0 0 0 1px rgb(14 23 38 / 0.08), 0 12px 32px rgb(14 23 38 / 0.14);
+}
+/* The type and colors are set once here and inherited, so a strong or a button keeps its own
+   weight: a font shorthand on every element would reset it. */
+.chrome {
 	position: fixed;
 	inset: 0;
 	pointer-events: none;
@@ -165,6 +169,8 @@ body {
 	min-width: 0;
 }
 .bar .where strong {
+	/* Scaled inside a board, the rounding of the width would clip the last letter. */
+	padding-right: 1px;
 	font-size: 14px;
 	font-weight: 600;
 	white-space: nowrap;
