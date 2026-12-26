@@ -130,7 +130,7 @@ export async function serveReviewPage(env: Env, url: URL, o: Origins): Promise<R
 			'Content-Type': 'text/html; charset=utf-8',
 			'Cache-Control': 'private, no-cache',
 			// The page that holds the keys runs only its own script, talks only to its own API and
-			// frames only this mock's origin; nothing may frame it. The origin is spelled out:
+			// frames only this mock's origin. The origin is spelled out:
 			// a CSP wildcard covers whole labels only, so `https://*-shard.example.com` is not one.
 			'Content-Security-Policy': [
 				"default-src 'none'",
